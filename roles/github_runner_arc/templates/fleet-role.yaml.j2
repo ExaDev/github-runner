@@ -144,6 +144,9 @@ spec:
     spec:
       serviceAccountName: {{ controller | to_json }}
       priorityClassName: {{ github_runner_arc_platform_priority_class_name | to_json }}
+{% if github_runner_arc_platform_node_selector | length > 0 %}
+      nodeSelector: {{ github_runner_arc_platform_node_selector | to_json }}
+{% endif %}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532

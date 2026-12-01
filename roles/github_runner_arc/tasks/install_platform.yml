@@ -1,5 +1,5 @@
 ---
-# Installs the fleet-health platform (heartbeat, and the autoscaler when a scale-set profile sets autoscale: true) as unpinned in-cluster Deployments, the same way ARC's own controller runs. Included from main.yml when github_runner_arc_heartbeat_gist_id is set on this host. See scripts/heartbeat.sh and scripts/autoscaler.sh for what each container does; the RBAC below grants exactly what each one reads and writes, with no wildcards.
+# Installs the fleet-health platform (heartbeat, and the autoscaler when a scale-set profile sets autoscale: true) as in-cluster Deployments tied to no particular host and restricted to the eligible nodes (github_runner_arc_platform_node_selector), the same way ARC's own controller runs. Included from main.yml when github_runner_arc_heartbeat_gist_id is set on this host. See scripts/heartbeat.sh and scripts/autoscaler.sh for what each container does; the RBAC below grants exactly what each one reads and writes, with no wildcards.
 
 # The RBAC below also puts a Role in the controller's namespace and, for the autoscaler, in the autoscaled profile's namespace. Either may not exist yet on a fresh cluster, when the platform installs before (or from a different host than) the controller and scale sets, so both are ensured here; applying an existing Namespace changes nothing.
 - name: "Platform: create the namespaces its RBAC lives in"
@@ -401,6 +401,7 @@
               app: heartbeat
           spec:
             serviceAccountName: heartbeat
+            nodeSelector: "{{ github_runner_arc_platform_node_selector }}"
             priorityClassName: "{{ github_runner_arc_platform_priority_class_name }}"
             imagePullSecrets: "{{ github_runner_arc_platform_image_pull_secrets }}"
             containers:
@@ -490,6 +491,7 @@
               app: autoscaler
           spec:
             serviceAccountName: autoscaler
+            nodeSelector: "{{ github_runner_arc_platform_node_selector }}"
             priorityClassName: "{{ github_runner_arc_platform_priority_class_name }}"
             imagePullSecrets: "{{ github_runner_arc_platform_image_pull_secrets }}"
             containers:
