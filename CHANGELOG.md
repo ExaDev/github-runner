@@ -1,3 +1,9 @@
+## [3.11.1](https://github.com/ExaDev/github-runner/compare/v3.11.0...v3.11.1) (2026-12-01)
+
+### Bug Fixes
+
+* **arc:** keep the platform Deployments on the eligible nodes ([8baba80](https://github.com/ExaDev/github-runner/commit/8baba802173b0c9bcbe0a2eb7038409dc11b3f1b))
+
 ## [3.11.0](https://github.com/ExaDev/github-runner/compare/v3.10.0...v3.11.0) (2026-11-28)
 
 ### Features
