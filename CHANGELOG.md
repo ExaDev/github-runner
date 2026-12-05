@@ -1,3 +1,9 @@
+## [3.12.1](https://github.com/ExaDev/github-runner/compare/v3.12.0...v3.12.1) (2026-12-05)
+
+### Bug Fixes
+
+* **cluster:** read the link reading from the reader's last line ([681fed7](https://github.com/ExaDev/github-runner/commit/681fed72f8dcad0cd4999d1422725bd517a907b3))
+
 ## [3.12.0](https://github.com/ExaDev/github-runner/compare/v3.11.1...v3.12.0) (2026-12-05)
 
 ### Features
