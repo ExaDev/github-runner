@@ -17,3 +17,6 @@ node-label:
   - {{ label | to_json }}
 {% endfor %}
 {% endif %}
+{% if github_runner_cluster_network_policy_enforced | bool %}
+# NetworkPolicy is enforced in this cluster (github_runner_cluster_network_policy_enforced). k3s agent has no flag for it and copies its server's setting only when it starts (pkg/agent/config/config.go in k3s), so this comment exists to change the file when the setting changes: the role restarts the unit on a changed configuration, and the agent starts its NetworkPolicy controller then.
+{% endif %}

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Entry point for the k3s and k3s-agent services in docker-compose.yml: starts Tailscale inside the node's own container, then k3s with its --vpn-auth integration, so each node joins the mesh as its own device. Bind-mounted from the Compose project directory the role manages (github_runner_cluster_dir) rather than baked into the k3s image, so a host picks up a change to it with the Compose file that uses it, without rebuilding an image Compose would not otherwise rebuild.
 #
-# Usage: node-entrypoint.sh server|agent. Reads, from the container's environment (docker-compose.yml, from .env): K3S_VPN_AUTH_JOIN_KEY, K3S_VPN_AUTH_CONTROL_SERVER_URL (empty for Tailscale's own control plane, a Headscale URL otherwise), K3S_JOIN_SERVER_URL, K3S_TLS_SAN_LIST, K3S_DATASTORE, K3S_API_PORT, K3S_ETCD_HEARTBEAT_INTERVAL and K3S_ETCD_ELECTION_TIMEOUT (server), K3S_ETCD_LAN_ADDRESS and K3S_ETCD_PEER_ADDRESS (server, both unset unless docker-compose.etcd-lan.yml passes them), and K3S_MESH_SELF_HOSTED_HEALTH_URL (the bootstrap server of a cluster that runs its own Headscale, see supervise_self_hosted below); and, when docker-compose.fleet-role.yml mounts it, the role directory's `role` and `join-url` (fleet_role_dir below).
+# Usage: node-entrypoint.sh server|agent. Reads, from the container's environment (docker-compose.yml, from .env): K3S_VPN_AUTH_JOIN_KEY, K3S_VPN_AUTH_CONTROL_SERVER_URL (empty for Tailscale's own control plane, a Headscale URL otherwise), K3S_JOIN_SERVER_URL, K3S_TLS_SAN_LIST, K3S_DATASTORE, K3S_API_PORT, K3S_ETCD_HEARTBEAT_INTERVAL and K3S_ETCD_ELECTION_TIMEOUT (server), K3S_ETCD_LAN_ADDRESS and K3S_ETCD_PEER_ADDRESS (server, both unset unless docker-compose.etcd-lan.yml passes them), K3S_NETWORK_POLICY_ENFORCED (server; true drops --disable-network-policy, unset unless docker-compose.network-policy.yml passes it), and K3S_MESH_SELF_HOSTED_HEALTH_URL (the bootstrap server of a cluster that runs its own Headscale, see supervise_self_hosted below); and, when docker-compose.fleet-role.yml mounts it, the role directory's `role` and `join-url` (fleet_role_dir below).
 # No set -e: a failed `tailscale up` falls through to waiting for an address, as it always has, rather than exiting and restarting the container.
 set -u
 
@@ -208,7 +208,7 @@ install_tailscale_up_wait() {
 #
 # --write-kubeconfig-mode=644: k3s writes the admin kubeconfig to /output, which docker-compose.yml bind-mounts from the host's kubeconfig directory, and the role reads it there as the user it connects as, without become. On a host whose Docker runs containers as root the file is root's, so that user reads it through the permission bits for others; the role creates the directory 0700 for that user, which keeps every other local user out. k3s applies the mode each time it writes the file, at every start, and the flag takes precedence over K3S_KUBECONFIG_MODE in docker-compose.yml.
 #
-# --disable-network-policy: this fleet has no use for Kubernetes NetworkPolicy, and kube-router's enforcement chains sit directly in the FORWARD path every cross-node pod packet takes.
+# --disable-network-policy unless K3S_NETWORK_POLICY_ENFORCED is true (github_runner_cluster_network_policy_enforced, through docker-compose.network-policy.yml): with the flag, k3s runs no NetworkPolicy controller, so a NetworkPolicy the API server accepts does nothing; without it, kube-router's enforcement chains sit in the FORWARD path every cross-node pod packet takes. The flag is one of k3s's critical server arguments, which a joining server must share with the cluster (compareConfig in pkg/cluster/bootstrap.go), and each agent copies the server's value when it starts (pkg/agent/config/config.go), so the role checks that every host of the group has the same setting.
 #
 # --node-ip is K3S_ETCD_PEER_ADDRESS when set (docker-compose.etcd-lan.yml passes it, for a server whose etcd moved onto its LAN address; see "etcd peers over the LAN" in the role README), and otherwise the mesh IP. With --vpn-auth, k3s takes only etcd's address and the certificates' extra names from it: the kubelet's node IP is replaced by the mesh address ("VPN provider overrides configured node-ip parameter", pkg/agent/config/config.go) and so is the API server's advertise address (pkg/cli/server/server.go), which k3s also adds to every certificate's names, so the node, flannel and the API stay on the mesh.
 #
@@ -226,7 +226,9 @@ install_tailscale_up_wait() {
 #
 # regrade_flags (set_regrade_flags above) are added last, and are empty at every level but etcd-only.
 mesh_server_args() {
-  set -- --disable=traefik --disable-network-policy --write-kubeconfig-mode=644 \
+  set -- --disable=traefik
+  [ "${K3S_NETWORK_POLICY_ENFORCED:-}" = true ] || set -- "$@" --disable-network-policy
+  set -- "$@" --write-kubeconfig-mode=644 \
     --vpn-auth="$vpn_auth" \
     --resolv-conf=/etc/k3s-resolv.conf \
     --node-ip="${K3S_ETCD_PEER_ADDRESS:-$mesh_ip}"
@@ -244,7 +246,9 @@ mesh_server_args() {
 
 # Sets server_args to the arguments of `k3s server` off the mesh, for a self-hosted bootstrap server whose Headscale server is not answering yet. No --vpn-auth, no --node-ip and no mesh resolver, so k3s and the Headscale static pod come up on the container's own network. No --cluster-init either: a fresh server starts on SQLite, and restarting it on the mesh with --cluster-init converts that to etcd with the mesh IP as etcd's peer address from the start, while an already-initialised server finds its etcd datastore regardless.
 direct_server_args() {
-  set -- --disable=traefik --disable-network-policy --write-kubeconfig-mode=644
+  set -- --disable=traefik
+  [ "${K3S_NETWORK_POLICY_ENFORCED:-}" = true ] || set -- "$@" --disable-network-policy
+  set -- "$@" --write-kubeconfig-mode=644
   for flag in $api_port_flags; do set -- "$@" "$flag"; done
   for san in ${K3S_TLS_SAN_LIST:-}; do set -- "$@" --tls-san "$san"; done
   for flag in $etcd_timing_flags; do set -- "$@" "$flag"; done
