@@ -1,0 +1,8 @@
+# Merged after docker-compose.yml by the github_runner_cluster role when github_runner_cluster_network_policy_enforced is true (defaults/main.yml): passes K3S_NETWORK_POLICY_ENFORCED, which makes k3s/node-entrypoint.sh start the server without --disable-network-policy. Its own file, as docker-compose.api-port.yml is, so that a host that leaves enforcement off keeps the Compose configuration it has and its container is not recreated by an upgrade. The agent service takes the variable too, although k3s agent has no flag for it: an agent copies the setting from its server only when it starts (pkg/agent/config/config.go in k3s), so the variable changes the agent's configuration, and Compose recreates the agent container, which restarts it with the server's new setting.
+services:
+  k3s:
+    environment:
+      - K3S_NETWORK_POLICY_ENFORCED=${K3S_NETWORK_POLICY_ENFORCED:-}
+  k3s-agent:
+    environment:
+      - K3S_NETWORK_POLICY_ENFORCED=${K3S_NETWORK_POLICY_ENFORCED:-}

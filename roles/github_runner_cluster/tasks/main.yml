@@ -73,6 +73,9 @@
 - name: Check etcd's heartbeat interval and election timeout
   ansible.builtin.include_tasks: etcd_timing.yml
 
+- name: Check whether NetworkPolicy is enforced, the same on every host
+  ansible.builtin.include_tasks: network_policy.yml
+
 - name: Check the role controller's settings
   ansible.builtin.include_tasks: voters.yml
 
@@ -135,6 +138,7 @@
     - {src: docker-compose.node-labels.yml, mode: "0644"}
     - {src: docker-compose.fleet-role.yml, mode: "0644"}
     - {src: docker-compose.etcd-lan.yml, mode: "0644"}
+    - {src: docker-compose.network-policy.yml, mode: "0644"}
     - {src: docker-compose.host-network.yml, mode: "0644"}
     - {src: k3s/Dockerfile, mode: "0644"}
     - {src: k3s/node-entrypoint.sh, mode: "0755"}

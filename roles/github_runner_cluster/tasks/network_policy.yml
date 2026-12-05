@@ -1,0 +1,28 @@
+---
+# Checks github_runner_cluster_network_policy_enforced before the role changes anything on the host. Run after the topology is known, since every host of the group must agree. false everywhere is the default and passes: every server then keeps --disable-network-policy.
+
+- name: Fail if github_runner_cluster_network_policy_enforced is not a boolean
+  # A string such as "no" would pass a | bool filter as false on one host and be read differently elsewhere, so only a real boolean is accepted.
+  ansible.builtin.assert:
+    that: github_runner_cluster_network_policy_enforced is boolean
+    quiet: true
+    fail_msg: >-
+      github_runner_cluster_network_policy_enforced is '{{ github_runner_cluster_network_policy_enforced }}'; it must be true or false.
+      Nothing was changed.
+
+- name: Fail if the cluster's hosts are given different NetworkPolicy settings
+  # Every host is compared through hostvars, its own included, so the result is the same on whichever host runs it, and under --limit to the host that is out of step. disable-network-policy is one of k3s's critical server arguments, which a joining server must share with the cluster (compareConfig in pkg/cluster/bootstrap.go), and an agent copies its server's value when it starts (pkg/agent/config/config.go), so an agent's own setting only decides whether the role recreates it; agents are compared too, so that turning enforcement on restarts every node. Changing it means changing it for the whole group and applying it to every host, servers first (see the role README).
+  vars:
+    github_runner_cluster_network_policy_by_host: >-
+      {%- set by_host = {} -%}
+      {%- for host in github_runner_cluster_topology.hosts -%}
+      {%- set _ = by_host.update({host: 'enforced' if hostvars[host].github_runner_cluster_network_policy_enforced | default(false) | bool else 'disabled'}) -%}
+      {%- endfor -%}
+      {{ by_host }}
+  ansible.builtin.assert:
+    that: github_runner_cluster_network_policy_by_host.values() | unique | list | length <= 1
+    quiet: true
+    fail_msg: >-
+      The hosts of {{ github_runner_cluster_group }} do not all have the same NetworkPolicy setting
+      ({% for host, setting in github_runner_cluster_network_policy_by_host.items() %}{{ host }}: {{ setting }}{{ '; ' if not loop.last }}{% endfor %}).
+      Set github_runner_cluster_network_policy_enforced once for the whole group. Nothing was changed.
