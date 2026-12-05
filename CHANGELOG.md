@@ -1,3 +1,9 @@
+## [3.12.0](https://github.com/ExaDev/github-runner/compare/v3.11.1...v3.12.0) (2026-12-05)
+
+### Features
+
+* **cluster:** let a consumer enable NetworkPolicy enforcement ([cc9b39f](https://github.com/ExaDev/github-runner/commit/cc9b39f732aead7c6d62aee1f9cbfa6b6a30cd22)), closes [#289](https://github.com/ExaDev/github-runner/issues/289)
+
 ## [3.11.1](https://github.com/ExaDev/github-runner/compare/v3.11.0...v3.11.1) (2026-12-01)
 
 ### Bug Fixes
