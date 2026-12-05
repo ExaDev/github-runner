@@ -33,8 +33,9 @@
   check_mode: false
 
 - name: Note the medium and the interface it was read from
+  # The reading is the reader's last line of output. The script runs through the connecting user's shell, whose startup files can print on stdout before the reader starts (and over a PTY their stderr lands there too), and Ansible filters a script's output as it filters no module's.
   vars:
-    github_runner_cluster_link_read: "{{ github_runner_cluster_link_reading.stdout | from_json }}"
+    github_runner_cluster_link_read: "{{ github_runner_cluster_link_reading.stdout_lines | last | from_json }}"
   ansible.builtin.set_fact:
     github_runner_cluster_link: "{{ github_runner_cluster_link_read.link }}"
     github_runner_cluster_link_interface: "{{ github_runner_cluster_link_read.interface }}"

@@ -193,6 +193,14 @@ class RoleTest(unittest.TestCase):
         result = self.run_role(system="Darwin", env=self.mac(default_interface="en0"), github_runner_cluster_effective_runtime={"kind": "docker_desktop", "colima_profile": ""})
         self.assertEqual((result["link"], result["interface"]), ("wifi", "en0"))
 
+    def test_what_the_shell_prints_before_the_reading_is_not_read_as_it(self) -> None:
+        # The reader runs through the connecting user's shell, whose startup files can print on stdout ahead of the reader's own line (a file one of them sources that does not exist, a greeting); over a PTY their stderr lands there too. BASH_ENV is the startup file bash reads for the reader here.
+        startup = self.dir / "startup.sh"
+        startup.write_text("echo 'startup.sh:21: no such file or directory: example/env'\necho '{\"not\": \"the reading\"}'\necho\n")
+        env = {**self.mac(default_interface="en7"), "BASH_ENV": str(startup)}
+        result = self.run_role(system="Darwin", env=env, github_runner_cluster_effective_runtime={"kind": "docker_desktop", "colima_profile": ""})
+        self.assertEqual((result["link"], result["interface"]), ("wired", "en7"))
+
     def test_a_linux_host_reads_the_interface_its_default_route_leaves_by(self) -> None:
         net = self.dir / "net"
         device = net / "devices" / "pci0000:00" / "0000:00:14.3" / "net" / "wlp2s0"
