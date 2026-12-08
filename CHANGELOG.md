@@ -1,3 +1,9 @@
+## [3.13.0](https://github.com/ExaDev/github-runner/compare/v3.12.1...v3.13.0) (2026-12-08)
+
+### Features
+
+* **tool-images:** carry Rust 1.100.1 in the Rust tool image ([7430ebd](https://github.com/ExaDev/github-runner/commit/7430ebdb8e099a6c398f8faac296026d5ba658b3))
+
 ## [3.12.1](https://github.com/ExaDev/github-runner/compare/v3.12.0...v3.12.1) (2026-12-05)
 
 ### Bug Fixes
