@@ -5,7 +5,7 @@
 # Build for both architectures: docker buildx build --platform linux/amd64,linux/arm64 -t <registry>/<name>:<version> tool-images/rust
 FROM alpine:3.22 AS fetch
 SHELL ["/bin/ash", "-eo", "pipefail", "-c"]
-ARG RUST_VERSION=1.100.0
+ARG RUST_VERSION=1.100.1
 ARG IMAGE_REVISION=1
 ARG RUST_TARGETS="aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl x86_64-pc-windows-gnullvm aarch64-pc-windows-gnullvm"
 # The Rust project's release signing key, by fingerprint, as published at https://forge.rust-lang.org/infra/other-installation-methods.html.
