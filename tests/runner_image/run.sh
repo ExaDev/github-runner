@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds each runner image in this repository for this machine's architecture, the Dockerfile at the repository root and tool-images/build (the image the fleets' pods run), and checks that it carries what a workflow written for GitHub's ubuntu-24.04 image installs behind a guard: zstd (actions/cache compresses with it when it is on PATH and falls back to gzip when it is not), gh, and the system packages Playwright's Chromium needs. The Chromium check runs Playwright's own `install-deps chromium` as root against the latest playwright-core release and requires that it installs nothing, so an image's package list cannot fall behind the list Playwright resolves for its distribution release.
+# Builds each runner image in this repository for this machine's architecture, the Dockerfile at the repository root and tool-images/build (the image the fleets' pods run), and checks that it carries what a workflow written for GitHub's ubuntu-24.04 image installs behind a guard: zstd (actions/cache compresses with it when it is on PATH and falls back to gzip when it is not), gh, and the system packages Playwright's Chromium and the Obsidian app need. The Chromium check runs Playwright's own `install-deps chromium` as root against the latest playwright-core release and requires that it installs nothing, so an image's package list cannot fall behind the list Playwright resolves for its distribution release.
 #
 # Usage: tests/runner_image/run.sh. Needs Docker; reaches the base image's registry, the images' distribution's packages and the npm registry. Leaves the built images (grtest/runner-image:root and grtest/runner-image:build) in place so a rerun reuses the build cache.
 set -euo pipefail
@@ -18,6 +18,9 @@ check_image() {
   docker run --rm --entrypoint bash "$image" -c 'set -euo pipefail; zstd --version; gh --version | head -n 1'
 
   # playwright-core has no dependencies, so its tarball runs as it is with the Node.js the runner image already carries (the glibc build: the musl ones cannot run here); no package manager is needed in the image.
+  log "${context}: the Obsidian (Electron) runtime packages are installed"
+  docker run --rm --entrypoint bash "$image" -c 'dpkg-query -W xvfb xauth libgtk-3-0t64 libnss3 libasound2t64 libgbm1 libxss1 libxtst6 libnotify4 libsecret-1-0 libxkbfile1 >/dev/null'
+
   log "${context}: Playwright's install-deps for Chromium installs nothing"
   docker run --rm --user 0 --entrypoint bash "$image" -c '
     set -euo pipefail

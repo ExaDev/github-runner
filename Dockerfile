@@ -27,6 +27,12 @@ RUN apt-get update \
         libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 \
     && rm -rf /var/lib/apt/lists/*
 
+# The system packages the Obsidian desktop app (Electron) needs to run under Xvfb beyond Chromium's, which a job that drives the real app would otherwise install with `apt-get install` on every run, fetching from a live mirror and upgrading whatever it finds newer. tests/runner_image/run.sh checks they are present.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        xauth libgtk-3-0t64 libxss1 libxtst6 libnotify4 libsecret-1-0 libxkbfile1 \
+    && rm -rf /var/lib/apt/lists/*
+
 # Bun (JS runtime), installed system-wide. Explicit bash -c (the default RUN
 # shell, /bin/sh/dash on this base image, has no pipefail): without it, a
 # failed curl (e.g. a transient network error) would exit 0 through the

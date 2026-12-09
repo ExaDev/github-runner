@@ -6,7 +6,7 @@
 ARG RUNNER_VERSION=2.338.0
 ARG RUNNER_DIGEST=sha256:4ffadc0002b2581327e06101fc8c06cd189232baf79fe561fac9caeb76f5e807
 # Raised when the image's contents change while the runner version it extends does not, so the change is published under a new tag (scripts/ci/tool_image_tag.sh).
-ARG IMAGE_REVISION=1
+ARG IMAGE_REVISION=2
 FROM ghcr.io/actions/actions-runner:${RUNNER_VERSION}@${RUNNER_DIGEST}
 USER root
 # The packages come from the base image's own Ubuntu release, so the toolchain matches the C library the runner and every system-library payload are built against. Their versions are whatever that release carries when the image is built; the published digest fixes them from then on.
@@ -24,6 +24,7 @@ RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o 
         xvfb fonts-noto-color-emoji fonts-unifont fonts-liberation fonts-ipafont-gothic fonts-wqy-zenhei fonts-tlwg-loma-otf fonts-freefont-ttf xfonts-cyrillic xfonts-scalable \
         libfontconfig1 libfreetype6 libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libcairo2 libcups2t64 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0t64 \
         libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 \
+        xauth libgtk-3-0t64 libxss1 libxtst6 libnotify4 libsecret-1-0 libxkbfile1 \
     && rm -rf /var/lib/apt/lists/*
 # The runner user's id and its primary group's, the stock image's (1001) unless set. A runner pod that runs with hostUsers: false gets its hostPath volumes (the role's node cache and capability store) mounted idmapped, so a file the runner writes there is owned on the node by this same id; a fleet whose nodes give 1001 to a person's account builds the image with an id free on every node, which the nodes reserve for an account of their own, and sets the role's github_runner_arc_runner_uid and github_runner_arc_runner_gid to it. groupmod and usermod refuse an id the image already uses, and every file the old ids owned (the runner's home and its installation among them) moves to the new ones, so nothing is left owned by an id the runner no longer has. With the stock ids the step changes no file.
 ARG RUNNER_UID=1001
