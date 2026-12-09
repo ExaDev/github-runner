@@ -1,3 +1,9 @@
+## [3.14.0](https://github.com/ExaDev/github-runner/compare/v3.13.0...v3.14.0) (2026-12-09)
+
+### Features
+
+* **image:** install the Obsidian app's Electron runtime packages in the runner images ([e53e805](https://github.com/ExaDev/github-runner/commit/e53e805da01bdca58a6c25742a03369d73ef3491))
+
 ## [3.13.0](https://github.com/ExaDev/github-runner/compare/v3.12.1...v3.13.0) (2026-12-08)
 
 ### Features
