@@ -28,7 +28,7 @@ def render(template: str, variables: dict[str, object]) -> str:
 
 def resolved_defaults() -> dict[str, object]:
     """The defaults with every self-referencing value rendered, as Ansible would."""
-    values = {**defaults(), "ansible_facts": {"user_dir": "/Users/example", "user_uid": 501}}
+    values = {**defaults(), "inventory_hostname": "example-host", "ansible_facts": {"user_dir": "/Users/example", "user_uid": 501}}
     environment = jinja2.Environment(undefined=jinja2.StrictUndefined)
     for _ in range(3):
         values = {k: environment.from_string(v).render(**values) if isinstance(v, str) and "{{" in v else v for k, v in values.items()}
@@ -161,6 +161,12 @@ class TartRunnerRoleTest(unittest.TestCase):
         template = (ROLE / "templates" / "supervisor.json.j2").read_text()
         self.assertIn("github_runner_macos_tart_runner_guest_path", template)
 
+    def test_each_host_registers_runners_under_its_own_prefix(self) -> None:
+        defaults = yaml.safe_load((ROLE / "defaults" / "main.yml").read_text())
+        self.assertIn("inventory_hostname", defaults[PREFIX + "vm_prefix"])
+        spec = yaml.safe_load((ROLE / "meta" / "argument_specs.yml").read_text())["argument_specs"]["main"]["options"]
+        self.assertEqual(spec[PREFIX + "vm_prefix"]["default"], defaults[PREFIX + "vm_prefix"])
+
     def test_every_notified_handler_exists(self) -> None:
         handlers = yaml.safe_load((ROLE / "handlers" / "main.yml").read_text())
         listened = {handler["listen"] for handler in handlers}
@@ -178,6 +184,7 @@ class TartRunnerRoleTest(unittest.TestCase):
         self.assertEqual(plist["LimitLoadToSessionType"], "Aqua")
         self.assertEqual(plist["EnvironmentVariables"]["TART_HOME"], variables[PREFIX + "tart_home"])
         self.assertTrue(plist["KeepAlive"])
+        self.assertEqual(plist["ExitTimeOut"], variables[PREFIX + "exit_timeout_seconds"])
         self.assertTrue(variables[PREFIX + "plist"].startswith("/Users/example/Library/LaunchAgents/"))
 
     def test_the_rendered_settings_load_into_the_supervisor(self) -> None:

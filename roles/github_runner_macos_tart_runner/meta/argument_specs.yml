@@ -85,7 +85,7 @@ argument_specs:
         default: "https://api.github.com"
       github_runner_macos_tart_runner_vm_prefix:
         type: str
-        default: "exadev-tart-"
+        default: "exadev-tart-{{ inventory_hostname }}-"
       github_runner_macos_tart_runner_root:
         type: path
         default: ""
@@ -101,6 +101,9 @@ argument_specs:
       github_runner_macos_tart_runner_brew_bin:
         type: path
         default: "/opt/homebrew/bin/brew"
+      github_runner_macos_tart_runner_exit_timeout_seconds:
+        type: int
+        default: 120
       github_runner_macos_tart_runner_launchd_label:
         type: str
         default: "io.exadev.tart-runner"

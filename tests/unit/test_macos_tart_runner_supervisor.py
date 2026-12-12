@@ -209,6 +209,19 @@ class SupervisorTest(unittest.TestCase):
         deleted = [r[1] for r in self.api.requests if r[0] == "DELETE"]
         self.assertEqual(deleted, ["/repos/acme/widgets/actions/runners/11"])
 
+    def test_the_reaper_deregisters_offline_owned_runners_no_cycle_accounts_for(self) -> None:
+        busy = PREFIX + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        self.api.runners = [
+            {"id": 21, "name": OWNED, "status": "offline"},
+            {"id": 22, "name": busy, "status": "offline"},
+            {"id": 23, "name": PREFIX + "ffffffffffffffffffffffffffffffff", "status": "online"},
+            {"id": 24, "name": "someone-else", "status": "offline"},
+        ]
+        self.supervisor._active.add(busy)
+        self.supervisor.reap()
+        deleted = [r[1] for r in self.api.requests if r[0] == "DELETE"]
+        self.assertEqual(deleted, ["/repos/acme/widgets/actions/runners/21"])
+
     def test_a_vm_that_cannot_be_deleted_keeps_its_slot(self) -> None:
         os.environ["FAKE_TART_KEEP_VMS"] = "1"
         self.addCleanup(os.environ.pop, "FAKE_TART_KEEP_VMS", None)
