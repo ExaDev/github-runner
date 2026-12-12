@@ -1,3 +1,9 @@
+## [3.15.7](https://github.com/ExaDev/github-runner/compare/v3.15.6...v3.15.7) (2026-12-12)
+
+### Bug Fixes
+
+* **macos:** poll the Tart template build instead of holding one connection for it ([800741a](https://github.com/ExaDev/github-runner/commit/800741af7887dc74ce0ac64327773418e96e3f5d))
+
 ## [3.15.6](https://github.com/ExaDev/github-runner/compare/v3.15.5...v3.15.6) (2026-12-12)
 
 ### Bug Fixes
