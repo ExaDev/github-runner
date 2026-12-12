@@ -42,11 +42,11 @@ curl -fsSL -o "/tmp/${package}" "https://github.com/actions/runner/releases/down
 echo "${RUNNER_SHA256}  /tmp/${package}" | shasum -a 256 -c -
 tar -xzf "/tmp/${package}" -C "${RUNNER_DIR}"
 rm -f "/tmp/${package}"
-sudo systemsetup -setremotelogin off
-sudo launchctl disable system/com.apple.screensharing
-sudo launchctl bootout system/com.apple.screensharing || true
-sudo systemsetup -getremotelogin | grep -q 'Off'
-sudo launchctl print-disabled system | grep -q '"com.apple.screensharing" => disabled'
+for service in com.openssh.sshd com.apple.screensharing; do
+  sudo launchctl disable "system/\${service}"
+  sudo launchctl bootout "system/\${service}" || true
+  sudo launchctl print-disabled system | grep -q "\"\${service}\" => disabled"
+done
 REMOTE
 
 "${TART_BIN}" stop "${work}"
