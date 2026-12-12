@@ -1,3 +1,9 @@
+## [3.15.3](https://github.com/ExaDev/github-runner/compare/v3.15.2...v3.15.3) (2026-12-12)
+
+### Bug Fixes
+
+* **macos:** take a free account UID for the Tart runner and stop when the account is not created ([c052785](https://github.com/ExaDev/github-runner/commit/c0527850ec77626a970b39e6579b23b5585fccd1))
+
 ## [3.15.2](https://github.com/ExaDev/github-runner/compare/v3.15.1...v3.15.2) (2026-12-12)
 
 ### Bug Fixes
