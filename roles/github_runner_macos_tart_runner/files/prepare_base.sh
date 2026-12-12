@@ -23,6 +23,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# An earlier build that was killed leaves its throwaway VM behind, and clone refuses a name that exists, so every build starts from none.
+cleanup
+
 "${TART_BIN}" clone "${BASE_IMAGE}" "${work}"
 "${TART_BIN}" run --no-graphics --no-clipboard --no-audio "${work}" &
 vm_pid=$!
