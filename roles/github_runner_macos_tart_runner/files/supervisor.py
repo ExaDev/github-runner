@@ -37,6 +37,8 @@ LOG = logging.getLogger("tart-runner")
 
 # Virtualization.framework runs at most two macOS guests at once on one host.
 MAX_MACOS_VMS = 2
+# A just-in-time registration carries exactly the labels it is given, with none added for the platform, so these are the labels a `runs-on: [self-hosted, macOS]` job selects on. Tart runs only on Apple silicon.
+PLATFORM_LABELS = ["self-hosted", "macOS", "ARM64"]
 # An installation token lasts an hour; reusing one for half that leaves a wide margin.
 TOKEN_REUSE_SECONDS = 1800
 # Seconds to wait for a stopped VM's `tart run` process to exit before killing it.
@@ -191,7 +193,7 @@ class GitHub:
         response = self._request(
             "POST",
             f"{self._runners_path}/generate-jitconfig",
-            {"name": name, "runner_group_id": self.settings.runner_group_id, "labels": [self.settings.label]},
+            {"name": name, "runner_group_id": self.settings.runner_group_id, "labels": [*PLATFORM_LABELS, self.settings.label]},
         )
         runner = response["runner"]
         assert isinstance(runner, dict)

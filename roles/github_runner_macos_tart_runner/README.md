@@ -20,7 +20,7 @@ github_runner_macos_tart_runner_base_image: ghcr.io/cirruslabs/macos-tahoe-base@
 
 The playbook runs on the hosts named by `github_runner_macos_tart_runner_hosts`, which defaults to the `github_runner_cluster` inventory group. The GitHub App needs repository Administration read and write and Metadata read. To pin the image, pull it by tag once and read its digest, for example `tart pull ghcr.io/cirruslabs/macos-tahoe-base:latest` followed by `tart list --source oci --format json`, or `crane digest ghcr.io/cirruslabs/macos-tahoe-base:latest`, then use the `name@sha256:...` form.
 
-A workflow job then selects the VM with `runs-on: exadev-macos-vm` (the label is `github_runner_macos_tart_runner_label`). The supervisor logs to `supervisor.stderr.log` in `github_runner_macos_tart_runner_root`.
+A workflow job then selects the VM with `runs-on: exadev-macos-vm` (the label is `github_runner_macos_tart_runner_label`). Each runner is also registered with `self-hosted`, `macOS` and `ARM64`, so a job written for a bare macOS runner, such as `runs-on: [self-hosted, macOS, <label>]`, selects it unchanged. The supervisor logs to `supervisor.stderr.log` in `github_runner_macos_tart_runner_root`.
 
 ## How a job runs
 

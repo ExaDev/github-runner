@@ -181,7 +181,7 @@ class SupervisorTest(unittest.TestCase):
         self.assertEqual((method, path), ("POST", "/repos/acme/widgets/actions/runners/generate-jitconfig"))
         self.assertEqual(authorization, "Bearer stub-token")
         assert body is not None
-        self.assertEqual((body["labels"], body["runner_group_id"]), (["vm-label"], 1))
+        self.assertEqual((body["labels"], body["runner_group_id"]), (["self-hosted", "macOS", "ARM64", "vm-label"], 1))
         self.assertRegex(str(body["name"]), re.escape(PREFIX) + "[0-9a-f]{32}$")
         self.assertIn(("DELETE", "/repos/acme/widgets/actions/runners/7"), [(r[0], r[1]) for r in self.api.requests])
 
