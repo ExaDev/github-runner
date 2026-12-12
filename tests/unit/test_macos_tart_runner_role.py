@@ -124,6 +124,14 @@ class TartRunnerRoleTest(unittest.TestCase):
         self.assertGreater(build["async"], 0)
         self.assertGreater(build["poll"], 0)
 
+    def test_the_template_script_turns_services_off_through_launchctl_only(self) -> None:
+        script = (ROLE / "files" / "prepare_base.sh").read_text()
+        self.assertNotIn("systemsetup", script)
+        for service in ("com.openssh.sshd", "com.apple.screensharing"):
+            self.assertIn(service, script)
+        self.assertIn("launchctl disable", script)
+        self.assertIn("launchctl print-disabled", script)
+
     def test_every_notified_handler_exists(self) -> None:
         handlers = yaml.safe_load((ROLE / "handlers" / "main.yml").read_text())
         listened = {handler["listen"] for handler in handlers}
