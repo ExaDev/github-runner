@@ -95,10 +95,47 @@
       changed_when: true
       when: github_runner_macos_tart_runner_account.rc != 0
 
+    # Homebrew refuses to install a formula while the Command Line Tools are older than the macOS release requires, and a Mac that took a macOS update can be in that state with no Tools update applied. The first failure that says so is answered by installing the Tools update Software Update lists, which needs no restart, and then installing Tart again.
     - name: Install Tart
-      community.general.homebrew:
-        name: openai/tools/tart
-        state: present
+      block:
+        - name: Install Tart through Homebrew
+          community.general.homebrew:
+            name: openai/tools/tart
+            state: present
+      rescue:
+        - name: Require that Homebrew failed on outdated Command Line Tools
+          ansible.builtin.assert:
+            that: "'Command Line Tools are too outdated' in (ansible_failed_result.msg | default(''))"
+            fail_msg: "Installing Tart failed for a reason other than outdated Command Line Tools: {{ ansible_failed_result.msg | default('') }}"
+            quiet: true
+
+        - name: List the Command Line Tools update
+          become: true
+          ansible.builtin.shell:
+            cmd: |
+              set -o pipefail
+              softwareupdate --list 2>&1 | sed -n 's/^\* Label: \(Command Line Tools.*\)$/\1/p' | head -n 1
+            executable: /bin/bash
+          register: github_runner_macos_tart_runner_clt_label
+          changed_when: false
+          check_mode: false
+
+        - name: Require a Command Line Tools update to install
+          ansible.builtin.assert:
+            that: github_runner_macos_tart_runner_clt_label.stdout | trim | length > 0
+            fail_msg: Homebrew needs newer Command Line Tools and Software Update lists none; install them from the Apple developer downloads, then run the role again.
+            quiet: true
+
+        - name: Install the Command Line Tools update
+          become: true
+          ansible.builtin.command:
+            argv: [softwareupdate, --install, "{{ github_runner_macos_tart_runner_clt_label.stdout | trim }}"]
+          changed_when: true
+
+        - name: Install Tart through Homebrew with the updated Command Line Tools
+          community.general.homebrew:
+            name: openai/tools/tart
+            state: present
 
     - name: Create the supervisor's directories
       become: true
