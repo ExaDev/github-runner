@@ -38,6 +38,7 @@ github_runner_macos_tart_runner_root: /var/lib/exadev-tart-runner
 github_runner_macos_tart_runner_tart_home: "{{ github_runner_macos_tart_runner_root }}/tart"
 github_runner_macos_tart_runner_libexec_dir: /usr/local/libexec/exadev-tart-runner
 github_runner_macos_tart_runner_tart_bin: /opt/homebrew/bin/tart
+github_runner_macos_tart_runner_brew_bin: /opt/homebrew/bin/brew
 github_runner_macos_tart_runner_launchd_label: io.exadev.tart-runner
 github_runner_macos_tart_runner_plist: "/Library/LaunchDaemons/{{ github_runner_macos_tart_runner_launchd_label }}.plist"
 github_runner_macos_tart_runner_path: /opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin:/usr/bin:/bin:/usr/sbin:/sbin

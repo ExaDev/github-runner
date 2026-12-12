@@ -97,6 +97,9 @@ argument_specs:
       github_runner_macos_tart_runner_tart_bin:
         type: path
         default: "/opt/homebrew/bin/tart"
+      github_runner_macos_tart_runner_brew_bin:
+        type: path
+        default: /opt/homebrew/bin/brew
       github_runner_macos_tart_runner_launchd_label:
         type: str
         default: "io.exadev.tart-runner"
