@@ -78,11 +78,24 @@ class TartRunnerRoleTest(unittest.TestCase):
         tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
         enabled = next(task for task in tasks if task["name"] == "Configure the enabled Tart runner")["block"]
         install = next(task for task in enabled if task["name"] == "Install Tart")
-        self.assertEqual([task["name"] for task in install["block"]], ["Install Tart through Homebrew"])
+        self.assertEqual(install["block"][-1]["name"], "Install Tart through Homebrew")
         rescue = [task["name"] for task in install["rescue"]]
         self.assertEqual(rescue[0], "Require that Homebrew failed on outdated Command Line Tools")
         self.assertEqual(rescue[-2:], ["Install the Command Line Tools update", "Install Tart through Homebrew with the updated Command Line Tools"])
         self.assertIn("Command Line Tools are too outdated", install["rescue"][0]["ansible.builtin.assert"]["that"])
+
+    def test_the_programs_directory_can_be_traversed_by_the_supervisor_account(self) -> None:
+        tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
+        enabled = next(task for task in tasks if task["name"] == "Configure the enabled Tart runner")["block"]
+        directories = next(task for task in enabled if task["name"] == "Create the supervisor's directories")
+        libexec = next(item for item in directories["loop"] if "libexec_dir" in item["path"])
+        self.assertEqual((libexec["owner"], libexec["mode"]), ("root", "0755"))
+
+    def test_the_homebrew_tap_is_added_before_tart_is_installed(self) -> None:
+        tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
+        enabled = next(task for task in tasks if task["name"] == "Configure the enabled Tart runner")["block"]
+        install = next(task for task in enabled if task["name"] == "Install Tart")
+        self.assertEqual([task["name"] for task in install["block"]], ["Tap the Homebrew repository that holds Tart", "Install Tart through Homebrew"])
 
     def test_every_notified_handler_exists(self) -> None:
         handlers = yaml.safe_load((ROLE / "handlers" / "main.yml").read_text())

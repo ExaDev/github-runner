@@ -114,6 +114,11 @@
 
     - name: Install Tart
       block:
+        - name: Tap the Homebrew repository that holds Tart
+          community.general.homebrew_tap:
+            name: openai/tools
+            state: present
+
         - name: Install Tart through Homebrew
           community.general.homebrew:
             name: openai/tools/tart
@@ -160,17 +165,21 @@
         state: directory
         owner: "{{ item.owner }}"
         group: "{{ item.group }}"
-        mode: "0750"
+        mode: "{{ item.mode }}"
       loop:
         - path: "{{ github_runner_macos_tart_runner_root }}"
           owner: "{{ github_runner_macos_tart_runner_user }}"
           group: staff
+          mode: "0750"
         - path: "{{ github_runner_macos_tart_runner_tart_home }}"
           owner: "{{ github_runner_macos_tart_runner_user }}"
           group: staff
+          mode: "0750"
+        # The supervisor's account is not in group wheel, and it must traverse this directory to run the programs in it, which are root-owned and not secret.
         - path: "{{ github_runner_macos_tart_runner_libexec_dir }}"
           owner: root
           group: wheel
+          mode: "0755"
       loop_control:
         label: "{{ item.path }}"
 
