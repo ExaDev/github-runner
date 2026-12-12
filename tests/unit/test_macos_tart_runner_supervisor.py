@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import http.server
 import json
 import os
@@ -10,6 +11,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 from pathlib import Path
@@ -32,6 +34,9 @@ FAKE_TART = """#!{python}
 import json, os, sys, time
 base = os.environ["FAKE_TART_DIR"]
 args = sys.argv[1:]
+# The guest agent answers only once `run` has started the VM, and a readiness poll that fails is not logged, so the log order does not depend on how fast the polls race the VM's start.
+if args[0] == "exec" and args[1] != "-i" and (os.environ.get("FAKE_TART_NOT_READY") or not os.path.exists(os.path.join(base, "running-" + args[1]))):
+    sys.exit(1)
 with open(os.path.join(base, "calls.jsonl"), "a") as log:
     log.write(json.dumps(args) + "\\n")
 vms_path = os.path.join(base, "vms.json")
@@ -47,6 +52,7 @@ elif command == "delete":
 elif command == "stop":
     open(os.path.join(base, "stopped-" + args[1]), "w").close()
 elif command == "run":
+    open(os.path.join(base, "running-" + args[-1]), "w").close()
     marker = os.path.join(base, "stopped-" + args[-1])
     deadline = time.time() + 20
     while time.time() < deadline and not os.path.exists(marker):
@@ -54,8 +60,6 @@ elif command == "run":
 elif command == "exec":
     if args[1] == "-i":
         open(os.path.join(base, "stdin.txt"), "w").write(sys.stdin.read())
-    elif os.environ.get("FAKE_TART_NOT_READY"):
-        sys.exit(1)
 """
 
 
@@ -129,7 +133,7 @@ class SupervisorTest(unittest.TestCase):
             key_path="/unused",
             api_url=f"http://127.0.0.1:{self.api.server_address[1]}",
             job_timeout_seconds=30,
-            ready_attempts=2,
+            ready_attempts=500,
             ready_interval_seconds=0,
             retry_seconds=0,
             reap_interval_seconds=60,
@@ -138,7 +142,7 @@ class SupervisorTest(unittest.TestCase):
             self.settings,
             supervisor.Tart(self.settings.tart_bin),
             supervisor.GitHub(self.settings, token_provider=lambda: "stub-token"),
-            sleep=lambda _: None,
+            sleep=lambda _: time.sleep(0.01),
         )
 
     def calls(self) -> list[list[str]]:
@@ -184,6 +188,7 @@ class SupervisorTest(unittest.TestCase):
     def test_a_vm_that_never_answers_is_still_deleted_and_deregistered(self) -> None:
         os.environ["FAKE_TART_NOT_READY"] = "1"
         self.addCleanup(os.environ.pop, "FAKE_TART_NOT_READY", None)
+        self.supervisor.settings = dataclasses.replace(self.settings, ready_attempts=3)
         with self.assertRaises(TimeoutError):
             self.supervisor.cycle()
         self.assertEqual(self.vms(), [])
