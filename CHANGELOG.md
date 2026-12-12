@@ -1,3 +1,13 @@
+## [3.15.10](https://github.com/ExaDev/github-runner/compare/v3.15.9...v3.15.10) (2026-12-12)
+
+### Bug Fixes
+
+* **macos:** register Tart runners with the platform labels ([795785a](https://github.com/ExaDev/github-runner/commit/795785afd3d68944df7d6683b2a1446ad30d1617))
+
+### Documentation
+
+* **macos:** say what the Tart role needs first, what success looks like and how its labels coexist ([a113268](https://github.com/ExaDev/github-runner/commit/a1132682879dee761a633871c431071532af294f))
+
 ## [3.15.9](https://github.com/ExaDev/github-runner/compare/v3.15.8...v3.15.9) (2026-12-12)
 
 ### Bug Fixes
