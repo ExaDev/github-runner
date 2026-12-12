@@ -144,6 +144,23 @@ class TartRunnerRoleTest(unittest.TestCase):
         self.assertGreater(start["retries"], 1)
         self.assertIn(".rc == 0", start["until"])
 
+    def test_a_changed_template_input_deletes_the_template_before_it_is_built_again(self) -> None:
+        tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
+        enabled = next(task for task in tasks if task["name"] == "Configure the enabled Tart runner")["block"]
+        names = [task["name"] for task in enabled]
+        order = ["Record what the template is built from", "List the host's local Tart VMs", "Delete a template built from other inputs", "Build the VM template from the pinned image"]
+        self.assertEqual([names.index(name) for name in order], sorted(names.index(name) for name in order))
+        record = enabled[names.index("Record what the template is built from")]
+        for variable in ("base_image", "runner_version", "runner_sha256", "template_commands"):
+            self.assertIn("github_runner_macos_tart_runner_" + variable, record["ansible.builtin.copy"]["content"])
+        build = enabled[names.index("Build the VM template from the pinned image")]
+        self.assertIn("template_inputs is changed", " ".join(build["when"]))
+        self.assertIn("TEMPLATE_COMMANDS", build["environment"])
+
+    def test_the_guest_path_reaches_the_supervisor_settings(self) -> None:
+        template = (ROLE / "templates" / "supervisor.json.j2").read_text()
+        self.assertIn("github_runner_macos_tart_runner_guest_path", template)
+
     def test_every_notified_handler_exists(self) -> None:
         handlers = yaml.safe_load((ROLE / "handlers" / "main.yml").read_text())
         listened = {handler["listen"] for handler in handlers}

@@ -187,6 +187,14 @@
         mode: "0400"
       notify: Restart Tart runner supervisor
 
+    # The template is built from these inputs only, so a change to any of them is a request for a new template, and the fingerprint file is how the next run tells.
+    - name: Record what the template is built from
+      ansible.builtin.copy:
+        content: "{{ [github_runner_macos_tart_runner_base_image, github_runner_macos_tart_runner_runner_version, github_runner_macos_tart_runner_runner_sha256, github_runner_macos_tart_runner_template_commands] | to_json | hash('sha256') }}\n"
+        dest: "{{ github_runner_macos_tart_runner_root }}/template.inputs"
+        mode: "0600"
+      register: github_runner_macos_tart_runner_template_inputs
+
     - name: List the host's local Tart VMs
       ansible.builtin.command:
         argv: ["{{ github_runner_macos_tart_runner_tart_bin }}", list, --source, local, --format, json]
@@ -196,6 +204,17 @@
       changed_when: false
       check_mode: false
       when: not ansible_check_mode
+
+    - name: Delete a template built from other inputs
+      ansible.builtin.command:
+        argv: ["{{ github_runner_macos_tart_runner_tart_bin }}", delete, "{{ github_runner_macos_tart_runner_template_name }}"]
+      environment:
+        TART_HOME: "{{ github_runner_macos_tart_runner_tart_home }}"
+      changed_when: true
+      when:
+        - not ansible_check_mode
+        - github_runner_macos_tart_runner_template_inputs is changed
+        - github_runner_macos_tart_runner_template_name in (github_runner_macos_tart_runner_local_vms.stdout | from_json | map(attribute='Name') | list)
 
     # A macOS guest needs the login keychain of a user with a login session (Tart FAQ, headless machines), so the template is built, like the jobs, by the connecting user who is logged in at the console. The image pull alone moves tens of gigabytes, so the build runs asynchronously and is polled: no single SSH channel has to stay open, and silent, for the whole build.
     - name: Build the VM template from the pinned image
@@ -211,10 +230,13 @@
         RUNNER_VERSION: "{{ github_runner_macos_tart_runner_runner_version }}"
         RUNNER_SHA256: "{{ github_runner_macos_tart_runner_runner_sha256 }}"
         RUNNER_DIR: "{{ github_runner_macos_tart_runner_runner_dir }}"
+        TEMPLATE_COMMANDS: "{{ github_runner_macos_tart_runner_template_commands | join('\n') }}"
       changed_when: true
       when:
         - not ansible_check_mode
-        - github_runner_macos_tart_runner_template_name not in (github_runner_macos_tart_runner_local_vms.stdout | from_json | map(attribute='Name') | list)
+        - >-
+          github_runner_macos_tart_runner_template_inputs is changed
+          or github_runner_macos_tart_runner_template_name not in (github_runner_macos_tart_runner_local_vms.stdout | from_json | map(attribute='Name') | list)
       notify: Restart Tart runner supervisor
 
     - name: Install the supervisor launch agent
