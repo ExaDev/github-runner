@@ -6,7 +6,7 @@ This role is for whoever maintains a fleet's Macs and wants jobs that need macOS
 
 ## Enabling it
 
-In the host's `host_vars` in the fleet repository, set the settings below, then run `ansible-playbook -i inventory.yml exadev.github_runner.macos_tart_runner --limit <host> --check` and, when the check looks right, the same without `--check`. The first real run downloads the base image and builds the template, which takes a while and several tens of gigabytes of disk.
+In the host's `host_vars` in the fleet repository, set the settings below, then run `ansible-playbook -i inventory.yml exadev.github_runner.macos_tart_runner --limit <host> --check` and, when the check looks right, the same without `--check`. The first real run downloads the base image and builds the template, which takes a while and several tens of gigabytes of disk. Before it, Homebrew must be installed on the Mac, because the role installs Tart through it, and the user Ansible connects as must be logged in at the console (see Security). The run has worked when it ends with no failed tasks, `launchctl print gui/$(id -u)/io.exadev.tart-runner` on the Mac shows the agent running, and the repository's runner list (`gh api repos/<organization>/<repository>/actions/runners`) shows a runner carrying the label.
 
 ```yaml
 github_runner_macos_tart_runner_enabled: true
@@ -18,9 +18,9 @@ github_runner_macos_tart_runner_private_key_op_reference: op://vault/item/privat
 github_runner_macos_tart_runner_base_image: ghcr.io/cirruslabs/macos-tahoe-base@sha256:<64 hexadecimal digits>
 ```
 
-The playbook runs on the hosts named by `github_runner_macos_tart_runner_hosts`, which defaults to the `github_runner_cluster` inventory group. The GitHub App needs repository Administration read and write and Metadata read. To pin the image, pull it by tag once and read its digest, for example `tart pull ghcr.io/cirruslabs/macos-tahoe-base:latest` followed by `tart list --source oci --format json`, or `crane digest ghcr.io/cirruslabs/macos-tahoe-base:latest`, then use the `name@sha256:...` form.
+The playbook runs on the hosts named by `github_runner_macos_tart_runner_hosts`, which defaults to the `github_runner_cluster` inventory group. The GitHub App needs repository Administration read and write and Metadata read. Create it by hand in the owning account's developer settings (`github_app_setup.yml` makes an organisation App with different permissions) and install it on the repository; the installation id is the number at the end of the installation's settings URL. To pin the image, pull it by tag once and read its digest, for example `tart pull ghcr.io/cirruslabs/macos-tahoe-base:latest` followed by `tart list --source oci --format json`, or `crane digest ghcr.io/cirruslabs/macos-tahoe-base:latest`, then use the `name@sha256:...` form.
 
-A workflow job then selects the VM with `runs-on: exadev-macos-vm` (the label is `github_runner_macos_tart_runner_label`). Each runner is also registered with `self-hosted`, `macOS` and `ARM64`, so a job written for a bare macOS runner, such as `runs-on: [self-hosted, macOS, <label>]`, selects it unchanged. The supervisor logs to `supervisor.stderr.log` in `github_runner_macos_tart_runner_root`.
+A workflow job then selects the VM with `runs-on: exadev-macos-vm` (the label is `github_runner_macos_tart_runner_label`). Each runner is also registered with `self-hosted`, `macOS` and `ARM64`, so a job written for a bare macOS runner, such as `runs-on: [self-hosted, macOS, <label>]`, selects it unchanged. The custom label is what separates these runners from any other macOS runner of the repository, including those of `github_runner_macos_actions_runner`, which carry `self-hosted` and `macOS` too: a job that lists only those two can land on either kind, so give a job the custom label to reach the VM and use the same label on both kinds to move a job between them. The supervisor logs to `supervisor.stderr.log` in `github_runner_macos_tart_runner_root`.
 
 ## How a job runs
 
@@ -41,7 +41,7 @@ The supervisor only ever stops or deletes a VM whose name is its prefix plus 32 
 
 ## The template VM
 
-On first run the role runs `prepare_base.sh`, which clones the pinned image, installs the checksummed runner package into it, turns off remote login and screen sharing (jobs reach the guest through the guest agent, never over the network), verifies both are off and clones the result to `github_runner_macos_tart_runner_template_name`. Changing the base image or runner version does not rebuild an existing template: delete the template VM on the host and rerun the role.
+On first run the role runs `prepare_base.sh`, which clones the pinned image, installs the checksummed runner package into it, turns off remote login and screen sharing (jobs reach the guest through the guest agent, never over the network), verifies both are off and clones the result to `github_runner_macos_tart_runner_template_name`. Changing the base image or runner version does not rebuild an existing template: delete the template VM on the host (`TART_HOME=<user dir>/.exadev-tart-runner/tart tart delete <template name>`, since the role keeps its VMs outside Tart's default home) and rerun the role.
 
 ## Security
 
