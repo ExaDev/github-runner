@@ -197,10 +197,12 @@
       check_mode: false
       when: not ansible_check_mode
 
-    # A macOS guest needs the login keychain of a user with a login session (Tart FAQ, headless machines), so the template is built, like the jobs, by the connecting user who is logged in at the console.
+    # A macOS guest needs the login keychain of a user with a login session (Tart FAQ, headless machines), so the template is built, like the jobs, by the connecting user who is logged in at the console. The image pull alone moves tens of gigabytes, so the build runs asynchronously and is polled: no single SSH channel has to stay open, and silent, for the whole build.
     - name: Build the VM template from the pinned image
       ansible.builtin.command:
         argv: ["{{ github_runner_macos_tart_runner_libexec_dir }}/prepare_base.sh"]
+      async: 10800
+      poll: 30
       environment:
         TART_HOME: "{{ github_runner_macos_tart_runner_tart_home }}"
         TART_BIN: "{{ github_runner_macos_tart_runner_tart_bin }}"

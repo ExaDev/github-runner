@@ -117,6 +117,13 @@ class TartRunnerRoleTest(unittest.TestCase):
         self.assertEqual(names[0], "Tap the Homebrew repository that holds Tart")
         self.assertEqual(names[-1], "Install Tart through Homebrew")
 
+    def test_the_template_build_is_polled_rather_than_held_on_one_connection(self) -> None:
+        tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
+        enabled = next(task for task in tasks if task["name"] == "Configure the enabled Tart runner")["block"]
+        build = next(task for task in enabled if task["name"] == "Build the VM template from the pinned image")
+        self.assertGreater(build["async"], 0)
+        self.assertGreater(build["poll"], 0)
+
     def test_every_notified_handler_exists(self) -> None:
         handlers = yaml.safe_load((ROLE / "handlers" / "main.yml").read_text())
         listened = {handler["listen"] for handler in handlers}
