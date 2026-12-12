@@ -138,6 +138,12 @@ class TartRunnerRoleTest(unittest.TestCase):
         clone = script.index('clone "${BASE_IMAGE}"')
         self.assertIn("\ncleanup\n", script[trap:clone])
 
+    def test_the_supervisor_start_is_retried_while_launchd_removes_the_old_agent(self) -> None:
+        handlers = yaml.safe_load((ROLE / "handlers" / "main.yml").read_text())
+        start = next(handler for handler in handlers if handler["name"] == "Start the Tart runner supervisor")
+        self.assertGreater(start["retries"], 1)
+        self.assertIn(".rc == 0", start["until"])
+
     def test_every_notified_handler_exists(self) -> None:
         handlers = yaml.safe_load((ROLE / "handlers" / "main.yml").read_text())
         listened = {handler["listen"] for handler in handlers}
