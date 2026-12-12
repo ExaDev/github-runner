@@ -1,3 +1,9 @@
+## [3.15.4](https://github.com/ExaDev/github-runner/compare/v3.15.3...v3.15.4) (2026-12-12)
+
+### Bug Fixes
+
+* **macos:** tap the Tart repository and let the supervisor account run its programs ([4a9ea2d](https://github.com/ExaDev/github-runner/commit/4a9ea2d67e088cd78e49971bb07e00181e576ec2))
+
 ## [3.15.3](https://github.com/ExaDev/github-runner/compare/v3.15.2...v3.15.3) (2026-12-12)
 
 ### Bug Fixes
