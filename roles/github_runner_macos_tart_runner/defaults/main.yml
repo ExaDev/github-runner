@@ -31,14 +31,12 @@ github_runner_macos_tart_runner_reap_interval_seconds: 60
 github_runner_macos_tart_runner_api_url: https://api.github.com
 # VM names are this prefix plus 32 hexadecimal digits; only such names are ever stopped or deleted. Give each supervisor on a host its own prefix.
 github_runner_macos_tart_runner_vm_prefix: "exadev-tart-"
-# macOS role accounts require a leading underscore and a UID in 450-499; they do not need an interactive password. The bare macOS runner role and other tools take 497 and 498, so this default sits below them; a host that has 495 taken sets its own.
-github_runner_macos_tart_runner_user: _tart-runner
-github_runner_macos_tart_runner_uid: 495
-github_runner_macos_tart_runner_root: /var/lib/exadev-tart-runner
+# The supervisor runs as the user Ansible connects as, in that user's login session: Virtualization.framework needs an unlocked login keychain to start a macOS guest (Tart FAQ, headless machines), which a role account or a system daemon does not have. That user must therefore be logged in at the console, and the job's VM, not that user, is the isolation boundary.
+github_runner_macos_tart_runner_root: "{{ ansible_facts['user_dir'] }}/.exadev-tart-runner"
 github_runner_macos_tart_runner_tart_home: "{{ github_runner_macos_tart_runner_root }}/tart"
 github_runner_macos_tart_runner_libexec_dir: /usr/local/libexec/exadev-tart-runner
 github_runner_macos_tart_runner_tart_bin: /opt/homebrew/bin/tart
 github_runner_macos_tart_runner_brew_bin: /opt/homebrew/bin/brew
 github_runner_macos_tart_runner_launchd_label: io.exadev.tart-runner
-github_runner_macos_tart_runner_plist: "/Library/LaunchDaemons/{{ github_runner_macos_tart_runner_launchd_label }}.plist"
+github_runner_macos_tart_runner_plist: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/{{ github_runner_macos_tart_runner_launchd_label }}.plist"
 github_runner_macos_tart_runner_path: /opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin:/usr/bin:/bin:/usr/sbin:/sbin

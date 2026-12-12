@@ -1,11 +1,12 @@
 ---
-- name: Read the host platform
+- name: Read the host platform and connecting user
   ansible.builtin.setup:
     gather_subset:
       - "!all"
       - "!min"
       - platform
-  when: "'system' not in ansible_facts"
+      - user
+  when: "'system' not in ansible_facts or 'user_uid' not in ansible_facts"
 
 - name: End the role on a non-macOS host
   ansible.builtin.meta: end_role
@@ -16,14 +17,12 @@
   block:
     # Stopping the supervisor stops and deletes the VMs it owns, and a just-in-time registration disappears with its VM, so nothing else needs deregistering.
     - name: Stop a disabled Tart runner supervisor
-      become: true
       ansible.builtin.command:
-        argv: [launchctl, bootout, "system/{{ github_runner_macos_tart_runner_launchd_label }}"]
+        argv: [launchctl, bootout, "gui/{{ ansible_facts['user_uid'] }}/{{ github_runner_macos_tart_runner_launchd_label }}"]
       failed_when: false
       changed_when: false
 
-    - name: Remove the disabled supervisor's launch daemon
-      become: true
+    - name: Remove the disabled supervisor's launch agent
       ansible.builtin.file:
         path: "{{ github_runner_macos_tart_runner_plist }}"
         state: absent
@@ -53,6 +52,7 @@
       ansible.builtin.assert:
         that:
           - ansible_facts['architecture'] == 'arm64'
+          - ansible_facts['user_uid'] | int > 0
           - github_runner_macos_tart_runner_slots | int >= 1
           - github_runner_macos_tart_runner_slots | int <= 2
           - github_runner_macos_tart_runner_organization | length > 0
@@ -68,50 +68,7 @@
         quiet: true
       no_log: true
 
-    - name: Read the runner account
-      ansible.builtin.command:
-        argv: [dscl, ., -read, "/Users/{{ github_runner_macos_tart_runner_user }}", UniqueID]
-      register: github_runner_macos_tart_runner_account
-      changed_when: false
-      failed_when: false
-      check_mode: false
-
-    - name: Create the unprivileged runner account
-      become: true
-      ansible.builtin.command:
-        argv:
-          - sysadminctl
-          - -addUser
-          - "{{ github_runner_macos_tart_runner_user }}"
-          - -fullName
-          - Tart Runner Supervisor
-          - -UID
-          - "{{ github_runner_macos_tart_runner_uid }}"
-          - -shell
-          - /usr/bin/false
-          - -home
-          - "{{ github_runner_macos_tart_runner_root }}"
-          - -roleAccount
-      changed_when: true
-      when: github_runner_macos_tart_runner_account.rc != 0
-
     # Homebrew refuses to install a formula while the Command Line Tools are older than the macOS release requires, and a Mac that took a macOS update can be in that state with no Tools update applied. The first failure that says so is answered by installing the Tools update Software Update lists, which needs no restart, and then installing Tart again.
-    - name: Read the runner account after creation
-      ansible.builtin.command:
-        argv: [dscl, ., -read, "/Users/{{ github_runner_macos_tart_runner_user }}", UniqueID]
-      register: github_runner_macos_tart_runner_verified_account
-      changed_when: false
-      when: not ansible_check_mode
-
-    # sysadminctl exits successfully without creating an account whose UID another account already holds, so the account is read back and the run stops here, not at the first task that needs it.
-    - name: Require the runner account's expected identity
-      ansible.builtin.assert:
-        that:
-          - "github_runner_macos_tart_runner_verified_account.stdout is regex('UniqueID: ' ~ (github_runner_macos_tart_runner_uid | string) ~ '$')"
-        fail_msg: The runner account does not exist with UID {{ github_runner_macos_tart_runner_uid }}; another account may hold that UID, so set github_runner_macos_tart_runner_uid to a free one between 450 and 499.
-        quiet: true
-      when: not ansible_check_mode
-
     - name: Install Tart
       block:
         - name: Tap the Homebrew repository that holds Tart
@@ -172,37 +129,30 @@
             name: openai/tools/tart
             state: present
 
-    - name: Create the supervisor's directories
+    # The programs' parent, and the programs' own directory, are root's and traversable by everyone: the supervisor runs as the connecting user, who is not root and must reach its own programs.
+    - name: Create the supervisor's programs directory
       become: true
       ansible.builtin.file:
-        path: "{{ item.path }}"
+        path: "{{ item }}"
         state: directory
-        owner: "{{ item.owner }}"
-        group: "{{ item.group }}"
-        mode: "{{ item.mode }}"
+        owner: root
+        group: wheel
+        mode: "0755"
       loop:
-        # The programs' parent: created by an earlier run with the connecting user's umask (0750 root:wheel), which the supervisor's account, not being in wheel, cannot traverse to reach its own programs.
-        - path: "{{ github_runner_macos_tart_runner_libexec_dir | dirname }}"
-          owner: root
-          group: wheel
-          mode: "0755"
-        - path: "{{ github_runner_macos_tart_runner_root }}"
-          owner: "{{ github_runner_macos_tart_runner_user }}"
-          group: staff
-          mode: "0750"
-        - path: "{{ github_runner_macos_tart_runner_tart_home }}"
-          owner: "{{ github_runner_macos_tart_runner_user }}"
-          group: staff
-          mode: "0750"
-        # The supervisor's account is not in group wheel, and it must traverse this directory to run the programs in it, which are root-owned and not secret.
-        - path: "{{ github_runner_macos_tart_runner_libexec_dir }}"
-          owner: root
-          group: wheel
-          mode: "0755"
-      loop_control:
-        label: "{{ item.path }}"
+        - "{{ github_runner_macos_tart_runner_libexec_dir | dirname }}"
+        - "{{ github_runner_macos_tart_runner_libexec_dir }}"
 
-    # The programs live outside the runner account's own directory, owned by root, so a compromised supervisor cannot rewrite the code launchd starts next.
+    - name: Create the supervisor's working directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0700"
+      loop:
+        - "{{ github_runner_macos_tart_runner_root }}"
+        - "{{ github_runner_macos_tart_runner_tart_home }}"
+        - "{{ github_runner_macos_tart_runner_plist | dirname }}"
+
+    # The programs are root's, outside the user's own directory, so a compromised supervisor cannot rewrite the code launchd starts next.
     - name: Install the supervisor programs
       become: true
       ansible.builtin.copy:
@@ -223,29 +173,21 @@
       notify: Restart Tart runner supervisor
 
     - name: Install the App key for the supervisor
-      become: true
       ansible.builtin.copy:
         content: "{{ github_runner_macos_tart_runner_private_key }}"
         dest: "{{ github_runner_macos_tart_runner_root }}/app-key.pem"
-        owner: "{{ github_runner_macos_tart_runner_user }}"
-        group: staff
         mode: "0400"
       no_log: true
       notify: Restart Tart runner supervisor
 
     - name: Install the supervisor settings
-      become: true
       ansible.builtin.template:
         src: supervisor.json.j2
         dest: "{{ github_runner_macos_tart_runner_root }}/supervisor.json"
-        owner: "{{ github_runner_macos_tart_runner_user }}"
-        group: staff
         mode: "0400"
       notify: Restart Tart runner supervisor
 
     - name: List the host's local Tart VMs
-      become: true
-      become_user: "{{ github_runner_macos_tart_runner_user }}"
       ansible.builtin.command:
         argv: ["{{ github_runner_macos_tart_runner_tart_bin }}", list, --source, local, --format, json]
       environment:
@@ -255,9 +197,8 @@
       check_mode: false
       when: not ansible_check_mode
 
+    # A macOS guest needs the login keychain of a user with a login session (Tart FAQ, headless machines), so the template is built, like the jobs, by the connecting user who is logged in at the console.
     - name: Build the VM template from the pinned image
-      become: true
-      become_user: "{{ github_runner_macos_tart_runner_user }}"
       ansible.builtin.command:
         argv: ["{{ github_runner_macos_tart_runner_libexec_dir }}/prepare_base.sh"]
       environment:
@@ -274,13 +215,10 @@
         - github_runner_macos_tart_runner_template_name not in (github_runner_macos_tart_runner_local_vms.stdout | from_json | map(attribute='Name') | list)
       notify: Restart Tart runner supervisor
 
-    - name: Install the supervisor launch daemon
-      become: true
+    - name: Install the supervisor launch agent
       ansible.builtin.template:
         src: supervisor.plist.j2
         dest: "{{ github_runner_macos_tart_runner_plist }}"
-        owner: root
-        group: wheel
         mode: "0644"
         validate: plutil -lint %s
       notify: Restart Tart runner supervisor
