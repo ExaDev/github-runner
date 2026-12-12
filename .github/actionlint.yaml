@@ -2,6 +2,8 @@ self-hosted-runner:
   labels:
     # The ARC runner scale set label the fleet smoke tests (test-arc-runner.yml, test-autoscaler.yml) target - see docs/architecture.md.
     - exadev-runners
+    # The Tart macOS VM runner label the test-macos-vm.yml probe targets - see roles/github_runner_macos_tart_runner/README.md.
+    - exadev-macos-vm
 
 # Configuration variables in array of strings defined in your repository or
 # organization. `null` means disabling configuration variables check.
