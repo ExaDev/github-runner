@@ -1,3 +1,13 @@
+## [3.15.6](https://github.com/ExaDev/github-runner/compare/v3.15.5...v3.15.6) (2026-12-12)
+
+### Bug Fixes
+
+* **macos:** run the Tart supervisor in the connecting user's login session ([6a8b45d](https://github.com/ExaDev/github-runner/commit/6a8b45d54566f50e2d55073fd33df182350869bd))
+
+### Tests
+
+* **macos:** make the fake guest agent answer only once the VM has started ([2e97910](https://github.com/ExaDev/github-runner/commit/2e97910b9137dcb7dfb1a9abf534b23636705ee8))
+
 ## [3.15.5](https://github.com/ExaDev/github-runner/compare/v3.15.4...v3.15.5) (2026-12-12)
 
 ### Bug Fixes
