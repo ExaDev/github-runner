@@ -1,0 +1,43 @@
+---
+# One disposable Tart VM per job, beside the cluster and never part of it: ARC pods cannot run macOS, and a persistent host runner is not an isolation boundary. A VM is cloned from a local template for each job and deleted afterwards. Apple's licence allows two additional macOS instances per Mac for software development and testing, so a host never runs more than two.
+github_runner_macos_tart_runner_enabled: false
+github_runner_macos_tart_runner_organization: ""
+github_runner_macos_tart_runner_repository: ""
+github_runner_macos_tart_runner_app_id: ""
+github_runner_macos_tart_runner_installation_id: ""
+github_runner_macos_tart_runner_private_key: ""
+github_runner_macos_tart_runner_private_key_op_reference: ""
+github_runner_macos_tart_runner_label: exadev-macos-vm
+# The repository-level just-in-time endpoint registers into a runner group by id; 1 is the default group.
+github_runner_macos_tart_runner_runner_group_id: 1
+# The image the template is built from. It must be pinned by digest (name@sha256:...), so a template never changes under a running fleet.
+github_runner_macos_tart_runner_base_image: ""
+github_runner_macos_tart_runner_template_name: exadev-macos-template
+# Concurrent VMs on this host, at most the two macOS guests Virtualization.framework allows.
+github_runner_macos_tart_runner_slots: 1
+github_runner_macos_tart_runner_cpu: 4
+github_runner_macos_tart_runner_memory_mb: 8192
+github_runner_macos_tart_runner_disk_gb: 80
+# A guest's runner is installed into the template at this path by the prepare script.
+github_runner_macos_tart_runner_runner_dir: /Users/admin/actions-runner
+github_runner_macos_tart_runner_runner_version: "2.338.2"
+github_runner_macos_tart_runner_runner_sha256: 25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388
+# GitHub's default maximum job time is 360 minutes; a VM whose runner outlives this is killed and deleted.
+github_runner_macos_tart_runner_job_timeout_seconds: 21600
+github_runner_macos_tart_runner_ready_attempts: 60
+github_runner_macos_tart_runner_ready_interval_seconds: 2
+github_runner_macos_tart_runner_retry_seconds: 30
+github_runner_macos_tart_runner_reap_interval_seconds: 60
+github_runner_macos_tart_runner_api_url: https://api.github.com
+# VM names are this prefix plus 32 hexadecimal digits; only such names are ever stopped or deleted. Give each supervisor on a host its own prefix.
+github_runner_macos_tart_runner_vm_prefix: "exadev-tart-"
+# macOS role accounts require a leading underscore and a UID in 450-499; they do not need an interactive password.
+github_runner_macos_tart_runner_user: _tart-runner
+github_runner_macos_tart_runner_uid: 497
+github_runner_macos_tart_runner_root: /var/lib/exadev-tart-runner
+github_runner_macos_tart_runner_tart_home: "{{ github_runner_macos_tart_runner_root }}/tart"
+github_runner_macos_tart_runner_libexec_dir: /usr/local/libexec/exadev-tart-runner
+github_runner_macos_tart_runner_tart_bin: /opt/homebrew/bin/tart
+github_runner_macos_tart_runner_launchd_label: io.exadev.tart-runner
+github_runner_macos_tart_runner_plist: "/Library/LaunchDaemons/{{ github_runner_macos_tart_runner_launchd_label }}.plist"
+github_runner_macos_tart_runner_path: /opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin:/usr/bin:/bin:/usr/sbin:/sbin

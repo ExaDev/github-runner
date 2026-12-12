@@ -1,0 +1,108 @@
+---
+argument_specs:
+  main:
+    short_description: Runs one disposable Tart macOS VM per GitHub Actions job on an Apple Silicon host, supervised by launchd.
+    options:
+      github_runner_macos_tart_runner_enabled:
+        type: bool
+        default: false
+      github_runner_macos_tart_runner_organization:
+        type: str
+        default: ""
+      github_runner_macos_tart_runner_repository:
+        type: str
+        default: ""
+      github_runner_macos_tart_runner_app_id:
+        type: str
+        default: ""
+      github_runner_macos_tart_runner_installation_id:
+        type: str
+        default: ""
+      github_runner_macos_tart_runner_private_key:
+        type: str
+        default: ""
+        no_log: true
+      github_runner_macos_tart_runner_private_key_op_reference:
+        type: str
+        default: ""
+      github_runner_macos_tart_runner_label:
+        type: str
+        default: "exadev-macos-vm"
+      github_runner_macos_tart_runner_runner_group_id:
+        type: int
+        default: 1
+      github_runner_macos_tart_runner_base_image:
+        type: str
+        default: ""
+      github_runner_macos_tart_runner_template_name:
+        type: str
+        default: "exadev-macos-template"
+      github_runner_macos_tart_runner_slots:
+        type: int
+        default: 1
+      github_runner_macos_tart_runner_cpu:
+        type: int
+        default: 4
+      github_runner_macos_tart_runner_memory_mb:
+        type: int
+        default: 8192
+      github_runner_macos_tart_runner_disk_gb:
+        type: int
+        default: 80
+      github_runner_macos_tart_runner_runner_dir:
+        type: str
+        default: "/Users/admin/actions-runner"
+      github_runner_macos_tart_runner_runner_version:
+        type: str
+        default: "2.338.2"
+      github_runner_macos_tart_runner_runner_sha256:
+        type: str
+        default: "25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388"
+      github_runner_macos_tart_runner_job_timeout_seconds:
+        type: int
+        default: 21600
+      github_runner_macos_tart_runner_ready_attempts:
+        type: int
+        default: 60
+      github_runner_macos_tart_runner_ready_interval_seconds:
+        type: int
+        default: 2
+      github_runner_macos_tart_runner_retry_seconds:
+        type: int
+        default: 30
+      github_runner_macos_tart_runner_reap_interval_seconds:
+        type: int
+        default: 60
+      github_runner_macos_tart_runner_api_url:
+        type: str
+        default: "https://api.github.com"
+      github_runner_macos_tart_runner_vm_prefix:
+        type: str
+        default: "exadev-tart-"
+      github_runner_macos_tart_runner_user:
+        type: str
+        default: "_tart-runner"
+      github_runner_macos_tart_runner_uid:
+        type: int
+        default: 497
+      github_runner_macos_tart_runner_root:
+        type: path
+        default: "/var/lib/exadev-tart-runner"
+      github_runner_macos_tart_runner_tart_home:
+        type: path
+        default: ""
+      github_runner_macos_tart_runner_libexec_dir:
+        type: path
+        default: "/usr/local/libexec/exadev-tart-runner"
+      github_runner_macos_tart_runner_tart_bin:
+        type: path
+        default: "/opt/homebrew/bin/tart"
+      github_runner_macos_tart_runner_launchd_label:
+        type: str
+        default: "io.exadev.tart-runner"
+      github_runner_macos_tart_runner_plist:
+        type: path
+        default: ""
+      github_runner_macos_tart_runner_path:
+        type: str
+        default: "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin:/usr/bin:/bin:/usr/sbin:/sbin"

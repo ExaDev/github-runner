@@ -1,0 +1,7 @@
+---
+# A Tart runner is a host process that boots one disposable macOS VM per job: the VM is the isolation boundary, so unlike the persistent macOS runner it needs no trust between the repository's workflows. The role keeps at most the two macOS guests Apple's licence and Virtualization.framework allow on one host.
+- name: Install Tart macOS VM runners
+  hosts: "{{ github_runner_macos_tart_runner_hosts | default(github_runner_cluster_group | default('github_runner_cluster')) }}"
+  gather_facts: true
+  roles:
+    - exadev.github_runner.github_runner_macos_tart_runner

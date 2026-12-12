@@ -1,0 +1,10 @@
+---
+galaxy_info:
+  author: ExaDev
+  description: Runs one disposable Tart macOS VM per GitHub Actions job on an Apple Silicon host, supervised by launchd.
+  license: MIT
+  min_ansible_version: "2.15"
+  platforms:
+    - name: MacOSX
+      versions: [all]
+dependencies: []

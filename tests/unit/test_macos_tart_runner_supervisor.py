@@ -1,0 +1,238 @@
+"""Behavioural tests for the Tart runner supervisor against a fake `tart` command and a stub GitHub API."""
+
+from __future__ import annotations
+
+import http.server
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[2]
+FILES = ROOT / "roles" / "github_runner_macos_tart_runner" / "files"
+# The role copies generate_app_jwt.py from the ARC role beside the supervisor on the host; in the repository it is imported from where it lives.
+sys.path.insert(0, str(FILES))
+sys.path.insert(0, str(ROOT / "roles" / "github_runner_arc" / "files"))
+
+import supervisor  # noqa: E402
+
+PREFIX = "unit-tart-"
+JIT_CONFIG = "made-up-jit-configuration"
+OWNED = PREFIX + "0123456789abcdef0123456789abcdef"
+
+# A stand-in for `tart`: it keeps the VM list in a file, appends every call to a log, blocks `run` until `stop` marks the VM, and records the standard input of `exec -i`.
+FAKE_TART = """#!{python}
+import json, os, sys, time
+base = os.environ["FAKE_TART_DIR"]
+args = sys.argv[1:]
+with open(os.path.join(base, "calls.jsonl"), "a") as log:
+    log.write(json.dumps(args) + "\\n")
+vms_path = os.path.join(base, "vms.json")
+vms = json.load(open(vms_path)) if os.path.exists(vms_path) else []
+command = args[0]
+if command == "list":
+    print(json.dumps([{{"Name": name, "Source": "local"}} for name in vms]))
+elif command == "clone":
+    vms.append(args[2]); json.dump(vms, open(vms_path, "w"))
+elif command == "delete":
+    if not os.environ.get("FAKE_TART_KEEP_VMS"):
+        json.dump([n for n in vms if n != args[1]], open(vms_path, "w"))
+elif command == "stop":
+    open(os.path.join(base, "stopped-" + args[1]), "w").close()
+elif command == "run":
+    marker = os.path.join(base, "stopped-" + args[-1])
+    deadline = time.time() + 20
+    while time.time() < deadline and not os.path.exists(marker):
+        time.sleep(0.02)
+elif command == "exec":
+    if args[1] == "-i":
+        open(os.path.join(base, "stdin.txt"), "w").write(sys.stdin.read())
+    elif os.environ.get("FAKE_TART_NOT_READY"):
+        sys.exit(1)
+"""
+
+
+class StubGitHub(http.server.ThreadingHTTPServer):
+    """Records every request and answers the four endpoints the supervisor calls."""
+
+    def __init__(self) -> None:
+        super().__init__(("127.0.0.1", 0), StubHandler)
+        self.requests: list[tuple[str, str, dict[str, object] | None, str]] = []
+        self.runners: list[dict[str, object]] = []
+
+
+class StubHandler(http.server.BaseHTTPRequestHandler):
+    server: StubGitHub
+
+    def _answer(self, status: int, body: object | None = None) -> None:
+        payload = json.dumps(body).encode() if body is not None else b""
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def _handle(self) -> None:
+        length = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(length)) if length else None
+        self.server.requests.append((self.command, self.path, body, self.headers.get("Authorization", "")))
+        if self.command == "POST" and self.path.endswith("/generate-jitconfig"):
+            self._answer(201, {"runner": {"id": 7, "name": body["name"]}, "encoded_jit_config": JIT_CONFIG})
+        elif self.command == "DELETE":
+            self._answer(204)
+        elif self.command == "GET":
+            self._answer(200, {"runners": self.server.runners})
+        else:
+            self._answer(404)
+
+    do_GET = do_POST = do_DELETE = _handle
+
+    def log_message(self, *_: object) -> None:
+        pass
+
+
+class SupervisorTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        tart = self.dir / "tart"
+        tart.write_text(FAKE_TART.format(python=sys.executable))
+        tart.chmod(0o755)
+        patcher = mock.patch.dict(os.environ, {"FAKE_TART_DIR": str(self.dir)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.api = StubGitHub()
+        threading.Thread(target=self.api.serve_forever, daemon=True).start()
+        self.addCleanup(self.api.server_close)
+        self.addCleanup(self.api.shutdown)
+        self.settings = supervisor.Settings(
+            tart_bin=str(tart),
+            base_image="template",
+            vm_prefix=PREFIX,
+            slots=1,
+            cpu=2,
+            memory_mb=4096,
+            disk_gb=50,
+            organization="acme",
+            repository="widgets",
+            label="vm-label",
+            runner_group_id=1,
+            runner_dir="/runner",
+            app_id="1",
+            installation_id="2",
+            key_path="/unused",
+            api_url=f"http://127.0.0.1:{self.api.server_address[1]}",
+            job_timeout_seconds=30,
+            ready_attempts=2,
+            ready_interval_seconds=0,
+            retry_seconds=0,
+            reap_interval_seconds=60,
+        )
+        self.supervisor = supervisor.Supervisor(
+            self.settings,
+            supervisor.Tart(self.settings.tart_bin),
+            supervisor.GitHub(self.settings, token_provider=lambda: "stub-token"),
+            sleep=lambda _: None,
+        )
+
+    def calls(self) -> list[list[str]]:
+        path = self.dir / "calls.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def vms(self) -> list[str]:
+        path = self.dir / "vms.json"
+        return json.loads(path.read_text()) if path.exists() else []
+
+    def seed_vms(self, names: list[str]) -> None:
+        (self.dir / "vms.json").write_text(json.dumps(names))
+
+    def test_a_job_runs_in_a_fresh_vm_that_is_deleted_afterwards(self) -> None:
+        self.assertTrue(self.supervisor.cycle())
+        commands = [call[0] for call in self.calls() if call[0] != "list"]
+        self.assertEqual(commands, ["clone", "set", "run", "exec", "exec", "stop", "delete"])
+        clone = next(call for call in self.calls() if call[0] == "clone")
+        self.assertEqual(clone[1], "template")
+        self.assertRegex(clone[2], re.escape(PREFIX) + "[0-9a-f]{32}$")
+        run = next(call for call in self.calls() if call[0] == "run")
+        self.assertEqual(run[1:-1], ["--no-graphics", "--no-clipboard", "--no-audio", "--net-softnet"])
+        self.assertEqual(self.vms(), [])
+
+    def test_the_runner_configuration_reaches_the_guest_only_through_standard_input(self) -> None:
+        self.supervisor.cycle()
+        self.assertEqual((self.dir / "stdin.txt").read_text(), JIT_CONFIG + "\n")
+        for call in self.calls():
+            self.assertNotIn(JIT_CONFIG, " ".join(call))
+        runner_call = next(call for call in self.calls() if call[:2] == ["exec", "-i"])
+        self.assertEqual(runner_call[-2:], ["runner", "/runner"])
+
+    def test_the_registration_is_a_labelled_single_use_runner_removed_afterwards(self) -> None:
+        self.supervisor.cycle()
+        method, path, body, authorization = self.api.requests[0]
+        self.assertEqual((method, path), ("POST", "/repos/acme/widgets/actions/runners/generate-jitconfig"))
+        self.assertEqual(authorization, "Bearer stub-token")
+        assert body is not None
+        self.assertEqual((body["labels"], body["runner_group_id"]), (["vm-label"], 1))
+        self.assertRegex(str(body["name"]), re.escape(PREFIX) + "[0-9a-f]{32}$")
+        self.assertIn(("DELETE", "/repos/acme/widgets/actions/runners/7"), [(r[0], r[1]) for r in self.api.requests])
+
+    def test_a_vm_that_never_answers_is_still_deleted_and_deregistered(self) -> None:
+        os.environ["FAKE_TART_NOT_READY"] = "1"
+        self.addCleanup(os.environ.pop, "FAKE_TART_NOT_READY", None)
+        with self.assertRaises(TimeoutError):
+            self.supervisor.cycle()
+        self.assertEqual(self.vms(), [])
+        self.assertIn("DELETE", [r[0] for r in self.api.requests])
+
+    def test_recovery_deletes_only_vms_this_supervisor_owns(self) -> None:
+        foreign = ["hand-made", PREFIX + "not-hexadecimal", "other-tart-0123456789abcdef0123456789abcdef"]
+        self.seed_vms([OWNED, *foreign])
+        self.api.runners = [
+            {"id": 11, "name": OWNED, "status": "offline"},
+            {"id": 12, "name": PREFIX + "ffffffffffffffffffffffffffffffff", "status": "online"},
+            {"id": 13, "name": "someone-else", "status": "offline"},
+        ]
+        self.supervisor.recover()
+        self.assertEqual(self.vms(), foreign)
+        deleted = [r[1] for r in self.api.requests if r[0] == "DELETE"]
+        self.assertEqual(deleted, ["/repos/acme/widgets/actions/runners/11"])
+
+    def test_a_vm_that_cannot_be_deleted_keeps_its_slot(self) -> None:
+        os.environ["FAKE_TART_KEEP_VMS"] = "1"
+        self.addCleanup(os.environ.pop, "FAKE_TART_KEEP_VMS", None)
+        self.assertTrue(self.supervisor.cycle())
+        self.assertEqual(len(self.vms()), 1)
+        self.assertFalse(self.supervisor.cycle())
+        self.assertEqual([call[0] for call in self.calls()].count("clone"), 1)
+
+    def test_a_deleted_vm_frees_its_slot_again(self) -> None:
+        self.assertTrue(self.supervisor.cycle())
+        self.assertTrue(self.supervisor.cycle())
+        self.assertEqual([call[0] for call in self.calls()].count("clone"), 2)
+
+    def test_more_slots_than_the_macos_guest_limit_are_refused(self) -> None:
+        for slots, accepted in ((0, False), (1, True), (supervisor.MAX_MACOS_VMS, True), (supervisor.MAX_MACOS_VMS + 1, False)):
+            path = self.dir / "settings.json"
+            path.write_text(json.dumps({**self.settings.__dict__, "slots": slots}))
+            if accepted:
+                self.assertEqual(supervisor.load_settings(path).slots, slots)
+            else:
+                with self.assertRaises(ValueError):
+                    supervisor.load_settings(path)
+
+    def test_a_registration_already_gone_is_not_an_error_but_other_failures_are(self) -> None:
+        github = supervisor.GitHub(self.settings, token_provider=lambda: "stub-token")
+        with mock.patch.object(github, "_request", side_effect=urllib.error.HTTPError("u", 404, "gone", {}, None)):  # type: ignore[arg-type]
+            github.remove_runner(1)
+        with mock.patch.object(github, "_request", side_effect=urllib.error.HTTPError("u", 500, "boom", {}, None)):  # type: ignore[arg-type]
+            with self.assertRaises(urllib.error.HTTPError):
+                github.remove_runner(1)
+
+
+if __name__ == "__main__":
+    unittest.main()

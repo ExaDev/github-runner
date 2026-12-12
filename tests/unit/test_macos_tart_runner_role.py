@@ -1,0 +1,106 @@
+"""Structural tests for the Tart runner role: its argument spec, its tasks' guards and its rendered templates."""
+
+from __future__ import annotations
+
+import json
+import plistlib
+import re
+import unittest
+from pathlib import Path
+
+import jinja2
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+ROLE = ROOT / "roles" / "github_runner_macos_tart_runner"
+PREFIX = "github_runner_macos_tart_runner_"
+
+
+def defaults() -> dict[str, object]:
+    return yaml.safe_load((ROLE / "defaults" / "main.yml").read_text())
+
+
+def render(template: str, variables: dict[str, object]) -> str:
+    environment = jinja2.Environment(undefined=jinja2.StrictUndefined)
+    environment.filters["to_nice_json"] = lambda value: json.dumps(value, indent=2)
+    return environment.from_string((ROLE / "templates" / template).read_text()).render(**variables)
+
+
+def resolved_defaults() -> dict[str, object]:
+    """The defaults with every self-referencing value rendered, as Ansible would."""
+    values = defaults()
+    environment = jinja2.Environment(undefined=jinja2.StrictUndefined)
+    for _ in range(3):
+        values = {k: environment.from_string(v).render(**values) if isinstance(v, str) and "{{" in v else v for k, v in values.items()}
+    return values
+
+
+class TartRunnerRoleTest(unittest.TestCase):
+    def test_the_argument_spec_covers_exactly_the_defaults(self) -> None:
+        spec = yaml.safe_load((ROLE / "meta" / "argument_specs.yml").read_text())["argument_specs"]["main"]["options"]
+        self.assertEqual(set(spec), set(defaults()))
+        self.assertTrue(spec[PREFIX + "private_key"]["no_log"])
+
+    def test_the_role_is_disabled_by_default_and_every_variable_is_namespaced(self) -> None:
+        self.assertIs(defaults()[PREFIX + "enabled"], False)
+        self.assertTrue(all(name.startswith(PREFIX) for name in defaults()))
+
+    def test_the_default_slot_count_is_within_the_macos_guest_limit(self) -> None:
+        self.assertIn(defaults()[PREFIX + "slots"], (1, 2))
+
+    def test_the_role_asserts_the_digest_pin_slot_limit_and_architecture_before_changing_the_host(self) -> None:
+        tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
+        enabled = next(task for task in tasks if task["name"] == "Configure the enabled Tart runner")["block"]
+        names = [task["name"] for task in enabled]
+        assertion = enabled[names.index("Require the Tart runner settings")]
+        conditions = " ".join(assertion["ansible.builtin.assert"]["that"])
+        for fragment in ("'arm64'", "slots | int <= 2", "@sha256:"):
+            self.assertIn(fragment, conditions)
+        self.assertLess(names.index("Require the Tart runner settings"), names.index("Create the unprivileged runner account"))
+        self.assertTrue(assertion["no_log"])
+
+    def test_secret_bearing_tasks_do_not_log(self) -> None:
+        tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
+        enabled = next(task for task in tasks if task["name"] == "Configure the enabled Tart runner")["block"]
+        for task in enabled:
+            if task["name"] in ("Read the Tart runner App key from 1Password", "Set the Tart runner App key", "Install the App key for the supervisor"):
+                self.assertTrue(task["no_log"], task["name"])
+
+    def test_every_notified_handler_exists(self) -> None:
+        handlers = yaml.safe_load((ROLE / "handlers" / "main.yml").read_text())
+        listened = {handler["listen"] for handler in handlers}
+        text = (ROLE / "tasks" / "main.yml").read_text()
+        notified = set(re.findall(r"notify: (.+)", text))
+        self.assertTrue(notified)
+        self.assertLessEqual(notified, listened)
+
+    def test_the_launch_daemon_runs_the_root_owned_supervisor_as_the_service_account(self) -> None:
+        variables = resolved_defaults()
+        plist = plistlib.loads(render("supervisor.plist.j2", variables).encode())
+        libexec = variables[PREFIX + "libexec_dir"]
+        self.assertEqual(plist["ProgramArguments"][:3], ["/usr/bin/env", "python3", f"{libexec}/supervisor.py"])
+        self.assertEqual(plist["UserName"], variables[PREFIX + "user"])
+        self.assertEqual(plist["EnvironmentVariables"]["TART_HOME"], variables[PREFIX + "tart_home"])
+        self.assertTrue(plist["KeepAlive"])
+
+    def test_the_rendered_settings_load_into_the_supervisor(self) -> None:
+        import sys
+
+        sys.path.insert(0, str(ROLE / "files"))
+        sys.path.insert(0, str(ROOT / "roles" / "github_runner_arc" / "files"))
+        import supervisor
+
+        variables = {**resolved_defaults(), PREFIX + "app_id": "1", PREFIX + "installation_id": "2", PREFIX + "organization": "acme", PREFIX + "repository": "widgets"}
+        rendered = json.loads(render("supervisor.json.j2", variables))
+        self.assertEqual(set(rendered), set(supervisor.Settings.__dataclass_fields__))
+        self.assertEqual(rendered["base_image"], variables[PREFIX + "template_name"])
+        self.assertNotIn("PRIVATE KEY", json.dumps(rendered))
+
+    def test_the_prepare_script_refuses_an_image_that_is_not_pinned_by_digest(self) -> None:
+        text = (ROLE / "files" / "prepare_base.sh").read_text()
+        self.assertIn("@sha256:", text)
+        self.assertIn("exit 1", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
