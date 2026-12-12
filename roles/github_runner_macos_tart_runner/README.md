@@ -24,7 +24,7 @@ A workflow job then selects the VM with `runs-on: exadev-macos-vm` (the label is
 
 ## How a job runs
 
-A launchd daemon starts `supervisor.py`, which keeps up to `github_runner_macos_tart_runner_slots` VMs cycling. Each cycle:
+A launchd agent in the connecting user's login session starts `supervisor.py`, which keeps up to `github_runner_macos_tart_runner_slots` VMs cycling. Each cycle:
 
 1. registers a single-use runner for the repository through GitHub's just-in-time runner endpoint, using a GitHub App installation token;
 2. clones the local template VM to a fresh VM named with `github_runner_macos_tart_runner_vm_prefix` and 32 hexadecimal digits, sets its CPU, memory and disk, and boots it headless on an isolated network;
@@ -45,7 +45,7 @@ On first run the role runs `prepare_base.sh`, which clones the pinned image, ins
 
 ## Security
 
-The App key is installed owner-read-only for the supervisor's account and is used only to mint installation tokens; it never enters a VM. The supervisor's programs live in a root-owned directory outside the account's own. A VM's network is isolated with Tart's softnet mode. The disposable guest is the isolation boundary, so a job's code runs with the guest's administrator rights.
+The supervisor runs as the user Ansible connects as, in that user's login session, so that user must be logged in at the console on each host. Virtualization.framework needs an unlocked login keychain to start a macOS guest (Tart's FAQ, headless machines), which a role account or a system daemon does not have. The App key is installed in that user's directory, owner-read-only, and is used only to mint installation tokens; it never enters a VM. The supervisor's programs live in a root-owned directory the user cannot rewrite. A VM's network is isolated with Tart's softnet mode. The disposable guest is the isolation boundary, so a job's code runs with the guest's administrator rights and cannot reach the user's files.
 
 ## Licensing
 

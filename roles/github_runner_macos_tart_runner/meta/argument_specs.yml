@@ -1,7 +1,7 @@
 ---
 argument_specs:
   main:
-    short_description: Runs one disposable Tart macOS VM per GitHub Actions job on an Apple Silicon host, supervised by launchd.
+    short_description: Runs one disposable Tart macOS VM per GitHub Actions job on an Apple Silicon host, supervised by launchd in the connecting user's login session.
     options:
       github_runner_macos_tart_runner_enabled:
         type: bool
@@ -79,15 +79,9 @@ argument_specs:
       github_runner_macos_tart_runner_vm_prefix:
         type: str
         default: "exadev-tart-"
-      github_runner_macos_tart_runner_user:
-        type: str
-        default: "_tart-runner"
-      github_runner_macos_tart_runner_uid:
-        type: int
-        default: 495
       github_runner_macos_tart_runner_root:
         type: path
-        default: "/var/lib/exadev-tart-runner"
+        default: ""
       github_runner_macos_tart_runner_tart_home:
         type: path
         default: ""
@@ -99,7 +93,7 @@ argument_specs:
         default: "/opt/homebrew/bin/tart"
       github_runner_macos_tart_runner_brew_bin:
         type: path
-        default: /opt/homebrew/bin/brew
+        default: "/opt/homebrew/bin/brew"
       github_runner_macos_tart_runner_launchd_label:
         type: str
         default: "io.exadev.tart-runner"

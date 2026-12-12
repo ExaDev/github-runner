@@ -28,7 +28,7 @@ def render(template: str, variables: dict[str, object]) -> str:
 
 def resolved_defaults() -> dict[str, object]:
     """The defaults with every self-referencing value rendered, as Ansible would."""
-    values = defaults()
+    values = {**defaults(), "ansible_facts": {"user_dir": "/Users/example", "user_uid": 501}}
     environment = jinja2.Environment(undefined=jinja2.StrictUndefined)
     for _ in range(3):
         values = {k: environment.from_string(v).render(**values) if isinstance(v, str) and "{{" in v else v for k, v in values.items()}
@@ -45,12 +45,6 @@ class TartRunnerRoleTest(unittest.TestCase):
         self.assertIs(defaults()[PREFIX + "enabled"], False)
         self.assertTrue(all(name.startswith(PREFIX) for name in defaults()))
 
-    def test_the_default_account_uid_is_a_macos_role_account_uid_the_other_runner_roles_do_not_take(self) -> None:
-        uid = defaults()[PREFIX + "uid"]
-        self.assertTrue(450 <= uid <= 499)
-        other = yaml.safe_load((ROOT / "roles" / "github_runner_macos_actions_runner" / "defaults" / "main.yml").read_text())
-        self.assertNotEqual(uid, other["github_runner_macos_actions_runner_uid"])
-
     def test_the_default_slot_count_is_within_the_macos_guest_limit(self) -> None:
         self.assertIn(defaults()[PREFIX + "slots"], (1, 2))
 
@@ -62,9 +56,8 @@ class TartRunnerRoleTest(unittest.TestCase):
         conditions = " ".join(assertion["ansible.builtin.assert"]["that"])
         for fragment in ("'arm64'", "slots | int <= 2", "@sha256:"):
             self.assertIn(fragment, conditions)
-        self.assertLess(names.index("Require the Tart runner settings"), names.index("Create the unprivileged runner account"))
-        self.assertLess(names.index("Create the unprivileged runner account"), names.index("Require the runner account's expected identity"))
-        self.assertLess(names.index("Require the runner account's expected identity"), names.index("Create the supervisor's directories"))
+        self.assertLess(names.index("Require the Tart runner settings"), names.index("Install Tart"))
+        self.assertLess(names.index("Require the Tart runner settings"), names.index("Create the supervisor's programs directory"))
         self.assertTrue(assertion["no_log"])
 
     def test_secret_bearing_tasks_do_not_log(self) -> None:
@@ -84,19 +77,27 @@ class TartRunnerRoleTest(unittest.TestCase):
         self.assertEqual(rescue[-2:], ["Install the Command Line Tools update", "Install Tart through Homebrew with the updated Command Line Tools"])
         self.assertIn("Command Line Tools are too outdated", install["rescue"][0]["ansible.builtin.assert"]["that"])
 
-    def test_the_programs_directory_can_be_traversed_by_the_supervisor_account(self) -> None:
+    def test_the_programs_and_their_parent_are_root_owned_and_traversable_by_the_connecting_user(self) -> None:
         tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
         enabled = next(task for task in tasks if task["name"] == "Configure the enabled Tart runner")["block"]
-        directories = next(task for task in enabled if task["name"] == "Create the supervisor's directories")
-        libexec = next(item for item in directories["loop"] if "libexec_dir" in item["path"])
-        self.assertEqual((libexec["owner"], libexec["mode"]), ("root", "0755"))
+        names = [task["name"] for task in enabled]
+        directories = enabled[names.index("Create the supervisor's programs directory")]
+        self.assertEqual((directories["ansible.builtin.file"]["owner"], directories["ansible.builtin.file"]["mode"]), ("root", "0755"))
+        self.assertTrue(any("dirname" in entry for entry in directories["loop"]))
+        self.assertLess(names.index("Create the supervisor's programs directory"), names.index("Install the supervisor programs"))
+        self.assertTrue(enabled[names.index("Install the supervisor programs")]["become"])
 
-    def test_the_programs_parent_directory_is_made_traversable_before_the_programs_are_installed(self) -> None:
+    def test_the_supervisor_runs_in_the_connecting_users_session_without_privilege(self) -> None:
         tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
         enabled = next(task for task in tasks if task["name"] == "Configure the enabled Tart runner")["block"]
-        directories = next(task for task in enabled if task["name"] == "Create the supervisor's directories")
-        parent = next(item for item in directories["loop"] if "dirname" in item["path"])
-        self.assertEqual((parent["owner"], parent["mode"]), ("root", "0755"))
+        for name in ("Build the VM template from the pinned image", "Install the supervisor launch agent", "Install the App key for the supervisor"):
+            task = next(task for task in enabled if task["name"] == name)
+            self.assertNotIn("become", task, name)
+            self.assertNotIn("become_user", task, name)
+        handlers = yaml.safe_load((ROLE / "handlers" / "main.yml").read_text())
+        for handler in handlers:
+            self.assertNotIn("become", handler)
+            self.assertIn("gui/", " ".join(handler["ansible.builtin.command"]["argv"]))
 
     def test_the_tap_is_trusted_only_where_homebrew_has_the_command(self) -> None:
         tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
@@ -124,14 +125,16 @@ class TartRunnerRoleTest(unittest.TestCase):
         self.assertTrue(notified)
         self.assertLessEqual(notified, listened)
 
-    def test_the_launch_daemon_runs_the_root_owned_supervisor_as_the_service_account(self) -> None:
+    def test_the_launch_agent_runs_the_root_owned_supervisor_in_the_login_session(self) -> None:
         variables = resolved_defaults()
         plist = plistlib.loads(render("supervisor.plist.j2", variables).encode())
         libexec = variables[PREFIX + "libexec_dir"]
         self.assertEqual(plist["ProgramArguments"][:3], ["/usr/bin/env", "python3", f"{libexec}/supervisor.py"])
-        self.assertEqual(plist["UserName"], variables[PREFIX + "user"])
+        self.assertNotIn("UserName", plist)
+        self.assertEqual(plist["LimitLoadToSessionType"], "Aqua")
         self.assertEqual(plist["EnvironmentVariables"]["TART_HOME"], variables[PREFIX + "tart_home"])
         self.assertTrue(plist["KeepAlive"])
+        self.assertTrue(variables[PREFIX + "plist"].startswith("/Users/example/Library/LaunchAgents/"))
 
     def test_the_rendered_settings_load_into_the_supervisor(self) -> None:
         import sys
