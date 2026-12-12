@@ -1,0 +1,15 @@
+name: test-macos-vm-runner
+on: workflow_dispatch
+
+jobs:
+  probe:
+    runs-on: exadev-macos-vm
+    steps:
+      - name: Show that the job runs in a fresh macOS virtual machine
+        run: |
+          echo "runner name: ${RUNNER_NAME}"
+          echo "hostname: $(hostname)"
+          sw_vers
+          uname -m
+          echo "running under a hypervisor (1 means a virtual machine): $(sysctl -n kern.hv_vmm_present)"
+          echo "user: $(id -un)"
