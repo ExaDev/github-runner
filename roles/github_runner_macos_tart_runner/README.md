@@ -41,7 +41,9 @@ The supervisor only ever stops or deletes a VM whose name is its prefix plus 32 
 
 ## The template VM
 
-On first run the role runs `prepare_base.sh`, which clones the pinned image, installs the checksummed runner package into it, turns off remote login and screen sharing (jobs reach the guest through the guest agent, never over the network), verifies both are off and clones the result to `github_runner_macos_tart_runner_template_name`. Changing the base image or runner version does not rebuild an existing template: delete the template VM on the host (`TART_HOME=<user dir>/.exadev-tart-runner/tart tart delete <template name>`, since the role keeps its VMs outside Tart's default home) and rerun the role.
+On first run the role runs `prepare_base.sh`, which clones the pinned image, installs the checksummed runner package into it, turns off remote login and screen sharing (jobs reach the guest through the guest agent, never over the network), verifies both are off and clones the result to `github_runner_macos_tart_runner_template_name`. The role records a fingerprint of what the template is built from (the base image, the runner version and checksum, and `github_runner_macos_tart_runner_template_commands`) in `template.inputs` under its root directory, and a run that finds it changed deletes the template and builds a new one; to force a rebuild by hand, delete the template VM (`TART_HOME=<user dir>/.exadev-tart-runner/tart tart delete <template name>`, since the role keeps its VMs outside Tart's default home) and rerun the role.
+
+The base image has Homebrew, Python and the Command Line Tools but no language toolchains. Put what a job needs in `github_runner_macos_tart_runner_template_commands`, a list of shell lines the template build runs once in the guest as its user, for example `curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none` for Rust. The guest's runner starts from a non-login shell, so a directory the job needs on its PATH goes in `github_runner_macos_tart_runner_guest_path` (the default is Homebrew's), for example `/opt/homebrew/bin:/opt/homebrew/sbin:/Users/admin/.cargo/bin`.
 
 ## Security
 

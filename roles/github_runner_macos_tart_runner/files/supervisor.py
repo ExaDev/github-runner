@@ -61,6 +61,7 @@ class Settings:
     label: str
     runner_group_id: int
     runner_dir: str
+    guest_path: str
     app_id: str
     installation_id: str
     key_path: str
@@ -120,11 +121,11 @@ class Tart:
             sleep(interval)
         raise TimeoutError(f"{name} did not answer the guest agent after {attempts} attempts")
 
-    def run_runner(self, name: str, runner_dir: str, jit_config: str, timeout: int) -> int:
-        """Run the guest's runner with jit_config on standard input and return its exit status."""
-        script = 'read -r ACTIONS_RUNNER_INPUT_JITCONFIG; export ACTIONS_RUNNER_INPUT_JITCONFIG; cd "$1" && exec ./run.sh'
+    def run_runner(self, name: str, runner_dir: str, guest_path: str, jit_config: str, timeout: int) -> int:
+        """Run the guest's runner with jit_config on standard input and guest_path in front of its PATH, and return its exit status."""
+        script = 'read -r ACTIONS_RUNNER_INPUT_JITCONFIG; export ACTIONS_RUNNER_INPUT_JITCONFIG; export PATH="$2:$PATH"; cd "$1" && exec ./run.sh'
         process = subprocess.Popen(
-            [self.binary, "exec", "-i", name, "/bin/bash", "-c", script, "runner", runner_dir],
+            [self.binary, "exec", "-i", name, "/bin/bash", "-c", script, "runner", runner_dir, guest_path],
             stdin=subprocess.PIPE,
             text=True,
         )
@@ -285,7 +286,7 @@ class Supervisor:
             self.tart.configure(name, self.settings.cpu, self.settings.memory_mb, self.settings.disk_gb)
             vm = self.tart.start(name)
             self.tart.wait_ready(name, self.settings.ready_attempts, self.settings.ready_interval_seconds, self.sleep)
-            status = self.tart.run_runner(name, self.settings.runner_dir, jit_config, self.settings.job_timeout_seconds)
+            status = self.tart.run_runner(name, self.settings.runner_dir, self.settings.guest_path, jit_config, self.settings.job_timeout_seconds)
             LOG.info("%s finished with status %d", name, status)
         finally:
             if runner_id is not None:

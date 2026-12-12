@@ -3,7 +3,7 @@
 #
 # The source image must be pinned by digest, so a template is always built from known bytes. The script boots a throwaway clone, installs the pinned runner package into it with its checksum verified, turns off remote login and screen sharing (jobs are reached through the guest agent, never over the network), checks both are off, and clones the result to the template name. The throwaway VM is deleted on every exit.
 #
-# Environment: TART_BIN, BASE_IMAGE (name@sha256:digest), TEMPLATE_NAME, RUNNER_VERSION, RUNNER_SHA256, RUNNER_DIR.
+# Environment: TEMPLATE_COMMANDS (optional, shell lines run in the guest), TART_BIN, BASE_IMAGE (name@sha256:digest), TEMPLATE_NAME, RUNNER_VERSION, RUNNER_SHA256, RUNNER_DIR.
 set -euo pipefail
 
 : "${TART_BIN:?}" "${BASE_IMAGE:?}" "${TEMPLATE_NAME:?}" "${RUNNER_VERSION:?}" "${RUNNER_SHA256:?}" "${RUNNER_DIR:?}"
@@ -51,6 +51,10 @@ for service in com.openssh.sshd com.apple.screensharing; do
   sudo launchctl print-disabled system | grep -q "\"\${service}\" => disabled"
 done
 REMOTE
+
+if [[ -n "${TEMPLATE_COMMANDS:-}" ]]; then
+  "${TART_BIN}" exec -i "${work}" /bin/bash -s <<<"set -euo pipefail"$'\n'"${TEMPLATE_COMMANDS}"
+fi
 
 "${TART_BIN}" stop "${work}"
 wait "${vm_pid}" || true

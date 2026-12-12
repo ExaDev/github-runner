@@ -128,6 +128,7 @@ class SupervisorTest(unittest.TestCase):
             label="vm-label",
             runner_group_id=1,
             runner_dir="/runner",
+            guest_path="/guest/bin:/other/bin",
             app_id="1",
             installation_id="2",
             key_path="/unused",
@@ -173,7 +174,8 @@ class SupervisorTest(unittest.TestCase):
         for call in self.calls():
             self.assertNotIn(JIT_CONFIG, " ".join(call))
         runner_call = next(call for call in self.calls() if call[:2] == ["exec", "-i"])
-        self.assertEqual(runner_call[-2:], ["runner", "/runner"])
+        self.assertEqual(runner_call[-3:], ["runner", "/runner", "/guest/bin:/other/bin"])
+        self.assertIn('export PATH="$2:$PATH"', runner_call[-4])
 
     def test_the_registration_is_a_labelled_single_use_runner_removed_afterwards(self) -> None:
         self.supervisor.cycle()

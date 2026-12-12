@@ -20,6 +20,10 @@ github_runner_macos_tart_runner_memory_mb: 8192
 github_runner_macos_tart_runner_disk_gb: 80
 # A guest's runner is installed into the template at this path by the prepare script.
 github_runner_macos_tart_runner_runner_dir: /Users/admin/actions-runner
+# Shell lines run once in the guest, as its user, while the template is built: the place to install what a job needs that the base image lacks, such as a language toolchain. They are the operator's own and run with that user's privileges inside the throwaway VM, so a changed list rebuilds the template on the next run.
+github_runner_macos_tart_runner_template_commands: []
+# Directories put in front of the guest's PATH for every job: the guest runner starts from a non-login shell, which does not read the user's profile.
+github_runner_macos_tart_runner_guest_path: /opt/homebrew/bin:/opt/homebrew/sbin
 github_runner_macos_tart_runner_runner_version: "2.338.2"
 github_runner_macos_tart_runner_runner_sha256: 25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388
 # GitHub's default maximum job time is 360 minutes; a VM whose runner outlives this is killed and deleted.

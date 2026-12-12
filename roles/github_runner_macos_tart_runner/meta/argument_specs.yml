@@ -52,6 +52,13 @@ argument_specs:
       github_runner_macos_tart_runner_runner_dir:
         type: str
         default: "/Users/admin/actions-runner"
+      github_runner_macos_tart_runner_template_commands:
+        type: list
+        elements: str
+        default: []
+      github_runner_macos_tart_runner_guest_path:
+        type: str
+        default: "/opt/homebrew/bin:/opt/homebrew/sbin"
       github_runner_macos_tart_runner_runner_version:
         type: str
         default: "2.338.2"
