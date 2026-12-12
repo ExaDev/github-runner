@@ -84,7 +84,7 @@ argument_specs:
         default: "_tart-runner"
       github_runner_macos_tart_runner_uid:
         type: int
-        default: 497
+        default: 495
       github_runner_macos_tart_runner_root:
         type: path
         default: "/var/lib/exadev-tart-runner"

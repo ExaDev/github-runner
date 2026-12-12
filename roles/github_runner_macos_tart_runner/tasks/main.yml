@@ -96,6 +96,22 @@
       when: github_runner_macos_tart_runner_account.rc != 0
 
     # Homebrew refuses to install a formula while the Command Line Tools are older than the macOS release requires, and a Mac that took a macOS update can be in that state with no Tools update applied. The first failure that says so is answered by installing the Tools update Software Update lists, which needs no restart, and then installing Tart again.
+    - name: Read the runner account after creation
+      ansible.builtin.command:
+        argv: [dscl, ., -read, "/Users/{{ github_runner_macos_tart_runner_user }}", UniqueID]
+      register: github_runner_macos_tart_runner_verified_account
+      changed_when: false
+      when: not ansible_check_mode
+
+    # sysadminctl exits successfully without creating an account whose UID another account already holds, so the account is read back and the run stops here, not at the first task that needs it.
+    - name: Require the runner account's expected identity
+      ansible.builtin.assert:
+        that:
+          - "github_runner_macos_tart_runner_verified_account.stdout is regex('UniqueID: ' ~ (github_runner_macos_tart_runner_uid | string) ~ '$')"
+        fail_msg: The runner account does not exist with UID {{ github_runner_macos_tart_runner_uid }}; another account may hold that UID, so set github_runner_macos_tart_runner_uid to a free one between 450 and 499.
+        quiet: true
+      when: not ansible_check_mode
+
     - name: Install Tart
       block:
         - name: Install Tart through Homebrew
