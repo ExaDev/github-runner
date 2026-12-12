@@ -1,3 +1,9 @@
+## [3.15.8](https://github.com/ExaDev/github-runner/compare/v3.15.7...v3.15.8) (2026-12-12)
+
+### Bug Fixes
+
+* **macos:** turn remote login off in the template through launchctl ([26a5076](https://github.com/ExaDev/github-runner/commit/26a507675a811f1ab286b4794e2bca4114ca9107))
+
 ## [3.15.7](https://github.com/ExaDev/github-runner/compare/v3.15.6...v3.15.7) (2026-12-12)
 
 ### Bug Fixes
