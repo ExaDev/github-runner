@@ -1,3 +1,13 @@
+## [3.15.0](https://github.com/ExaDev/github-runner/compare/v3.14.0...v3.15.0) (2026-12-12)
+
+### Features
+
+* **macos:** run one disposable Tart VM per job on an Apple Silicon host ([35e83e3](https://github.com/ExaDev/github-runner/commit/35e83e32090ba94ca1a4376b0c43fa7eef942b3c))
+
+### Documentation
+
+* **macos:** say who the Tart runner role is for, how to enable it and where to get help ([30d4095](https://github.com/ExaDev/github-runner/commit/30d40959297c305fb56705d9a1e7cb8fbf0c9144))
+
 ## [3.14.0](https://github.com/ExaDev/github-runner/compare/v3.13.0...v3.14.0) (2026-12-09)
 
 ### Features
