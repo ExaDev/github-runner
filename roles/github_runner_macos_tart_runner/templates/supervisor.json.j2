@@ -1,0 +1,23 @@
+{{ {
+  "tart_bin": github_runner_macos_tart_runner_tart_bin,
+  "base_image": github_runner_macos_tart_runner_template_name,
+  "vm_prefix": github_runner_macos_tart_runner_vm_prefix,
+  "slots": github_runner_macos_tart_runner_slots | int,
+  "cpu": github_runner_macos_tart_runner_cpu | int,
+  "memory_mb": github_runner_macos_tart_runner_memory_mb | int,
+  "disk_gb": github_runner_macos_tart_runner_disk_gb | int,
+  "organization": github_runner_macos_tart_runner_organization,
+  "repository": github_runner_macos_tart_runner_repository,
+  "label": github_runner_macos_tart_runner_label,
+  "runner_group_id": github_runner_macos_tart_runner_runner_group_id | int,
+  "runner_dir": github_runner_macos_tart_runner_runner_dir,
+  "app_id": github_runner_macos_tart_runner_app_id | string,
+  "installation_id": github_runner_macos_tart_runner_installation_id | string,
+  "key_path": github_runner_macos_tart_runner_root ~ "/app-key.pem",
+  "api_url": github_runner_macos_tart_runner_api_url,
+  "job_timeout_seconds": github_runner_macos_tart_runner_job_timeout_seconds | int,
+  "ready_attempts": github_runner_macos_tart_runner_ready_attempts | int,
+  "ready_interval_seconds": github_runner_macos_tart_runner_ready_interval_seconds | int,
+  "retry_seconds": github_runner_macos_tart_runner_retry_seconds | int,
+  "reap_interval_seconds": github_runner_macos_tart_runner_reap_interval_seconds | int
+} | to_nice_json }}

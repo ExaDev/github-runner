@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+"""Run one disposable Tart macOS VM per GitHub Actions job, supervised by launchd.
+
+Each slot repeats one cycle: register a just-in-time runner for the repository, clone the base image to a new VM named with this supervisor's prefix, boot it headless, hand the runner configuration to the guest on standard input, wait for the runner to finish its single job, then stop and delete the VM and remove the registration. The configuration never appears in an argument list, a file or a log.
+
+Ownership and capacity invariants:
+
+- Only a VM whose name is the prefix followed by 32 hexadecimal digits is ever stopped or deleted, so a hand-made VM or another tool's VM on the host is never touched.
+- A VM whose deletion failed keeps holding its slot until a later pass deletes it, so a stuck VM can never let the host exceed its slot count.
+- The slot count is at most MAX_MACOS_VMS, the number of concurrent macOS guests Virtualization.framework allows on one host.
+
+Usage: supervisor.py --config <settings.json>
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from generate_app_jwt import build_jwt  # noqa: E402
+
+LOG = logging.getLogger("tart-runner")
+
+# Virtualization.framework runs at most two macOS guests at once on one host.
+MAX_MACOS_VMS = 2
+# An installation token lasts an hour; reusing one for half that leaves a wide margin.
+TOKEN_REUSE_SECONDS = 1800
+# Seconds to wait for a stopped VM's `tart run` process to exit before killing it.
+VM_EXIT_GRACE_SECONDS = 60
+
+
+@dataclass(frozen=True)
+class Settings:
+    """The supervisor's settings, rendered by Ansible as JSON."""
+
+    tart_bin: str
+    base_image: str
+    vm_prefix: str
+    slots: int
+    cpu: int
+    memory_mb: int
+    disk_gb: int
+    organization: str
+    repository: str
+    label: str
+    runner_group_id: int
+    runner_dir: str
+    app_id: str
+    installation_id: str
+    key_path: str
+    api_url: str
+    job_timeout_seconds: int
+    ready_attempts: int
+    ready_interval_seconds: int
+    retry_seconds: int
+    reap_interval_seconds: int
+
+    @property
+    def owned_name(self) -> re.Pattern[str]:
+        """Match exactly the VM names this supervisor creates."""
+        return re.compile(re.escape(self.vm_prefix) + r"[0-9a-f]{32}")
+
+
+def load_settings(path: Path) -> Settings:
+    """Read settings from path, rejecting a slot count outside 1 to MAX_MACOS_VMS."""
+    settings = Settings(**json.loads(path.read_text()))
+    if not 1 <= settings.slots <= MAX_MACOS_VMS:
+        raise ValueError(f"slots must be between 1 and {MAX_MACOS_VMS}, got {settings.slots}")
+    return settings
+
+
+class Tart:
+    """The `tart` command line, always called with an argument vector and never a shell."""
+
+    def __init__(self, binary: str) -> None:
+        self.binary = binary
+
+    def _run(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([self.binary, *args], capture_output=True, text=True, check=check)
+
+    def local_names(self) -> list[str]:
+        """Names of every VM in the host's local storage."""
+        listing = json.loads(self._run("list", "--source", "local", "--format", "json").stdout)
+        return [entry["Name"] for entry in listing]
+
+    def clone(self, source: str, name: str) -> None:
+        self._run("clone", source, name)
+
+    def configure(self, name: str, cpu: int, memory_mb: int, disk_gb: int) -> None:
+        self._run("set", name, "--cpu", str(cpu), "--memory", str(memory_mb), "--disk-size", str(disk_gb))
+
+    def start(self, name: str) -> subprocess.Popen[bytes]:
+        """Boot name headless on an isolated network; the returned process lives as long as the VM."""
+        return subprocess.Popen(
+            [self.binary, "run", "--no-graphics", "--no-clipboard", "--no-audio", "--net-softnet", name],
+            stdout=subprocess.DEVNULL,
+        )
+
+    def wait_ready(self, name: str, attempts: int, interval: int, sleep: Callable[[float], None]) -> None:
+        """Poll the guest agent until it answers, raising TimeoutError when it never does."""
+        for _ in range(attempts):
+            if self._run("exec", name, "/usr/bin/true", check=False).returncode == 0:
+                return
+            sleep(interval)
+        raise TimeoutError(f"{name} did not answer the guest agent after {attempts} attempts")
+
+    def run_runner(self, name: str, runner_dir: str, jit_config: str, timeout: int) -> int:
+        """Run the guest's runner with jit_config on standard input and return its exit status."""
+        script = 'read -r ACTIONS_RUNNER_INPUT_JITCONFIG; export ACTIONS_RUNNER_INPUT_JITCONFIG; cd "$1" && exec ./run.sh'
+        process = subprocess.Popen(
+            [self.binary, "exec", "-i", name, "/bin/bash", "-c", script, "runner", runner_dir],
+            stdin=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            process.communicate(input=jit_config + "\n", timeout=timeout)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+            raise
+        return process.returncode
+
+    def stop(self, name: str) -> None:
+        self._run("stop", name, check=False)
+
+    def delete(self, name: str) -> None:
+        self._run("delete", name, check=False)
+
+
+class GitHub:
+    """The few GitHub REST calls the supervisor needs, authenticated as a GitHub App installation."""
+
+    def __init__(self, settings: Settings, token_provider: Callable[[], str] | None = None) -> None:
+        self.settings = settings
+        self._token_provider = token_provider or self._mint_installation_token
+        self._token = ""
+        self._token_expires = 0.0
+
+    def _request(self, method: str, path: str, body: dict[str, object] | None = None, bearer: str | None = None) -> dict[str, object]:
+        data = json.dumps(body).encode() if body is not None else None
+        request = urllib.request.Request(
+            self.settings.api_url + path,
+            data=data,
+            method=method,
+            headers={
+                "Authorization": f"Bearer {bearer or self._installation_token()}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+        )
+        with urllib.request.urlopen(request, timeout=30) as response:
+            payload = response.read()
+        return json.loads(payload) if payload else {}
+
+    def _mint_installation_token(self) -> str:
+        jwt = build_jwt(self.settings.app_id, self.settings.key_path, int(time.time()))
+        response = self._request(
+            "POST",
+            f"/app/installations/{self.settings.installation_id}/access_tokens",
+            {"permissions": {"administration": "write", "metadata": "read"}},
+            bearer=jwt,
+        )
+        return str(response["token"])
+
+    def _installation_token(self) -> str:
+        if time.monotonic() >= self._token_expires:
+            self._token = self._token_provider()
+            self._token_expires = time.monotonic() + TOKEN_REUSE_SECONDS
+        return self._token
+
+    @property
+    def _runners_path(self) -> str:
+        return f"/repos/{self.settings.organization}/{self.settings.repository}/actions/runners"
+
+    def generate_jit(self, name: str) -> tuple[int, str]:
+        """Register a single-use runner called name and return its id and encoded configuration."""
+        response = self._request(
+            "POST",
+            f"{self._runners_path}/generate-jitconfig",
+            {"name": name, "runner_group_id": self.settings.runner_group_id, "labels": [self.settings.label]},
+        )
+        runner = response["runner"]
+        assert isinstance(runner, dict)
+        return int(runner["id"]), str(response["encoded_jit_config"])
+
+    def remove_runner(self, runner_id: int) -> None:
+        """Remove a registration; one already gone (the runner finished its job) is not an error."""
+        try:
+            self._request("DELETE", f"{self._runners_path}/{runner_id}")
+        except urllib.error.HTTPError as error:
+            if error.code != 404:
+                raise
+
+    def offline_runners(self, name_pattern: re.Pattern[str]) -> list[tuple[int, str]]:
+        """Id and name of every offline registration whose name matches name_pattern."""
+        response = self._request("GET", f"{self._runners_path}?per_page=100")
+        runners = response["runners"]
+        assert isinstance(runners, list)
+        return [(int(r["id"]), str(r["name"])) for r in runners if r["status"] == "offline" and name_pattern.fullmatch(str(r["name"]))]
+
+
+class Supervisor:
+    """Keeps up to `slots` disposable VMs cycling, one job each."""
+
+    def __init__(self, settings: Settings, tart: Tart, github: GitHub, sleep: Callable[[float], None] = time.sleep) -> None:
+        self.settings = settings
+        self.tart = tart
+        self.github = github
+        self.sleep = sleep
+        self.stopping = threading.Event()
+        self._lock = threading.Lock()
+        self._active: set[str] = set()
+        self._doomed: set[str] = set()
+
+    def _claim(self, name: str) -> bool:
+        """Take a slot for name unless active and undeleted VMs already fill them."""
+        with self._lock:
+            if len(self._active) + len(self._doomed) >= self.settings.slots:
+                return False
+            self._active.add(name)
+            return True
+
+    def _release(self, name: str) -> None:
+        with self._lock:
+            self._active.discard(name)
+
+    def _delete(self, name: str) -> None:
+        """Stop then delete name, which may be running."""
+        self.tart.stop(name)
+        self._remove(name)
+
+    def _remove(self, name: str) -> None:
+        """Delete the stopped VM name; one that survives deletion is remembered so it keeps its slot."""
+        self.tart.delete(name)
+        with self._lock:
+            if name in self.tart.local_names():
+                self._doomed.add(name)
+                LOG.error("could not delete %s; its slot stays held", name)
+            else:
+                self._doomed.discard(name)
+
+    def recover(self) -> None:
+        """Delete every owned VM and offline registration a previous run left behind."""
+        for name in self.tart.local_names():
+            if self.settings.owned_name.fullmatch(name):
+                self._delete(name)
+        for runner_id, name in self.github.offline_runners(self.settings.owned_name):
+            LOG.info("removing stale registration %s", name)
+            self.github.remove_runner(runner_id)
+
+    def reap(self) -> None:
+        """Retry deleting owned VMs no live cycle accounts for."""
+        with self._lock:
+            active = set(self._active)
+        for name in self.tart.local_names():
+            if self.settings.owned_name.fullmatch(name) and name not in active:
+                self._delete(name)
+
+    def cycle(self) -> bool:
+        """Run one VM through one job. Return False when every slot is taken."""
+        name = self.settings.vm_prefix + uuid.uuid4().hex
+        if not self._claim(name):
+            return False
+        runner_id: int | None = None
+        vm: subprocess.Popen[bytes] | None = None
+        try:
+            runner_id, jit_config = self.github.generate_jit(name)
+            self.tart.clone(self.settings.base_image, name)
+            self.tart.configure(name, self.settings.cpu, self.settings.memory_mb, self.settings.disk_gb)
+            vm = self.tart.start(name)
+            self.tart.wait_ready(name, self.settings.ready_attempts, self.settings.ready_interval_seconds, self.sleep)
+            status = self.tart.run_runner(name, self.settings.runner_dir, jit_config, self.settings.job_timeout_seconds)
+            LOG.info("%s finished with status %d", name, status)
+        finally:
+            if runner_id is not None:
+                try:
+                    self.github.remove_runner(runner_id)
+                except urllib.error.URLError:
+                    LOG.exception("could not remove the registration for %s", name)
+            self.tart.stop(name)
+            if vm is not None:
+                try:
+                    vm.wait(timeout=VM_EXIT_GRACE_SECONDS)
+                except subprocess.TimeoutExpired:
+                    vm.kill()
+                    vm.wait()
+            self._remove(name)
+            self._release(name)
+        return True
+
+    def _slot_loop(self) -> None:
+        while not self.stopping.is_set():
+            try:
+                busy = not self.cycle()
+            except Exception:  # noqa: BLE001 - a failed cycle is logged and retried after a pause, never fatal to the slot
+                LOG.exception("cycle failed")
+                busy = True
+            if busy:
+                self.stopping.wait(self.settings.retry_seconds)
+
+    def _reap_loop(self) -> None:
+        while not self.stopping.wait(self.settings.reap_interval_seconds):
+            self.reap()
+
+    def run(self) -> None:
+        """Recover, then cycle until stopped; stopping stops every active VM so its cycle can finish."""
+        self.recover()
+        threads = [threading.Thread(target=self._slot_loop, daemon=True) for _ in range(self.settings.slots)]
+        threads.append(threading.Thread(target=self._reap_loop, daemon=True))
+        for thread in threads:
+            thread.start()
+        self.stopping.wait()
+        with self._lock:
+            active = list(self._active)
+        for name in active:
+            self.tart.stop(name)
+        for thread in threads:
+            thread.join()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--config", type=Path, required=True)
+    arguments = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    settings = load_settings(arguments.config)
+    supervisor = Supervisor(settings, Tart(settings.tart_bin), GitHub(settings))
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(signum, lambda *_: supervisor.stopping.set())
+    supervisor.run()
+
+
+if __name__ == "__main__":
+    main()
