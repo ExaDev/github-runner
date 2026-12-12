@@ -66,6 +66,16 @@ class TartRunnerRoleTest(unittest.TestCase):
             if task["name"] in ("Read the Tart runner App key from 1Password", "Set the Tart runner App key", "Install the App key for the supervisor"):
                 self.assertTrue(task["no_log"], task["name"])
 
+    def test_a_failed_tart_install_on_outdated_command_line_tools_is_repaired_and_retried(self) -> None:
+        tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
+        enabled = next(task for task in tasks if task["name"] == "Configure the enabled Tart runner")["block"]
+        install = next(task for task in enabled if task["name"] == "Install Tart")
+        self.assertEqual([task["name"] for task in install["block"]], ["Install Tart through Homebrew"])
+        rescue = [task["name"] for task in install["rescue"]]
+        self.assertEqual(rescue[0], "Require that Homebrew failed on outdated Command Line Tools")
+        self.assertEqual(rescue[-2:], ["Install the Command Line Tools update", "Install Tart through Homebrew with the updated Command Line Tools"])
+        self.assertIn("Command Line Tools are too outdated", install["rescue"][0]["ansible.builtin.assert"]["that"])
+
     def test_every_notified_handler_exists(self) -> None:
         handlers = yaml.safe_load((ROLE / "handlers" / "main.yml").read_text())
         listened = {handler["listen"] for handler in handlers}
