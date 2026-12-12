@@ -1,3 +1,9 @@
+## [3.16.1](https://github.com/ExaDev/github-runner/compare/v3.16.0...v3.16.1) (2026-12-12)
+
+### Bug Fixes
+
+* **macos:** give each Tart host its own runner prefix and deregister stale runners ([79c3b65](https://github.com/ExaDev/github-runner/commit/79c3b652f843dd7350eda85e39ae30aa1b4dec25))
+
 ## [3.16.0](https://github.com/ExaDev/github-runner/compare/v3.15.11...v3.16.0) (2026-12-12)
 
 ### Features
