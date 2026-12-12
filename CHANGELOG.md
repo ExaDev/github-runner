@@ -1,3 +1,9 @@
+## [3.15.9](https://github.com/ExaDev/github-runner/compare/v3.15.8...v3.15.9) (2026-12-12)
+
+### Bug Fixes
+
+* **macos:** remove a stale throwaway VM before building the Tart template ([7a68cd4](https://github.com/ExaDev/github-runner/commit/7a68cd499665bcd3940fedd14eaca14d9fd64e89))
+
 ## [3.15.8](https://github.com/ExaDev/github-runner/compare/v3.15.7...v3.15.8) (2026-12-12)
 
 ### Bug Fixes
