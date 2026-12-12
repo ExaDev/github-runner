@@ -2,6 +2,26 @@
 
 Runs a disposable macOS virtual machine for each GitHub Actions job on an Apple Silicon Mac, using [Tart](https://github.com/openai/tart). It sits beside the k3s cluster and never joins it: ARC pods are Linux containers, and a persistent host runner (`github_runner_macos_actions_runner`) is not an isolation boundary, whereas a VM that is deleted after one job is.
 
+This role is for whoever maintains a fleet's Macs and wants jobs that need macOS to run in a throwaway VM rather than on the host. It needs an Apple Silicon Mac, a GitHub App installed on the repository, and a fleet repository with an Ansible inventory (see [docs/ansible.md](../../docs/ansible.md)).
+
+## Enabling it
+
+In the host's `host_vars` in the fleet repository, set the settings below, then run `ansible-playbook -i inventory.yml exadev.github_runner.macos_tart_runner --limit <host> --check` and, when the check looks right, the same without `--check`. The first real run downloads the base image and builds the template, which takes a while and several tens of gigabytes of disk.
+
+```yaml
+github_runner_macos_tart_runner_enabled: true
+github_runner_macos_tart_runner_organization: your-org
+github_runner_macos_tart_runner_repository: your-repo
+github_runner_macos_tart_runner_app_id: "123456"
+github_runner_macos_tart_runner_installation_id: "7654321"
+github_runner_macos_tart_runner_private_key_op_reference: op://vault/item/private-key
+github_runner_macos_tart_runner_base_image: ghcr.io/cirruslabs/macos-tahoe-base@sha256:<64 hexadecimal digits>
+```
+
+The playbook runs on the hosts named by `github_runner_macos_tart_runner_hosts`, which defaults to the `github_runner_cluster` inventory group. The GitHub App needs repository Administration read and write and Metadata read. To pin the image, pull it by tag once and read its digest, for example `tart pull ghcr.io/cirruslabs/macos-tahoe-base:latest` followed by `tart list --source oci --format json`, or `crane digest ghcr.io/cirruslabs/macos-tahoe-base:latest`, then use the `name@sha256:...` form.
+
+A workflow job then selects the VM with `runs-on: exadev-macos-vm` (the label is `github_runner_macos_tart_runner_label`). The supervisor logs to `supervisor.stderr.log` in `github_runner_macos_tart_runner_root`.
+
 ## How a job runs
 
 A launchd daemon starts `supervisor.py`, which keeps up to `github_runner_macos_tart_runner_slots` VMs cycling. Each cycle:
@@ -29,4 +49,8 @@ The App key is installed owner-read-only for the supervisor's account and is use
 
 ## Licensing
 
-Tart and Orchard are source-available under their own licence terms, which limit free use by the total CPU cores of the hosts running them. Read the licence before enabling this role on a fleet.
+Tart is source-available. The licence file in its repository and the licensing page on its website describe different limits on free use, so read both, and Apple's macOS licence separately, before enabling this role on a fleet.
+
+## Getting help
+
+Open an issue on this repository. Include the role's settings with the App key left out and the end of `supervisor.stderr.log`; never paste the runner configuration or the key.
