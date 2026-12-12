@@ -45,6 +45,12 @@ class TartRunnerRoleTest(unittest.TestCase):
         self.assertIs(defaults()[PREFIX + "enabled"], False)
         self.assertTrue(all(name.startswith(PREFIX) for name in defaults()))
 
+    def test_the_default_account_uid_is_a_macos_role_account_uid_the_other_runner_roles_do_not_take(self) -> None:
+        uid = defaults()[PREFIX + "uid"]
+        self.assertTrue(450 <= uid <= 499)
+        other = yaml.safe_load((ROOT / "roles" / "github_runner_macos_actions_runner" / "defaults" / "main.yml").read_text())
+        self.assertNotEqual(uid, other["github_runner_macos_actions_runner_uid"])
+
     def test_the_default_slot_count_is_within_the_macos_guest_limit(self) -> None:
         self.assertIn(defaults()[PREFIX + "slots"], (1, 2))
 
@@ -57,6 +63,8 @@ class TartRunnerRoleTest(unittest.TestCase):
         for fragment in ("'arm64'", "slots | int <= 2", "@sha256:"):
             self.assertIn(fragment, conditions)
         self.assertLess(names.index("Require the Tart runner settings"), names.index("Create the unprivileged runner account"))
+        self.assertLess(names.index("Create the unprivileged runner account"), names.index("Require the runner account's expected identity"))
+        self.assertLess(names.index("Require the runner account's expected identity"), names.index("Create the supervisor's directories"))
         self.assertTrue(assertion["no_log"])
 
     def test_secret_bearing_tasks_do_not_log(self) -> None:
