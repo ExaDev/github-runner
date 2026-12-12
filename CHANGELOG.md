@@ -1,3 +1,13 @@
+## [3.15.1](https://github.com/ExaDev/github-runner/compare/v3.15.0...v3.15.1) (2026-12-12)
+
+### Tests
+
+* **macos:** add a dispatch workflow that shows a job runs in a Tart VM ([c2e396c](https://github.com/ExaDev/github-runner/commit/c2e396c502618f651338b70a2d9eefc60960da62))
+
+### Continuous Integration
+
+* **macos:** let actionlint accept the Tart VM runner label ([91d4479](https://github.com/ExaDev/github-runner/commit/91d4479cab7b1d5888f6dbf75168666a703cc387))
+
 ## [3.15.0](https://github.com/ExaDev/github-runner/compare/v3.14.0...v3.15.0) (2026-12-12)
 
 ### Features
