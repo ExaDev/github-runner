@@ -33,14 +33,16 @@ github_runner_macos_tart_runner_ready_interval_seconds: 2
 github_runner_macos_tart_runner_retry_seconds: 30
 github_runner_macos_tart_runner_reap_interval_seconds: 60
 github_runner_macos_tart_runner_api_url: https://api.github.com
-# VM names are this prefix plus 32 hexadecimal digits; only such names are ever stopped or deleted. Give each supervisor on a host its own prefix.
-github_runner_macos_tart_runner_vm_prefix: "exadev-tart-"
+# VM names and runner registrations are this prefix plus 32 hexadecimal digits; only such names are ever stopped, deleted or deregistered. Supervisors on different hosts register into the same repository, so each needs its own prefix, or one would deregister another's runner while its VM is still booting. The default carries the host name.
+github_runner_macos_tart_runner_vm_prefix: "exadev-tart-{{ inventory_hostname }}-"
 # The supervisor runs as the user Ansible connects as, in that user's login session: Virtualization.framework needs an unlocked login keychain to start a macOS guest (Tart FAQ, headless machines), which a role account or a system daemon does not have. That user must therefore be logged in at the console, and the job's VM, not that user, is the isolation boundary.
 github_runner_macos_tart_runner_root: "{{ ansible_facts['user_dir'] }}/.exadev-tart-runner"
 github_runner_macos_tart_runner_tart_home: "{{ github_runner_macos_tart_runner_root }}/tart"
 github_runner_macos_tart_runner_libexec_dir: /usr/local/libexec/exadev-tart-runner
 github_runner_macos_tart_runner_tart_bin: /opt/homebrew/bin/tart
 github_runner_macos_tart_runner_brew_bin: /opt/homebrew/bin/brew
+# launchd kills the supervisor this long after asking it to stop. Stopping lets each running cycle stop its VM, delete it and deregister its runner, so the wait must cover a guest shutting down.
+github_runner_macos_tart_runner_exit_timeout_seconds: 120
 github_runner_macos_tart_runner_launchd_label: io.exadev.tart-runner
 github_runner_macos_tart_runner_plist: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/{{ github_runner_macos_tart_runner_launchd_label }}.plist"
 github_runner_macos_tart_runner_path: /opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin:/usr/bin:/bin:/usr/sbin:/sbin

@@ -266,12 +266,16 @@ class Supervisor:
             self.github.remove_runner(runner_id)
 
     def reap(self) -> None:
-        """Retry deleting owned VMs no live cycle accounts for."""
+        """Retry deleting owned VMs no live cycle accounts for, and deregister offline owned runners no live cycle accounts for."""
         with self._lock:
             active = set(self._active)
         for name in self.tart.local_names():
             if self.settings.owned_name.fullmatch(name) and name not in active:
                 self._delete(name)
+        for runner_id, name in self.github.offline_runners(self.settings.owned_name):
+            if name not in active:
+                LOG.info("removing stale registration %s", name)
+                self.github.remove_runner(runner_id)
 
     def cycle(self) -> bool:
         """Run one VM through one job. Return False when every slot is taken."""
