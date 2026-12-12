@@ -1,3 +1,9 @@
+## [3.15.11](https://github.com/ExaDev/github-runner/compare/v3.15.10...v3.15.11) (2026-12-12)
+
+### Bug Fixes
+
+* **macos:** retry the Tart supervisor start while launchd removes the old agent ([2f28a66](https://github.com/ExaDev/github-runner/commit/2f28a66eb0ec21242315beb812c707aa84188b7c))
+
 ## [3.15.10](https://github.com/ExaDev/github-runner/compare/v3.15.9...v3.15.10) (2026-12-12)
 
 ### Bug Fixes
