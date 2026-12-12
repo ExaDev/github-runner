@@ -1,3 +1,9 @@
+## [3.15.5](https://github.com/ExaDev/github-runner/compare/v3.15.4...v3.15.5) (2026-12-12)
+
+### Bug Fixes
+
+* **macos:** trust the Tart tap and make the programs' parent directory traversable ([f5d3d3f](https://github.com/ExaDev/github-runner/commit/f5d3d3fd94aef4bceada1e94f222e5eb3f932a48))
+
 ## [3.15.4](https://github.com/ExaDev/github-runner/compare/v3.15.3...v3.15.4) (2026-12-12)
 
 ### Bug Fixes
