@@ -1,3 +1,9 @@
+## [3.16.0](https://github.com/ExaDev/github-runner/compare/v3.15.11...v3.16.0) (2026-12-12)
+
+### Features
+
+* **macos:** install a job's toolchain into the Tart template and rebuild it when its inputs change ([ac41c70](https://github.com/ExaDev/github-runner/commit/ac41c703af8cd27d3ad396faec785d0b3f68263c))
+
 ## [3.15.11](https://github.com/ExaDev/github-runner/compare/v3.15.10...v3.15.11) (2026-12-12)
 
 ### Bug Fixes
