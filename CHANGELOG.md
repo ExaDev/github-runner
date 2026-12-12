@@ -1,3 +1,9 @@
+## [3.15.2](https://github.com/ExaDev/github-runner/compare/v3.15.1...v3.15.2) (2026-12-12)
+
+### Bug Fixes
+
+* **macos:** update the Command Line Tools when Homebrew refuses to install Tart ([cd9a59e](https://github.com/ExaDev/github-runner/commit/cd9a59ef1ea22d43330cff05efa0e57dba2f4435))
+
 ## [3.15.1](https://github.com/ExaDev/github-runner/compare/v3.15.0...v3.15.1) (2026-12-12)
 
 ### Tests
