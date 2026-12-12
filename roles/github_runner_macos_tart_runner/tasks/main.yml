@@ -119,6 +119,20 @@
             name: openai/tools
             state: present
 
+        # Newer Homebrew refuses to load a formula from a tap that has not been trusted, and older Homebrew has no such command, so the command is run only where it exists.
+        - name: List the Homebrew commands
+          ansible.builtin.command:
+            argv: ["{{ github_runner_macos_tart_runner_brew_bin }}", commands, --quiet]
+          register: github_runner_macos_tart_runner_brew_commands
+          changed_when: false
+          check_mode: false
+
+        - name: Trust the Homebrew repository that holds Tart
+          ansible.builtin.command:
+            argv: ["{{ github_runner_macos_tart_runner_brew_bin }}", trust, openai/tools]
+          changed_when: true
+          when: "'trust' in github_runner_macos_tart_runner_brew_commands.stdout_lines"
+
         - name: Install Tart through Homebrew
           community.general.homebrew:
             name: openai/tools/tart
@@ -167,6 +181,11 @@
         group: "{{ item.group }}"
         mode: "{{ item.mode }}"
       loop:
+        # The programs' parent: created by an earlier run with the connecting user's umask (0750 root:wheel), which the supervisor's account, not being in wheel, cannot traverse to reach its own programs.
+        - path: "{{ github_runner_macos_tart_runner_libexec_dir | dirname }}"
+          owner: root
+          group: wheel
+          mode: "0755"
         - path: "{{ github_runner_macos_tart_runner_root }}"
           owner: "{{ github_runner_macos_tart_runner_user }}"
           group: staff

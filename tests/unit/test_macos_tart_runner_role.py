@@ -91,11 +91,30 @@ class TartRunnerRoleTest(unittest.TestCase):
         libexec = next(item for item in directories["loop"] if "libexec_dir" in item["path"])
         self.assertEqual((libexec["owner"], libexec["mode"]), ("root", "0755"))
 
+    def test_the_programs_parent_directory_is_made_traversable_before_the_programs_are_installed(self) -> None:
+        tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
+        enabled = next(task for task in tasks if task["name"] == "Configure the enabled Tart runner")["block"]
+        directories = next(task for task in enabled if task["name"] == "Create the supervisor's directories")
+        parent = next(item for item in directories["loop"] if "dirname" in item["path"])
+        self.assertEqual((parent["owner"], parent["mode"]), ("root", "0755"))
+
+    def test_the_tap_is_trusted_only_where_homebrew_has_the_command(self) -> None:
+        tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
+        enabled = next(task for task in tasks if task["name"] == "Configure the enabled Tart runner")["block"]
+        install = next(task for task in enabled if task["name"] == "Install Tart")
+        names = [task["name"] for task in install["block"]]
+        self.assertLess(names.index("List the Homebrew commands"), names.index("Trust the Homebrew repository that holds Tart"))
+        self.assertLess(names.index("Trust the Homebrew repository that holds Tart"), names.index("Install Tart through Homebrew"))
+        trust = install["block"][names.index("Trust the Homebrew repository that holds Tart")]
+        self.assertIn("'trust' in", trust["when"])
+
     def test_the_homebrew_tap_is_added_before_tart_is_installed(self) -> None:
         tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
         enabled = next(task for task in tasks if task["name"] == "Configure the enabled Tart runner")["block"]
         install = next(task for task in enabled if task["name"] == "Install Tart")
-        self.assertEqual([task["name"] for task in install["block"]], ["Tap the Homebrew repository that holds Tart", "Install Tart through Homebrew"])
+        names = [task["name"] for task in install["block"]]
+        self.assertEqual(names[0], "Tap the Homebrew repository that holds Tart")
+        self.assertEqual(names[-1], "Install Tart through Homebrew")
 
     def test_every_notified_handler_exists(self) -> None:
         handlers = yaml.safe_load((ROLE / "handlers" / "main.yml").read_text())
