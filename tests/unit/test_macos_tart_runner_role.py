@@ -132,6 +132,12 @@ class TartRunnerRoleTest(unittest.TestCase):
         self.assertIn("launchctl disable", script)
         self.assertIn("launchctl print-disabled", script)
 
+    def test_the_template_script_removes_a_stale_prepare_vm_before_cloning(self) -> None:
+        script = (ROLE / "files" / "prepare_base.sh").read_text()
+        trap = script.index("trap cleanup EXIT")
+        clone = script.index('clone "${BASE_IMAGE}"')
+        self.assertIn("\ncleanup\n", script[trap:clone])
+
     def test_every_notified_handler_exists(self) -> None:
         handlers = yaml.safe_load((ROLE / "handlers" / "main.yml").read_text())
         listened = {handler["listen"] for handler in handlers}
