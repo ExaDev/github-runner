@@ -33,10 +33,10 @@
     msg: "{{ github_runner_arc_departed.errors }}"
   when: github_runner_arc_departed.errors | length > 0
 
-# Read in check mode too, since what is removed depends on them.
+# Read in check mode too, since what is removed depends on them. Every state is named because helm 4 dropped `--all` and lists only deployed and failed releases without a state flag.
 - name: "Departed scale sets: list the Helm releases in each departed namespace"
   ansible.builtin.command:
-    argv: [helm, list, --namespace, "{{ item.namespace }}", --all, --output, json]
+    argv: [helm, list, --namespace, "{{ item.namespace }}", --deployed, --failed, --pending, --superseded, --uninstalled, --uninstalling, --output, json]
   environment: "{{ {'KUBECONFIG': github_runner_arc_kubeconfig_path} if github_runner_arc_kubeconfig_path | length > 0 else {} }}"
   loop: "{{ github_runner_arc_departed.departed }}"
   loop_control:
