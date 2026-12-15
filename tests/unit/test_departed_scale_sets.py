@@ -47,6 +47,11 @@ import json, os, sys
 args = sys.argv[1:]
 with open(os.environ["STUB_LOG"], "a") as log:
     log.write(json.dumps({"module": "helm-cli", "argv": args}) + "\\n")
+# Helm 4's `helm list` has no --all: it rejects it, so a task that passes it fails on a real cluster while a stub that accepts anything passes.
+KNOWN_FLAGS = {"--namespace", "--output", "--deployed", "--failed", "--pending", "--superseded", "--uninstalled", "--uninstalling"}
+unknown = [arg for arg in args[1:] if arg.startswith("--") and arg not in KNOWN_FLAGS]
+if unknown:
+    sys.exit("Error: unknown flag: " + unknown[0])
 namespace = args[args.index("--namespace") + 1]
 print(json.dumps(json.loads(os.environ.get("STUB_RELEASES", "{}")).get(namespace, [])))
 """
@@ -136,7 +141,7 @@ class RemovalTasksTest(unittest.TestCase):
 
     def test_the_releases_are_listed_in_every_state_in_the_departed_namespace_only(self) -> None:
         _, calls = run([namespace("arc-runners-example", "example-runners"), namespace("arc-runners-gone")])
-        self.assertEqual([call["argv"] for call in calls if call["module"] == "helm-cli"], [["list", "--namespace", "arc-runners-gone", "--all", "--output", "json"]])
+        self.assertEqual([call["argv"] for call in calls if call["module"] == "helm-cli"], [["list", "--namespace", "arc-runners-gone", "--deployed", "--failed", "--pending", "--superseded", "--uninstalled", "--uninstalling", "--output", "json"]])
 
     def test_a_release_already_gone_leaves_only_the_namespace_to_delete(self) -> None:
         completed, calls = run([namespace("arc-runners-gone")])
