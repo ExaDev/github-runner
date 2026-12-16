@@ -1,3 +1,9 @@
+## [3.16.2](https://github.com/ExaDev/github-runner/compare/v3.16.1...v3.16.2) (2026-12-16)
+
+### Bug Fixes
+
+* **arc:** list a departed namespace's releases with explicit state flags ([aba56c4](https://github.com/ExaDev/github-runner/commit/aba56c4232bd402fc88ba4682a9f1481fb426718))
+
 ## [3.16.1](https://github.com/ExaDev/github-runner/compare/v3.16.0...v3.16.1) (2026-12-12)
 
 ### Bug Fixes
