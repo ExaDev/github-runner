@@ -1,3 +1,9 @@
+## [3.16.4](https://github.com/ExaDev/github-runner/compare/v3.16.3...v3.16.4) (2026-12-18)
+
+### Bug Fixes
+
+* **tart-runner:** read the App key over ssh when an op ssh host is set ([abe8e23](https://github.com/ExaDev/github-runner/commit/abe8e236f6023aae377858878f521e78a7aeda1a))
+
 ## [3.16.3](https://github.com/ExaDev/github-runner/compare/v3.16.2...v3.16.3) (2026-12-18)
 
 ### Bug Fixes
