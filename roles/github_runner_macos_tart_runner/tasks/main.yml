@@ -33,7 +33,11 @@
     - name: Read the Tart runner App key from 1Password
       delegate_to: localhost
       ansible.builtin.command:
-        argv: [op, read, "{{ github_runner_macos_tart_runner_private_key_op_reference }}"]
+        argv:
+          - "{{ (role_path ~ '/../github_runner_secrets_onepassword/files/op-over-ssh.sh') if github_runner_macos_tart_runner_op_ssh_host | length > 0 else 'op' }}"
+          - read
+          - "{{ github_runner_macos_tart_runner_private_key_op_reference }}"
+      environment: "{{ {'OP_SSH_HOST': github_runner_macos_tart_runner_op_ssh_host, 'OP_ACCOUNT': github_runner_macos_tart_runner_op_ssh_account} if github_runner_macos_tart_runner_op_ssh_host | length > 0 else {} }}"
       register: github_runner_macos_tart_runner_op_key
       changed_when: false
       check_mode: false

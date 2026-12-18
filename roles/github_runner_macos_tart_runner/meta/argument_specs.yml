@@ -25,6 +25,12 @@ argument_specs:
       github_runner_macos_tart_runner_private_key_op_reference:
         type: str
         default: ""
+      github_runner_macos_tart_runner_op_ssh_host:
+        type: str
+        default: ""
+      github_runner_macos_tart_runner_op_ssh_account:
+        type: str
+        default: ""
       github_runner_macos_tart_runner_label:
         type: str
         default: "exadev-macos-vm"

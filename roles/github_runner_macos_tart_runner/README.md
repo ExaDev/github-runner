@@ -15,6 +15,9 @@ github_runner_macos_tart_runner_repository: your-repo
 github_runner_macos_tart_runner_app_id: "123456"
 github_runner_macos_tart_runner_installation_id: "7654321"
 github_runner_macos_tart_runner_private_key_op_reference: op://vault/item/private-key
+# Optional: read the key on another machine whose 1Password app is signed in, so its unlock prompt appears there.
+github_runner_macos_tart_runner_op_ssh_host: laptop
+github_runner_macos_tart_runner_op_ssh_account: example.1password.com
 github_runner_macos_tart_runner_base_image: ghcr.io/cirruslabs/macos-tahoe-base@sha256:<64 hexadecimal digits>
 ```
 

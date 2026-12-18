@@ -7,6 +7,10 @@ github_runner_macos_tart_runner_app_id: ""
 github_runner_macos_tart_runner_installation_id: ""
 github_runner_macos_tart_runner_private_key: ""
 github_runner_macos_tart_runner_private_key_op_reference: ""
+# An ssh destination whose 1Password CLI is signed in through its desktop app. When set, the App key is read there over ssh through the github_runner_secrets_onepassword role's files/op-over-ssh.sh, so the unlock prompt appears on that machine rather than on the control node, the same route that role's github_runner_secrets_onepassword_ssh_host selects.
+github_runner_macos_tart_runner_op_ssh_host: ""
+# The 1Password account (its URL) the remote `op` uses; needed when that machine has several accounts. Used only with github_runner_macos_tart_runner_op_ssh_host.
+github_runner_macos_tart_runner_op_ssh_account: ""
 github_runner_macos_tart_runner_label: exadev-macos-vm
 # The repository-level just-in-time endpoint registers into a runner group by id; 1 is the default group.
 github_runner_macos_tart_runner_runner_group_id: 1

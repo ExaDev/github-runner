@@ -36,6 +36,13 @@ def resolved_defaults() -> dict[str, object]:
 
 
 class TartRunnerRoleTest(unittest.TestCase):
+    def test_the_app_key_read_follows_the_ssh_forwarding_options(self) -> None:
+        tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
+        read = next(task for block in tasks if "block" in block for task in block["block"] if task["name"].startswith("Read the Tart runner App key"))
+        self.assertIn(PREFIX + "op_ssh_host", read["ansible.builtin.command"]["argv"][0])
+        self.assertIn("op-over-ssh.sh", read["ansible.builtin.command"]["argv"][0])
+        self.assertIn(PREFIX + "op_ssh_account", read["environment"])
+
     def test_the_argument_spec_covers_exactly_the_defaults(self) -> None:
         spec = yaml.safe_load((ROLE / "meta" / "argument_specs.yml").read_text())["argument_specs"]["main"]["options"]
         self.assertEqual(set(spec), set(defaults()))
