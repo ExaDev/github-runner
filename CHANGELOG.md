@@ -1,3 +1,9 @@
+## [3.16.3](https://github.com/ExaDev/github-runner/compare/v3.16.2...v3.16.3) (2026-12-18)
+
+### Bug Fixes
+
+* **tart-runner:** keep the VM's standard input open while the runner runs ([dcbe6d9](https://github.com/ExaDev/github-runner/commit/dcbe6d9c11cbfeb241d1a675ad39dfb26038ac0d))
+
 ## [3.16.2](https://github.com/ExaDev/github-runner/compare/v3.16.1...v3.16.2) (2026-12-16)
 
 ### Bug Fixes
