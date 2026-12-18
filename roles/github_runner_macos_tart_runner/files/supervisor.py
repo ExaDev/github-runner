@@ -129,12 +129,18 @@ class Tart:
             stdin=subprocess.PIPE,
             text=True,
         )
+        assert process.stdin is not None
+        # Standard input stays open until the runner exits: `tart exec -i` answers an end-of-file on its own standard input by calling read in a tight loop for as long as the guest command runs, holding a core and driving the host's system time for the whole job.
         try:
-            process.communicate(input=jit_config + "\n", timeout=timeout)
+            process.stdin.write(jit_config + "\n")
+            process.stdin.flush()
+            process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             process.kill()
-            process.communicate()
+            process.wait()
             raise
+        finally:
+            process.stdin.close()
         return process.returncode
 
     def stop(self, name: str) -> None:

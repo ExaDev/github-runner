@@ -59,7 +59,10 @@ elif command == "run":
         time.sleep(0.02)
 elif command == "exec":
     if args[1] == "-i":
-        open(os.path.join(base, "stdin.txt"), "w").write(sys.stdin.read())
+        open(os.path.join(base, "stdin.txt"), "w").write(sys.stdin.readline())
+        import select
+        if select.select([sys.stdin], [], [], 0.3)[0]:
+            open(os.path.join(base, "stdin-closed.txt"), "w").close()
 """
 
 
@@ -176,6 +179,11 @@ class SupervisorTest(unittest.TestCase):
         runner_call = next(call for call in self.calls() if call[:2] == ["exec", "-i"])
         self.assertEqual(runner_call[-3:], ["runner", "/runner", "/guest/bin:/other/bin"])
         self.assertIn('export PATH="$2:$PATH"', runner_call[-4])
+
+    def test_standard_input_stays_open_while_the_runner_runs(self) -> None:
+        # tart exec -i spins on read() once its standard input reaches end-of-file, so the supervisor must not close it early.
+        self.supervisor.cycle()
+        self.assertFalse((self.dir / "stdin-closed.txt").exists())
 
     def test_the_registration_is_a_labelled_single_use_runner_removed_afterwards(self) -> None:
         self.supervisor.cycle()
