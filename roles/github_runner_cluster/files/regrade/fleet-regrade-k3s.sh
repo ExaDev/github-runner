@@ -18,6 +18,9 @@
 #
 # It needs the variables the core reads from the environment file, plus LEVEL_LABEL. kubectl reaches the cluster through another server's API (KUBE_SERVERS in the environment file), which is up at every level.
 
+# How long the probe of the level (current_level) may take, in seconds: one sample interval, so a probe that hangs, as `docker exec` does while the Docker daemon is starved of memory, delays the next sample by at most one interval instead of stalling the watcher for as long as the runtime is wedged.
+LEVEL_PROBE_TIMEOUT_SECONDS=${LEVEL_PROBE_TIMEOUT_SECONDS:-$SAMPLE_SECONDS}
+
 # How often a restarted k3s is asked whether it is back, in seconds: the core's own pace for waiting on the API server.
 POLL_SECONDS=2
 
@@ -29,14 +32,14 @@ levels() {
   printf '%s\n' full control-plane etcd-only
 }
 
-# The level the running k3s started at, as STARTED_FILE records it; "unknown" while k3s is not running, or when the record is none of the levels (for example one written by another version, or a restart in progress). A running k3s with neither a record nor a requested level is one started from before regrading, which could only start k3s whole, so it is at full; its next restart records its level.
+# The level the running k3s started at, as STARTED_FILE records it; "unknown" when the record is none of the levels (for example one written by another version); "unreadable", with on_server's error on stderr, when it cannot be asked (k3s not running, a restart in progress, or a runtime that does not answer within LEVEL_PROBE_TIMEOUT_SECONDS). A running k3s with neither a record nor a requested level is one started from before regrading, which could only start k3s whole, so it is at full; its next restart records its level.
 current_level() {
   local level
   # shellcheck disable=SC2016 # The expansions are for the shell on_server runs, which is given the two paths as arguments.
-  level=$(on_server sh -c 'if [ -r "$1" ]; then cat "$1"; elif [ ! -e "$2" ]; then echo full; fi' sh "$STARTED_FILE" "$LEVEL_FILE" 2> /dev/null) || {
-    echo unknown
+  if ! level=$(bounded "$LEVEL_PROBE_TIMEOUT_SECONDS" on_server sh -c 'if [ -r "$1" ]; then cat "$1"; elif [ ! -e "$2" ]; then echo full; fi' sh "$STARTED_FILE" "$LEVEL_FILE"); then
+    echo unreadable
     return 0
-  }
+  fi
   if levels | grep -Fqx -- "$level"; then
     echo "$level"
   else
@@ -102,8 +105,8 @@ restart_into() {
 k3s_apply_level() {
   local to=$1 from
   from=$(current_level)
-  if [ "$from" = unknown ]; then
-    log "cannot apply $to: the node is not running at a known level"
+  if ! levels | grep -Fqx -- "$from"; then
+    log "cannot apply $to: the node is not running at a known level (it reads as $from)"
     return 1
   fi
   label_node "$to" || return 1

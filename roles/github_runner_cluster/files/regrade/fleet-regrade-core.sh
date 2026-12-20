@@ -4,7 +4,7 @@
 #
 # levels           prints the level names, one per line, from the most capable to the most reduced. The first is the level the node starts in and is restored to; a reboot returns to it.
 #
-# current_level    prints the name of the level the node is running at now, read from the system itself, or "unknown" if it is none of them.
+# current_level    prints the name of the level the node is running at now, read from the system itself; "unknown" if what it read is none of them; or "unreadable", having said why on stderr, if the system could not be asked (k3s not running, or its runtime not answering, as a Docker daemon starved of memory does). A probe that may hang is bounded with `bounded`, below, so a sample never waits on it for long (the k3s actuators bound theirs by LEVEL_PROBE_TIMEOUT_SECONDS).
 #
 # apply_level NAME makes the node run at NAME, by whatever means the platform has, and returns non-zero if it could not. It is called with the node's workloads already drained when stepping down, and it is the actuator's business to restart whatever has to restart.
 #
@@ -48,6 +48,30 @@ psi_avg300() {
 
 meminfo_kb() {
   awk -v key="$1:" '$1 == key { print $2 }' "$MEMINFO_FILE"
+}
+
+# Runs a command for at most $1 seconds. A command still running then is sent SIGTERM, "no answer within $1s" goes to stderr and the status is 124; otherwise the status is the command's own. Written in bash rather than with timeout(1) so it behaves the same in the service's Alpine image, on a native server and on a developer's Mac.
+bounded() {
+  local seconds=$1 pid watcher status=0
+  shift
+  "$@" &
+  pid=$!
+  (
+    trap 'kill "$sleeper" 2> /dev/null; exit 0' TERM
+    sleep "$seconds" &
+    sleeper=$!
+    wait "$sleeper"
+    kill -TERM "$pid"
+  ) > /dev/null 2>&1 &
+  watcher=$!
+  wait "$pid" || status=$?
+  if kill "$watcher" 2> /dev/null; then
+    wait "$watcher" 2> /dev/null || true
+  elif [ "$status" -ne 0 ]; then
+    echo "no answer within ${seconds}s" >&2
+    status=124
+  fi
+  return "$status"
 }
 
 uptime_seconds() {
@@ -337,33 +361,47 @@ reading_text() {
     "$1" "$PRESSURE_THRESHOLD" "$2" "$3" "$AVAILABLE_FLOOR_PERCENT"
 }
 
+# Succeeds when $1 is one of the actuator's levels: not "unknown", and not "unreadable".
+is_level() {
+  level_position "$1" > /dev/null
+}
+
 # One look at the signals. The streaks, the time of the last step and the level the last sample saw are kept in WATCH_ABOVE_SINCE, WATCH_CALM_SINCE, WATCH_LAST_STEP and WATCH_LEVEL, which a loop (or a test) carries from one sample to the next. A level that is not the one the last sample saw, and that this watcher did not step to, was changed by someone else (a step by hand, another watcher, a restart): the streaks end and the cooldown starts, so the watcher does not undo it on a streak that began before it.
+#
+# The signals come from the kernel (PSI_FILE, MEMINFO_FILE), never through the actuator, so they are read and the streaks kept on every sample, whatever the level reads as. A step needs a level, so none is taken while the level is unknown or unreadable: a blind step would drain the node and then fail to apply anything, leaving it cordoned at the first level, where nothing uncordons it. A level that cannot be read is the common case under memory starvation (a starved Docker daemon stops answering `docker exec`), so the streak it kept means the first sample that reads the level again steps at once if the sustain period has passed. WATCH_WARNED holds the kind of the episode being reported (unknown or unreadable), so each is logged once.
 WATCH_ABOVE_SINCE=''
 WATCH_CALM_SINCE=''
 WATCH_LAST_STEP=''
 WATCH_LEVEL=''
 WATCH_WARNED=''
 watch_sample() {
-  local level next previous pressure available total now text
-  level=$(current_level)
-  if [ "$level" = unknown ]; then
-    [ -n "$WATCH_WARNED" ] || log "the running system is not one of the levels; not stepping"
-    WATCH_WARNED=1
-    return 0
-  fi
-  WATCH_WARNED=''
+  local probe level reason next previous pressure available total now text
+  # current_level prints the level as its last line; anything before it is its stderr, the reason a level is unreadable.
+  probe=$(current_level 2>&1)
+  level=${probe##*$'\n'}
+  reason=''
+  [ "$probe" = "$level" ] || reason=${probe%$'\n'*}
   pressure=$(psi_avg300)
   available=$(meminfo_kb MemAvailable)
   total=$(meminfo_kb MemTotal)
   now=$(uptime_seconds)
-  if [ -n "$WATCH_LEVEL" ] && [ "$level" != "$WATCH_LEVEL" ]; then
-    log "level $level: changed from $WATCH_LEVEL by something other than this watcher; waiting out the cooldown"
-    WATCH_ABOVE_SINCE=''
-    WATCH_CALM_SINCE=''
-    WATCH_LAST_STEP=$now
-  fi
-  WATCH_LEVEL=$level
   text=$(reading_text "$pressure" "$available" "$total")
+  if [ "$level" = unreadable ]; then
+    [ "$WATCH_WARNED" = unreadable ] || log "cannot read the level: ${reason:-the actuator gave no reason}; sampling on, and not stepping until the level reads again"
+    WATCH_WARNED=unreadable
+  elif ! is_level "$level"; then
+    [ "$WATCH_WARNED" = unknown ] || log "the running system is not one of the levels; not stepping"
+    WATCH_WARNED=unknown
+  else
+    WATCH_WARNED=''
+    if [ -n "$WATCH_LEVEL" ] && [ "$level" != "$WATCH_LEVEL" ]; then
+      log "level $level: changed from $WATCH_LEVEL by something other than this watcher; waiting out the cooldown"
+      WATCH_ABOVE_SINCE=''
+      WATCH_CALM_SINCE=''
+      WATCH_LAST_STEP=$now
+    fi
+    WATCH_LEVEL=$level
+  fi
   if is_over "$pressure" "$available" "$total"; then
     if [ -z "$WATCH_ABOVE_SINCE" ]; then
       WATCH_ABOVE_SINCE=$now
@@ -383,16 +421,19 @@ watch_sample() {
   else
     WATCH_CALM_SINCE=''
   fi
+  is_level "$level" || return 0
   if next=$(next_level_down "$level") && may_step "$now" "$WATCH_ABOVE_SINCE" "$WATCH_LAST_STEP"; then
     coordinated step_down "$level" "$next" "$text" || true
     WATCH_LAST_STEP=$(uptime_seconds)
-    WATCH_LEVEL=$(current_level)
+    WATCH_LEVEL=$(current_level 2> /dev/null)
+    is_level "$WATCH_LEVEL" || WATCH_LEVEL=''
     WATCH_ABOVE_SINCE=''
     WATCH_CALM_SINCE=''
   elif [ "${STEP_UP:-manual}" = automatic ] && previous=$(next_level_up "$level") && may_step "$now" "$WATCH_CALM_SINCE" "$WATCH_LAST_STEP"; then
     coordinated step_up "$level" "$previous" || true
     WATCH_LAST_STEP=$(uptime_seconds)
-    WATCH_LEVEL=$(current_level)
+    WATCH_LEVEL=$(current_level 2> /dev/null)
+    is_level "$WATCH_LEVEL" || WATCH_LEVEL=''
     WATCH_CALM_SINCE=''
   fi
 }
@@ -417,7 +458,7 @@ cmd_down() {
   local level next
   load_levels
   level=$(current_level)
-  [ "$level" != unknown ] || die "The running system is not one of the levels."
+  is_level "$level" || die "The running system is not at one of the levels (it reads as $level)."
   next=$(next_level_down "$level") || die "Already at $level, the most reduced level."
   coordinated step_down "$level" "$next" "by hand"
 }
@@ -427,7 +468,7 @@ cmd_up() {
   local level next
   load_levels
   level=$(current_level)
-  [ "$level" != unknown ] || die "The running system is not one of the levels."
+  is_level "$level" || die "The running system is not at one of the levels (it reads as $level)."
   next=$(next_level_up "$level") || die "Already at $level, the first level."
   coordinated step_up "$level" "$next"
 }
