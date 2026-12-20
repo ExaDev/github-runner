@@ -1,3 +1,12 @@
+## [3.17.1](https://github.com/ExaDev/github-runner/compare/v3.17.0...v3.17.1) (2026-12-20)
+
+### Bug Fixes
+
+* **regrade:** bound the level probe by the sample interval alone ([039c738](https://github.com/ExaDev/github-runner/commit/039c7388845934a47ca50e389aedec0596803880))
+* **regrade:** keep sampling when docker cannot be asked for the level ([f85eb7b](https://github.com/ExaDev/github-runner/commit/f85eb7bd83784945acbb9148051f41cb0c6a0b8e))
+* **regrade:** read the level probe's bound when probing, not when sourced ([0fe38f8](https://github.com/ExaDev/github-runner/commit/0fe38f8006b80c44bcbe45f40ad1d92539a7fb15))
+* **regrade:** stop a probe's whole tree, by SIGKILL if SIGTERM is ignored ([a7b1387](https://github.com/ExaDev/github-runner/commit/a7b138714871c0ab75f3851bbf67ed5fe730daf4))
+
 ## [3.17.0](https://github.com/ExaDev/github-runner/compare/v3.16.4...v3.17.0) (2026-12-20)
 
 ### Features
