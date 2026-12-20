@@ -106,7 +106,7 @@
       when: github_runner_cluster_node_mode == 'native'
       block:
         - name: Read whether the kernel exposes memory pressure, and which of the commands regrading needs are installed
-          # Read-only, so it runs under --check too. The core decides on the kernel's memory pressure and parses the cluster's answers with jq, and the systemd actuator lists the node's processes with ps.
+          # Read-only, so it runs under --check too. The core decides on the kernel's memory pressure and parses the cluster's answers with jq, and the systemd actuator lists the node's processes with ps; the core stops a probe that does not answer, and everything it started, with pgrep.
           ansible.builtin.shell: |
             set -u
             if [ -r "$psi" ]; then echo psi; fi
@@ -124,7 +124,7 @@
           ansible.builtin.set_fact:
             github_runner_cluster_native_regrade_packages: >-
               {{ github_runner_cluster_native_regrade_commands | dict2items
-                 | rejectattr('key', 'in', github_runner_cluster_native_regrade_host.stdout_lines) | map(attribute='value') | list }}
+                 | rejectattr('key', 'in', github_runner_cluster_native_regrade_host.stdout_lines) | map(attribute='value') | unique | list }}
 
         - name: Fail if the kernel exposes no memory pressure
           # The service would stop at its first sample (files/regrade/fleet-regrade.sh), so it is refused here, before anything changes.

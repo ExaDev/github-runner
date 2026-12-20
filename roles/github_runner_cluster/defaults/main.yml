@@ -454,7 +454,7 @@ github_runner_cluster_native_regrade_started_file: "{{ github_runner_cluster_nat
 github_runner_cluster_native_regrade_dir: "{{ github_runner_cluster_native_lib_dir }}/regrade"
 github_runner_cluster_native_regrade_service: fleet-regrade
 # Not a setting: the commands a native server's regrading runs that a minimal host may lack, each with the Debian package that installs it.
-github_runner_cluster_native_regrade_commands: {jq: jq, ps: procps}
+github_runner_cluster_native_regrade_commands: {jq: jq, ps: procps, pgrep: procps}
 # Not settings: where Tailscale's apt signing key and repository list file go, which are the paths Tailscale's own install instructions use. A host that has either already is left alone. Variables only so the tests can point them at a stand-in.
 github_runner_cluster_native_apt_keyring: /usr/share/keyrings/tailscale-archive-keyring.gpg
 github_runner_cluster_native_apt_source: /etc/apt/sources.list.d/tailscale.list
