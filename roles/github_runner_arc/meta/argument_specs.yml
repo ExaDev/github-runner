@@ -230,6 +230,11 @@ argument_specs:
         elements: str
         default: []
         description: Nodes the role gives the eligibility label.
+      github_runner_arc_unlabelled_nodes:
+        type: list
+        elements: str
+        default: []
+        description: Nodes the role removes the eligibility label from, so a node taken off the eligible set runs no more of ARC's pods without its label being removed by hand. A node may not be in both lists.
       github_runner_arc_ghcr_username:
         type: str
         description: Registry user for the pull Secret. Required when the role writes the pull Secret from a static credential.

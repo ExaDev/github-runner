@@ -125,6 +125,8 @@ github_runner_arc_control_pods_priority_enabled: false
 github_runner_arc_node_label_key: ""
 github_runner_arc_node_label_value: "true"
 github_runner_arc_labelled_nodes: []
+# Nodes whose eligibility label the role removes on every run, so a node taken off github_runner_arc_labelled_nodes runs no more of ARC's pods without its label being removed by hand. A node named in both lists fails validation.
+github_runner_arc_unlabelled_nodes: []
 
 # Secrets, as plain variables from any source Ansible reads: github_runner_arc_ghcr_username and github_runner_arc_ghcr_token (a registry pull credential for the runner and platform images, needed only when github_runner_arc_image_pull_secret_source is static) and github_runner_arc_heartbeat_gh_token (a PAT with gist scope), plus each org's private_key above. No defaults.
 
