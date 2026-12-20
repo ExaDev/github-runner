@@ -53,6 +53,28 @@ check "step once sustained, with no earlier step" may_step 1120 1000 ''
 check_not "no step inside the cooldown" may_step 2000 1000 1200
 check "step once the cooldown has passed" may_step 2100 1000 1200
 
+# bounded: a command that answers keeps its own status and output; one that does not answer in time is stopped, with everything it started, even when it ignores SIGTERM (as a wedged CLI may), and the status is 124 with the reason on stderr.
+KILL_GRACE_SECONDS=1
+check "bounded keeps a command's output" test "$(bounded 5 echo answered)" = answered
+bounded_status() { local status=0; bounded 5 sh -c 'exit 3' || status=$?; [ "$status" -eq 3 ]; }
+check "bounded keeps a command's own failure" bounded_status
+# The command is a shell function that runs two processes, so stopping the job's own process would leave its child holding the output pipe open.
+hangs_with_a_child() {
+  sh -c "trap '' TERM; echo \$\$ > '$work/hung-child'; exec sleep 600" &
+  wait
+}
+bounded_hang() {
+  local status=0 output
+  output=$(bounded 1 hangs_with_a_child 2> "$work/bounded-err") || status=$?
+  [ "$status" -eq 124 ]
+}
+check "bounded stops a command that does not answer, and its child that ignores SIGTERM, and says so" bounded_hang
+check "with the reason on stderr" grep -Fqx "no answer within 1s" "$work/bounded-err"
+child_alive() { kill -0 "$(cat "$work/hung-child")" 2> /dev/null; }
+check_not "and the child is not left running" child_alive
+bounded_racing_success() { local status=0; bounded 1 sh -c 'sleep 0.9; exit 0' || status=$?; [ "$status" -eq 0 ]; }
+check "a command that answers just before the bound is not reported as timed out" bounded_racing_success
+
 # Three fake actuators that satisfy the contract in different ways: A keeps its level in a file under the usual names, B keeps it in memory under other names, C has only two levels. Each records what it was asked to apply.
 applied="$work/applied"
 actuator_a() {

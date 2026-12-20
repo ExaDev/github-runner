@@ -14,7 +14,7 @@
 #
 # STEP_UP is optional: `automatic` lets the watcher step up one level at a time, `manual` (the default when it is unset, which is what the core did before it existed) leaves stepping up to `fleet-regrade up`. Giving up an etcd vote is not a level, and nothing here ever does it.
 #
-# It needs bash, awk, jq and kubectl. Configuration comes from the environment file named by FLEET_REGRADE_ENV; the paths below default to the real system and are overridden only by tests.
+# It needs bash, awk, jq, pgrep and kubectl. Configuration comes from the environment file named by FLEET_REGRADE_ENV; the paths below default to the real system and are overridden only by tests.
 
 FLEET_REGRADE_ENV=${FLEET_REGRADE_ENV:-/etc/fleet-regrade.env}
 PSI_FILE=${PSI_FILE:-/proc/pressure/memory}
@@ -50,28 +50,50 @@ meminfo_kb() {
   awk -v key="$1:" '$1 == key { print $2 }' "$MEMINFO_FILE"
 }
 
-# Runs a command for at most $1 seconds. A command still running then is sent SIGTERM, "no answer within $1s" goes to stderr and the status is 124; otherwise the status is the command's own. Written in bash rather than with timeout(1) so it behaves the same in the service's Alpine image, on a native server and on a developer's Mac.
+# Runs a command for at most $1 seconds. A command still running then is stopped with everything it started (SIGTERM, then SIGKILL after KILL_GRACE_SECONDS), "no answer within $1s" goes to stderr and the status is 124; otherwise the status is the command's own. Written in bash rather than with timeout(1) so it behaves the same in the service's Alpine image, on a native server and on a developer's Mac.
 bounded() {
-  local seconds=$1 pid watcher status=0
+  local seconds=$1 pid watcher status=0 watched=0
   shift
   "$@" &
   pid=$!
+  # The watcher sleeps out the bound, cancellable by SIGTERM until then. Once the bound has passed it ignores SIGTERM, stops the command's whole tree (SIGTERM, then SIGKILL after KILL_GRACE_SECONDS for whatever is left, as files/run_bounded.pl does for the role's own probes) and exits 124, so its exit status, not the timing of a kill, says the bound was reached.
   (
     trap 'kill "$sleeper" 2> /dev/null; exit 0' TERM
     sleep "$seconds" &
     sleeper=$!
     wait "$sleeper"
-    kill -TERM "$pid"
+    trap '' TERM
+    # The tree is read once, before anything is signalled: a process whose parent the SIGTERM ends is reparented out of the tree, and a second walk would miss it.
+    tree="$(descendants "$pid") $pid"
+    # shellcheck disable=SC2086 # One process id per word, on purpose.
+    kill -TERM $tree
+    sleep "$KILL_GRACE_SECONDS"
+    # shellcheck disable=SC2086 # As above.
+    kill -KILL $tree
+    exit 124
   ) > /dev/null 2>&1 &
   watcher=$!
   wait "$pid" || status=$?
-  if kill "$watcher" 2> /dev/null; then
-    wait "$watcher" 2> /dev/null || true
-  elif [ "$status" -ne 0 ]; then
+  kill "$watcher" 2> /dev/null || true
+  wait "$watcher" 2> /dev/null || watched=$?
+  # A command that succeeded answered, even if the bound passed as it did.
+  if [ "$watched" -eq 124 ] && [ "$status" -ne 0 ]; then
     echo "no answer within ${seconds}s" >&2
     status=124
   fi
   return "$status"
+}
+
+# How long a command that bounded stopped with SIGTERM is given before SIGKILL, in seconds: files/run_bounded.pl's default grace.
+KILL_GRACE_SECONDS=${KILL_GRACE_SECONDS:-5}
+
+# The process ids below $1, deepest first. bounded walks the tree because a background job of a non-interactive shell shares the shell's process group, so the job cannot be signalled as a group of its own.
+descendants() {
+  local child
+  for child in $(pgrep -P "$1"); do
+    descendants "$child"
+    echo "$child"
+  done
 }
 
 uptime_seconds() {
