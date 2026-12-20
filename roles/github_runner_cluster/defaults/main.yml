@@ -28,6 +28,13 @@ github_runner_cluster_node_taints: []
 github_runner_cluster_etcd_heartbeat_interval: ""
 github_runner_cluster_etcd_election_timeout: ""
 
+# The bound on every node container's log (docker-compose.yml's x-logging, Docker's json-file driver): the size one log file reaches before Docker starts the next, as Docker's max-size takes it (a whole number with k, m or g), and how many files it keeps, so a container's log never holds more than their product. Unbounded, a k3s server's log grew to 1.17 GB in fifteen days. Changing either changes every node service's Compose configuration, so the next run recreates each node container, the servers one at a time (tasks/start_servers.yml).
+github_runner_cluster_container_log_max_size: "100m"
+github_runner_cluster_container_log_max_files: 3
+
+# How many replicas k3s's CoreDNS Deployment runs (tasks/cluster_dns.yml), at least two: each on its own node, preferring nodes that are not etcd voters. One replica, k3s's own default, puts every pod's name lookups behind one node, and a voter's node container restarts whenever the control plane loses its leader election, taking its pods with it.
+github_runner_cluster_dns_replicas: 2
+
 # Whether k3s enforces Kubernetes NetworkPolicy. false, the default, starts every server with --disable-network-policy, so nothing changes for an existing fleet and a NetworkPolicy the API server accepts does nothing. true starts every server without it, so k3s runs kube-router's NetworkPolicy controller on every node, whose chains sit in the FORWARD path every cross-node pod packet takes; measure that cost on the cluster before turning it on. The setting is one of k3s's critical server arguments and each agent copies its server's value when it starts, so it is the same on every host of the group (tasks/network_policy.yml checks that before the role changes anything), and turning it on or off recreates every node's container, servers first. See the role README's NetworkPolicy section.
 github_runner_cluster_network_policy_enforced: false
 

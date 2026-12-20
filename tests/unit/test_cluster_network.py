@@ -18,7 +18,7 @@ HOST_NETWORK = FILES / "docker-compose.host-network.yml"
 COMPOSE_FILES_PLAYBOOK = ROOT / "tests" / "cluster_network" / "compose_files.yml"
 API_PORT = 6443
 # What .env supplies; docker-compose.yml refuses to render without the required ones.
-ENV = {"K3S_TOKEN": "example-token", "K3S_TLS_SAN_LIST": "node1.example.internal", "K3S_NODE_NAME": "node1", "K3S_AGENT_NODE_NAME": "node2", "K3S_VERSION": "v1.34.1-k3s1", "TAILSCALE_VERSION": "v1.102.4"}
+ENV = {"K3S_TOKEN": "example-token", "K3S_TLS_SAN_LIST": "node1.example.internal", "K3S_NODE_NAME": "node1", "K3S_AGENT_NODE_NAME": "node2", "K3S_VERSION": "v1.34.1-k3s1", "TAILSCALE_VERSION": "v1.102.4", "K3S_LOG_MAX_SIZE": "100m", "K3S_LOG_MAX_FILE": "3"}
 
 
 def has_compose() -> bool:

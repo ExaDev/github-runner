@@ -262,3 +262,7 @@
 - name: Wait for every node this run manages to report Ready, self-healing a stale node-password registration if any fails to rejoin
   ansible.builtin.include_tasks: wait_for_nodes.yml
   when: github_runner_cluster_wait_for_nodes | bool
+
+- name: Spread the cluster's DNS over several nodes, off the etcd voters where it can
+  ansible.builtin.include_tasks: cluster_dns.yml
+  when: github_runner_cluster_wait_for_nodes | bool

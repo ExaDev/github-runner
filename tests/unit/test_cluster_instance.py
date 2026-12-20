@@ -181,7 +181,7 @@ class ComposeRenderTest(unittest.TestCase):
 
     def compose(self, *arguments: str, files: tuple[Path, ...] = (COMPOSE,), **env: str) -> str:
         clean = {key: value for key, value in os.environ.items() if not key.startswith(("DOCKER_", "COMPOSE_", "K3S_", "TAILSCALE_"))}
-        base = {"K3S_TOKEN": "t", "K3S_TLS_SAN_LIST": "n", "K3S_VERSION": "v1.34.1-k3s1", "TAILSCALE_VERSION": "v1.102.4"}
+        base = {"K3S_TOKEN": "t", "K3S_TLS_SAN_LIST": "n", "K3S_VERSION": "v1.34.1-k3s1", "TAILSCALE_VERSION": "v1.102.4", "K3S_LOG_MAX_SIZE": "100m", "K3S_LOG_MAX_FILE": "3"}
         file_args = [argument for path in files for argument in ("-f", str(path))]
         args = ["docker", "compose", "--project-directory", tempfile.gettempdir(), "--project-name", "example", *file_args, "--profile", "server", "--profile", "agent", *arguments]
         result = subprocess.run(args, capture_output=True, text=True, check=False, env=clean | base | env)
@@ -218,7 +218,7 @@ class ComposeRenderTest(unittest.TestCase):
 
     def test_the_override_refuses_to_render_without_a_port(self) -> None:
         clean = {key: value for key, value in os.environ.items() if not key.startswith(("DOCKER_", "COMPOSE_", "K3S_", "TAILSCALE_"))}
-        base = {"K3S_TOKEN": "t", "K3S_TLS_SAN_LIST": "n", "K3S_VERSION": "v1.34.1-k3s1", "TAILSCALE_VERSION": "v1.102.4"}
+        base = {"K3S_TOKEN": "t", "K3S_TLS_SAN_LIST": "n", "K3S_VERSION": "v1.34.1-k3s1", "TAILSCALE_VERSION": "v1.102.4", "K3S_LOG_MAX_SIZE": "100m", "K3S_LOG_MAX_FILE": "3"}
         args = ["docker", "compose", "--project-directory", tempfile.gettempdir(), "--project-name", "example", "-f", str(COMPOSE), "-f", str(API_PORT_COMPOSE), "--profile", "server", "config"]
         result = subprocess.run(args, capture_output=True, text=True, check=False, env=clean | base)
         self.assertNotEqual(result.returncode, 0)
