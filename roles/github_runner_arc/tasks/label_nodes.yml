@@ -1,5 +1,5 @@
 ---
-# Labels each node in github_runner_arc_labelled_nodes so the controller, listeners and runner pods, all of which get a nodeSelector for the label, can be scheduled there. Patching a label to the value it already has changes nothing. A node that does not exist fails the patch here, rather than leaving every pod Pending later.
+# Labels each node in github_runner_arc_labelled_nodes so the controller, listeners and runner pods, all of which get a nodeSelector for the label, can be scheduled there, and removes it from each node in github_runner_arc_unlabelled_nodes. Patching a label to the value it already has changes nothing. A node that does not exist fails the patch here, rather than leaving every pod Pending later.
 
 - name: Apply the eligibility label to each listed node
   kubernetes.core.k8s:
@@ -11,3 +11,15 @@
         # Built inside one expression: Ansible templates mapping values but not mapping keys, so a YAML key written as a template would reach the API as the literal "{{ ... }}" text.
         labels: "{{ {github_runner_arc_node_label_key: github_runner_arc_node_label_value | string} }}"
   loop: "{{ github_runner_arc_labelled_nodes }}"
+
+# A node taken off ARC's eligible set (github_runner_arc_unlabelled_nodes) loses the label here, so the next pod ARC places goes elsewhere. A nodeSelector does not evict, so a runner pod already on the node finishes its job there, and the controller and listeners move when their pods are next replaced. Removing a label the node does not carry changes nothing.
+- name: Remove the eligibility label from each node taken off the eligible set
+  kubernetes.core.k8s:
+    kind: Node
+    name: "{{ item }}"
+    state: patched
+    definition:
+      metadata:
+        # A null value is how a merge patch removes a label; built as one expression for the same reason as the task above.
+        labels: "{{ {github_runner_arc_node_label_key: None} }}"
+  loop: "{{ github_runner_arc_unlabelled_nodes }}"

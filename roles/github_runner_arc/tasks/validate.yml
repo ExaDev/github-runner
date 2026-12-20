@@ -215,6 +215,10 @@
       failed: "{{ github_runner_arc_runner_active_deadline_seconds is not none and github_runner_arc_runner_active_deadline_seconds | string is not match('^[1-9][0-9]*$') }}"
     - msg: github_runner_arc_labelled_nodes needs github_runner_arc_node_label_key.
       failed: "{{ github_runner_arc_labelled_nodes | length > 0 and github_runner_arc_node_label_key | length == 0 }}"
+    - msg: github_runner_arc_unlabelled_nodes needs github_runner_arc_node_label_key.
+      failed: "{{ github_runner_arc_unlabelled_nodes | length > 0 and github_runner_arc_node_label_key | length == 0 }}"
+    - msg: "A node is in both github_runner_arc_labelled_nodes and github_runner_arc_unlabelled_nodes: {{ github_runner_arc_labelled_nodes | intersect(github_runner_arc_unlabelled_nodes) | join(', ') }}."
+      failed: "{{ github_runner_arc_labelled_nodes | intersect(github_runner_arc_unlabelled_nodes) | length > 0 }}"
     - msg: github_runner_arc_node_label_value must be set when github_runner_arc_node_label_key is.
       failed: "{{ github_runner_arc_node_label_key | length > 0 and github_runner_arc_node_label_value | string | length == 0 }}"
   loop_control:

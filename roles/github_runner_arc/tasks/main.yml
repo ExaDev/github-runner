@@ -51,7 +51,7 @@
 
     - name: Label the eligible nodes
       ansible.builtin.include_tasks: label_nodes.yml
-      when: github_runner_arc_node_label_key | length > 0 and github_runner_arc_labelled_nodes | length > 0
+      when: github_runner_arc_node_label_key | length > 0 and (github_runner_arc_labelled_nodes + github_runner_arc_unlabelled_nodes) | length > 0
 
     # After the nodes are labelled, since eligibility reads the label, and before anything is installed (the platform measures the autoscaled pool's ceiling, and each scale set its own), so that a refused overlap installs nothing. Only with two or more measured profiles in the cluster, since one cannot overlap anything.
     - name: Refuse two measured profiles that count the same node
