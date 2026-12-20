@@ -4,7 +4,7 @@
 #
 # levels           prints the level names, one per line, from the most capable to the most reduced. The first is the level the node starts in and is restored to; a reboot returns to it.
 #
-# current_level    prints the name of the level the node is running at now, read from the system itself; "unknown" if what it read is none of them; or "unreadable", having said why on stderr, if the system could not be asked (k3s not running, or its runtime not answering, as a Docker daemon starved of memory does). A probe that may hang is bounded with `bounded`, below, so a sample never waits on it for long (the k3s actuators bound theirs by LEVEL_PROBE_TIMEOUT_SECONDS).
+# current_level    prints the name of the level the node is running at now, read from the system itself; "unknown" if what it read is none of them; or "unreadable", having said why on stderr, if the system could not be asked (k3s not running, or its runtime not answering, as a Docker daemon starved of memory does). A probe that may hang is bounded with `bounded`, below, so a sample never waits on it for long (the k3s actuators bound theirs by one sample interval).
 #
 # apply_level NAME makes the node run at NAME, by whatever means the platform has, and returns non-zero if it could not. It is called with the node's workloads already drained when stepping down, and it is the actuator's business to restart whatever has to restart.
 #
