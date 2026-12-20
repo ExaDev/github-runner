@@ -198,7 +198,7 @@ class ComposeMergeTest(unittest.TestCase):
         for file in files:
             args += ["-f", str(file)]
         args += ["--profile", "server", "--profile", "agent", "config", "--format", "json"]
-        base = {"K3S_TOKEN": "t", "K3S_TLS_SAN_LIST": "n", "K3S_VERSION": "v1.34.1-k3s1", "TAILSCALE_VERSION": "v1.102.4"}
+        base = {"K3S_TOKEN": "t", "K3S_TLS_SAN_LIST": "n", "K3S_VERSION": "v1.34.1-k3s1", "TAILSCALE_VERSION": "v1.102.4", "K3S_LOG_MAX_SIZE": "100m", "K3S_LOG_MAX_FILE": "3"}
         result = subprocess.run(args, capture_output=True, text=True, check=False, env=clean | base | env)
         self.assertEqual(result.returncode, 0, result.stderr)
         services = json.loads(result.stdout)["services"]

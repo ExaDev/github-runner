@@ -225,7 +225,7 @@ class RoleDirectoryTest(unittest.TestCase):
         project = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, project)
         clean = {key: value for key, value in os.environ.items() if not key.startswith(("DOCKER_", "COMPOSE_", "K3S_", "TAILSCALE_"))}
-        base = {"K3S_TOKEN": "t", "K3S_TLS_SAN_LIST": "n", "K3S_VERSION": "v1.34.1-k3s1", "TAILSCALE_VERSION": "v1.102.4"}
+        base = {"K3S_TOKEN": "t", "K3S_TLS_SAN_LIST": "n", "K3S_VERSION": "v1.34.1-k3s1", "TAILSCALE_VERSION": "v1.102.4", "K3S_LOG_MAX_SIZE": "100m", "K3S_LOG_MAX_FILE": "3"}
         args = ["docker", "compose", "--project-directory", str(project), "--project-name", "example", "-f", str(ROLE / "files" / "docker-compose.yml"), "-f", str(FLEET_ROLE_COMPOSE), "--profile", "server", "--profile", "agent", "config", "--format", "json"]
         result = subprocess.run(args, capture_output=True, text=True, check=False, env=clean | base)
         self.assertEqual(result.returncode, 0, result.stderr)

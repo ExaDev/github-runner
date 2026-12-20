@@ -263,7 +263,7 @@ class ComposeTest(unittest.TestCase):
     def render(self, **env: str) -> subprocess.CompletedProcess[str]:
         clean = {key: value for key, value in os.environ.items() if not key.startswith(("DOCKER_", "COMPOSE_", "K3S_", "TAILSCALE_"))}
         args = ["docker", "compose", "--project-directory", tempfile.gettempdir(), "--project-name", "example", "-f", str(COMPOSE), "--profile", "server", "--profile", "agent", "config", "--format", "json"]
-        return subprocess.run(args, capture_output=True, text=True, check=False, env=clean | {"K3S_TOKEN": "t", "K3S_TLS_SAN_LIST": "n"} | env)
+        return subprocess.run(args, capture_output=True, text=True, check=False, env=clean | {"K3S_TOKEN": "t", "K3S_TLS_SAN_LIST": "n", "K3S_LOG_MAX_SIZE": "100m", "K3S_LOG_MAX_FILE": "3"} | env)
 
     def test_both_node_services_build_from_the_pinned_versions(self) -> None:
         result = self.render(K3S_VERSION="v1.34.1-k3s1", TAILSCALE_VERSION="v1.102.4")

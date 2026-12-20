@@ -9,8 +9,16 @@
 #    `k3s agent`) - schedulable capacity with no control-plane role at all.
 #
 # Both roles are schedulable for ordinary runner pods by default - k3s does not taint server nodes the way vanilla kubeadm Kubernetes taints control-plane nodes, confirmed against k3s's own docs.
+# Every service's log, bounded: Docker's json-file driver keeps a container's log in one file that grows without limit unless max-size is set, and a k3s node's log grew to 1.17 GB in fifteen days that way. The size of one file and how many files are kept come from .env (github_runner_cluster_container_log_max_size and github_runner_cluster_container_log_max_files), so the bound is the role's setting; `docker logs` reads across the kept files.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "${K3S_LOG_MAX_SIZE:?K3S_LOG_MAX_SIZE must be set in .env - the size of one log file of a node container}"
+    max-file: "${K3S_LOG_MAX_FILE:?K3S_LOG_MAX_FILE must be set in .env - how many log files of a node container Docker keeps}"
+
 services:
   k3s:
+    logging: *logging
     # Built locally (see k3s/Dockerfile), not the plain rancher/k3s image: k3s's own built-in --vpn-auth integration (below) needs the tailscale binaries actually present in the image, and the base image has no package manager at all to install them at runtime.
     build:
       context: ./k3s
@@ -70,6 +78,7 @@ services:
       # No 8472/udp or 10250/tcp published: Tailscale establishes outbound connections and NAT-traverses itself (DERP relay/STUN), so no inbound Docker port-forwarding is needed for cross-node traffic at all - confirmed live, unlike the VXLAN-over-Docker- port-publish approach this replaced.
 
   k3s-agent:
+    logging: *logging
     build:
       context: ./k3s
       args:
@@ -110,6 +119,7 @@ services:
 
   # Keeps the Docker host's disk from filling with build cache. The node's ephemeral storage lives on the host's Docker disk, shared with whatever else builds there, so a cache nobody trims eventually puts the node under disk pressure, which taints it unschedulable (the kubelet can reclaim nothing, since the data is not in a pod). Removes only build cache and dangling images older than DOCKER_PRUNE_AFTER (a week by default, long enough that a layer still in use has been rebuilt and so refreshed), once every DOCKER_PRUNE_INTERVAL_SECONDS (daily). Tagged images, containers and volumes are never touched. Runs on every host whatever its k3s role.
   docker-prune:
+    logging: *logging
     image: docker:cli
     restart: unless-stopped
     profiles: ["server", "agent"]
@@ -129,6 +139,7 @@ services:
 
   # Steps this server down through levels of reduced function when memory runs short, so a small host keeps its place in etcd's quorum instead of being lost to the OOM killer, and back up again; see the role README's Memory-pressure regrading. The core (regrade/fleet-regrade-core.sh) reads memory pressure from the Docker VM's /proc and decides; the Docker actuator (regrade/fleet-regrade-docker.sh) applies a level by recording it in the k3s container and restarting that container, so this service needs the Docker socket, the same permission cost as docker-prune above and for the same reason: it acts on the host's other containers. The scripts and the settings (regrade/fleet-regrade.env, templated by the role) are mounted, not built in, so a collection upgrade reaches the service when the role restarts it, without an image Compose would not otherwise rebuild. Selected by its own profile, which the role adds only when github_runner_cluster_regrade is true.
   regrade:
+    logging: *logging
     build:
       context: ./regrade
     restart: unless-stopped

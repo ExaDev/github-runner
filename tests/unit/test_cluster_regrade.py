@@ -324,7 +324,7 @@ def has_compose() -> bool:
 class ComposeRenderTest(unittest.TestCase):
     def config(self, *profiles: str) -> dict[str, Any]:
         clean = {key: value for key, value in os.environ.items() if not key.startswith(("DOCKER_", "COMPOSE_", "K3S_", "TAILSCALE_"))}
-        base = {"K3S_TOKEN": "t", "K3S_TLS_SAN_LIST": "n", "K3S_VERSION": "v1.34.1-k3s1", "TAILSCALE_VERSION": "v1.102.4"}
+        base = {"K3S_TOKEN": "t", "K3S_TLS_SAN_LIST": "n", "K3S_VERSION": "v1.34.1-k3s1", "TAILSCALE_VERSION": "v1.102.4", "K3S_LOG_MAX_SIZE": "100m", "K3S_LOG_MAX_FILE": "3"}
         args = ["docker", "compose", "--project-directory", tempfile.gettempdir(), "--project-name", "example", "-f", str(COMPOSE), *[arg for profile in profiles for arg in ("--profile", profile)], "config", "--format", "json"]
         result = subprocess.run(args, capture_output=True, text=True, check=False, env=clean | base)
         self.assertEqual(result.returncode, 0, result.stderr)

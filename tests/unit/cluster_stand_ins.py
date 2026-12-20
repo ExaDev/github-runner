@@ -33,7 +33,7 @@ def has_compose() -> bool:
 def render_compose(*arguments: str) -> subprocess.CompletedProcess[str]:
     """Run ``docker compose`` over the role's Compose file with the variables it requires set, both profiles active and no daemon needed (config and the like)."""
     clean = {key: value for key, value in os.environ.items() if not key.startswith(("DOCKER_", "COMPOSE_", "K3S_", "TAILSCALE_"))}
-    env = clean | {"K3S_TOKEN": "t", "K3S_TLS_SAN_LIST": "n", "K3S_VERSION": "v1.34.1-k3s1", "TAILSCALE_VERSION": "v1.102.4"}
+    env = clean | {"K3S_TOKEN": "t", "K3S_TLS_SAN_LIST": "n", "K3S_VERSION": "v1.34.1-k3s1", "TAILSCALE_VERSION": "v1.102.4", "K3S_LOG_MAX_SIZE": "100m", "K3S_LOG_MAX_FILE": "3"}
     args = ["docker", "compose", "--project-directory", tempfile.gettempdir(), "--project-name", "example", "-f", str(ROLE / "files" / "docker-compose.yml"), "--profile", "server", "--profile", "agent", *arguments]
     return subprocess.run(args, capture_output=True, text=True, check=False, env=env)
 

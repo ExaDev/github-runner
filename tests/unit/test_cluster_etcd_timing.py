@@ -146,7 +146,7 @@ class ComposeRenderTest(unittest.TestCase):
     def environment(self, **env: str) -> dict[str, str]:
         clean = {key: value for key, value in os.environ.items() if not key.startswith(("DOCKER_", "COMPOSE_", "K3S_", "TAILSCALE_"))}
         args = ["docker", "compose", "--project-directory", tempfile.gettempdir(), "--project-name", "example", "-f", str(COMPOSE), "--profile", "server", "--profile", "agent", "config", "--format", "json"]
-        base = {"K3S_TOKEN": "t", "K3S_TLS_SAN_LIST": "n", "K3S_VERSION": "v1.34.1-k3s1", "TAILSCALE_VERSION": "v1.102.4"}
+        base = {"K3S_TOKEN": "t", "K3S_TLS_SAN_LIST": "n", "K3S_VERSION": "v1.34.1-k3s1", "TAILSCALE_VERSION": "v1.102.4", "K3S_LOG_MAX_SIZE": "100m", "K3S_LOG_MAX_FILE": "3"}
         result = subprocess.run(args, capture_output=True, text=True, check=False, env=clean | base | env)
         self.assertEqual(result.returncode, 0, result.stderr)
         environment: dict[str, str] = json.loads(result.stdout)["services"]["k3s"]["environment"]

@@ -6,6 +6,12 @@ services:
       context: ./role
     restart: unless-stopped
     profiles: ["role-actuator"]
+    # Bounded like every service of docker-compose.yml (its x-logging), from the same .env values.
+    logging:
+      driver: json-file
+      options:
+        max-size: "${K3S_LOG_MAX_SIZE:?K3S_LOG_MAX_SIZE must be set in .env}"
+        max-file: "${K3S_LOG_MAX_FILE:?K3S_LOG_MAX_FILE must be set in .env}"
     entrypoint: [{{ (github_runner_cluster_role_actuator_dir ~ '/fleet-role-actuator.sh') | to_json }}]
     command: ["watch"]
     environment:
