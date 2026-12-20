@@ -83,7 +83,7 @@ check "current_level is unknown with a requested level but no record of what sta
 container_at full
 echo unheard-of > "$STARTED_FILE"
 check "current_level is unknown for a record that is no level" test "$(current_level)" = unknown
-# A level that cannot be read is not a level that is none of them: while the container is not running, or docker does not answer (the daemon starved of memory, which is when regrading matters), current_level reports unreadable and says why on stderr, and a probe that hangs is stopped within LEVEL_PROBE_TIMEOUT_SECONDS.
+# A level that cannot be read is not a level that is none of them: while the container is not running, or docker does not answer (the daemon starved of memory, which is when regrading matters), current_level reports unreadable and says why on stderr, and a probe that hangs is stopped within SAMPLE_SECONDS.
 container_at full
 rm "$FAKE_NODE/running"
 check "current_level is unreadable while the container is not running" test "$(current_level 2> "$work/err")" = unreadable
@@ -95,14 +95,14 @@ check "and gives docker's error" grep -Fq "Cannot connect to the Docker daemon" 
 unset FAKE_EXEC_FAILS
 container_at full
 export FAKE_EXEC_HANGS=1
-LEVEL_PROBE_TIMEOUT_SECONDS=1
+SAMPLE_SECONDS=1
 check "current_level is unreadable when docker exec hangs" test "$(current_level 2> "$work/err")" = unreadable
 check "and says the probe got no answer in time" grep -Fq "no answer within 1s" "$work/err"
 check "and the hung probe was stopped" test -n "$(cat "$FAKE_NODE/hung")"
 hung_alive() { kill -0 "$(cat "$FAKE_NODE/hung")" 2> /dev/null; }
 check_not "and is not left running" hung_alive
 unset FAKE_EXEC_HANGS
-unset LEVEL_PROBE_TIMEOUT_SECONDS
+SAMPLE_SECONDS=30
 container_at full
 echo etcd-only > "$LEVEL_FILE"
 check "current_level reads what runs, not what was last requested" test "$(current_level)" = full

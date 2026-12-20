@@ -29,11 +29,11 @@ levels() {
   printf '%s\n' full control-plane etcd-only
 }
 
-# The level the running k3s started at, as STARTED_FILE records it; "unknown" when the record is none of the levels (for example one written by another version); "unreadable", with on_server's error on stderr, when it cannot be asked (k3s not running, a restart in progress, or a runtime that does not answer within LEVEL_PROBE_TIMEOUT_SECONDS). The probe's bound is LEVEL_PROBE_TIMEOUT_SECONDS when set (tests set it) and otherwise one sample interval, so a probe that hangs, as `docker exec` does while the Docker daemon is starved of memory, delays the next sample by at most one interval instead of stalling the watcher for as long as the runtime is wedged; it is read here, when the level is probed, and not when this file is sourced, which the service wrapper does before it checks the environment. A running k3s with neither a record nor a requested level is one started from before regrading, which could only start k3s whole, so it is at full; its next restart records its level.
+# The level the running k3s started at, as STARTED_FILE records it; "unknown" when the record is none of the levels (for example one written by another version); "unreadable", with on_server's error on stderr, when it cannot be asked (k3s not running, a restart in progress, or a runtime that does not answer within one sample interval, SAMPLE_SECONDS). The probe is bounded by that interval, so a probe that hangs, as `docker exec` does while the Docker daemon is starved of memory, delays the next sample by at most one interval instead of stalling the watcher for as long as the runtime is wedged; it is read here, when the level is probed, and not when this file is sourced, which the service wrapper does before it checks the environment. A running k3s with neither a record nor a requested level is one started from before regrading, which could only start k3s whole, so it is at full; its next restart records its level.
 current_level() {
   local level
   # shellcheck disable=SC2016 # The expansions are for the shell on_server runs, which is given the two paths as arguments.
-  if ! level=$(bounded "${LEVEL_PROBE_TIMEOUT_SECONDS:-$SAMPLE_SECONDS}" on_server sh -c 'if [ -r "$1" ]; then cat "$1"; elif [ ! -e "$2" ]; then echo full; fi' sh "$STARTED_FILE" "$LEVEL_FILE"); then
+  if ! level=$(bounded "$SAMPLE_SECONDS" on_server sh -c 'if [ -r "$1" ]; then cat "$1"; elif [ ! -e "$2" ]; then echo full; fi' sh "$STARTED_FILE" "$LEVEL_FILE"); then
     echo unreadable
     return 0
   fi
