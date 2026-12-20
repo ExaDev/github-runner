@@ -140,6 +140,9 @@ down_at_bottom() { (cmd_down > /dev/null 2>&1); }
 check_not "down at the last level is refused" down_at_bottom
 unknown_level() { (current_level() { echo unknown; }; cmd_down > /dev/null 2>&1); }
 check_not "down from an unknown level is refused" unknown_level
+unreadable_level() { (current_level() { echo "docker did not answer" >&2; echo unreadable; }; cmd_down > "$work/out" 2>&1); }
+check_not "down from a level that cannot be read is refused" unreadable_level
+check "and the refusal is not mistaken for the most reduced level" grep -Fqv "Already at" "$work/out"
 
 # The core decides the same whatever it drives. The same readings are fed to each actuator, one sample every SAMPLE_SECONDS: one under the limit, then over it. Over for the sustain period gives the first step; the second needs both a fresh streak and the cooldown since the first; and there is nothing after the last level. The expected steps are worked out by hand from the settings above: the streak starts at the second sample (60 s), the first step is at 180 s, a new streak starts at 210 s, and 1080 s is the first moment 900 s have passed since the first step.
 run_scenario() {
@@ -203,5 +206,38 @@ echo unknown > "$work/level-a"
 : > "$applied"
 watch_sample > /dev/null
 check "an unknown level is not stepped" test ! -s "$applied"
+
+# A level that cannot be read (docker not answering while the guest is starved of memory) is not an unknown level: the watcher says why it cannot read it, keeps sampling the pressure, which it reads from the kernel and not through docker, never steps blind, and steps at the first sample that reads the level again once the streak has lasted the sustain period. The streak starts at the first sample (30 s) and has lasted 120 s by the fifth (150 s); the level reads again at the seventh.
+actuator_a
+readable_from=7
+current_level() {
+  if [ "$sample" -lt "$readable_from" ]; then
+    echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock" >&2
+    echo unreadable
+  else
+    cat "$work/level-a"
+  fi
+}
+load_levels
+: > "$applied"
+calls=()
+WATCH_ABOVE_SINCE='' WATCH_CALM_SINCE='' WATCH_LAST_STEP='' WATCH_LEVEL='' WATCH_WARNED=''
+printf 'some avg10=0 avg60=0 avg300=52.05 total=1\n' > "$PSI_FILE"
+printf 'MemTotal: %s kB\nMemAvailable: 90000 kB\n' "$total" > "$MEMINFO_FILE"
+: > "$work/watch-log"
+for sample in 1 2 3 4 5 6; do
+  printf '%s 0.1\n' "$((sample * 30))" > "$UPTIME_FILE"
+  watch_sample >> "$work/watch-log" 2>&1
+done
+check "nothing is stepped while the level cannot be read" test ! -s "$applied"
+check "nothing is shed while the level cannot be read" test "${calls[*]}" = ""
+check "the watcher says it cannot read the level, and why" grep -Fq "cannot read the level: Cannot connect to the Docker daemon" "$work/watch-log"
+check "once per episode" test "$(grep -c "cannot read the level" "$work/watch-log")" = 1
+check_not "and does not call it a system that is none of the levels" grep -Fq "not one of the levels" "$work/watch-log"
+check "the streak is counted while the level cannot be read" grep -Fq "over the limit: memory some avg300=52.05%" "$work/watch-log"
+sample=7
+printf '%s 0.1\n' 210 > "$UPTIME_FILE"
+watch_sample >> "$work/watch-log" 2>&1
+check "the first sample that reads the level steps down" test "$(cat "$applied")" = control-plane
 
 finish

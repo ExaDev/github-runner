@@ -83,9 +83,27 @@ check "current_level is unknown with a requested level but no record of what sta
 container_at full
 echo unheard-of > "$STARTED_FILE"
 check "current_level is unknown for a record that is no level" test "$(current_level)" = unknown
+# A level that cannot be read is not a level that is none of them: while the container is not running, or docker does not answer (the daemon starved of memory, which is when regrading matters), current_level reports unreadable and says why on stderr, and a probe that hangs is stopped within LEVEL_PROBE_TIMEOUT_SECONDS.
 container_at full
 rm "$FAKE_NODE/running"
-check "current_level is unknown while the container is not running" test "$(current_level)" = unknown
+check "current_level is unreadable while the container is not running" test "$(current_level 2> "$work/err")" = unreadable
+check "and says the container is not running" grep -Fq "container is not running" "$work/err"
+container_at full
+export FAKE_EXEC_FAILS="Cannot connect to the Docker daemon at unix:///var/run/docker.sock"
+check "current_level is unreadable when docker exec fails" test "$(current_level 2> "$work/err")" = unreadable
+check "and gives docker's error" grep -Fq "Cannot connect to the Docker daemon" "$work/err"
+unset FAKE_EXEC_FAILS
+container_at full
+export FAKE_EXEC_HANGS=1
+probe_timeout=$LEVEL_PROBE_TIMEOUT_SECONDS
+LEVEL_PROBE_TIMEOUT_SECONDS=1
+check "current_level is unreadable when docker exec hangs" test "$(current_level 2> "$work/err")" = unreadable
+check "and says the probe got no answer in time" grep -Fq "no answer within 1s" "$work/err"
+check "and the hung probe was stopped" test -n "$(cat "$FAKE_NODE/hung")"
+hung_alive() { kill -0 "$(cat "$FAKE_NODE/hung")" 2> /dev/null; }
+check_not "and is not left running" hung_alive
+unset FAKE_EXEC_HANGS
+LEVEL_PROBE_TIMEOUT_SECONDS=$probe_timeout
 container_at full
 echo etcd-only > "$LEVEL_FILE"
 check "current_level reads what runs, not what was last requested" test "$(current_level)" = full
@@ -172,6 +190,11 @@ refused() { apply_level etcd-only > "$work/out" 2>&1; }
 check_not "a level cannot be applied to a node that is not running" refused
 check "and nothing is recorded" test "$(requested)" = full
 check "and the failure says why" grep -Fq "not running at a known level" "$work/out"
+container_at full
+export FAKE_EXEC_FAILS="Cannot connect to the Docker daemon"
+check_not "a level cannot be applied while docker does not answer" refused
+unset FAKE_EXEC_FAILS
+check "and nothing is recorded" test "$(requested)" = full
 
 # Through the core: down and up by hand, with the coordination real (the lease and the peers' readiness), and the workloads shed before a level is applied and restored only on reaching the first level.
 container_at full
