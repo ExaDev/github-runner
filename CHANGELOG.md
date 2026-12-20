@@ -1,3 +1,13 @@
+## [3.17.0](https://github.com/ExaDev/github-runner/compare/v3.16.4...v3.17.0) (2026-12-20)
+
+### Features
+
+* **arc:** remove the eligibility label from nodes taken off the eligible set ([47d5537](https://github.com/ExaDev/github-runner/commit/47d5537df7442432d9338062105376721c2a4e50)), closes [#252](https://github.com/ExaDev/github-runner/issues/252)
+
+### Bug Fixes
+
+* **cluster:** spread cluster DNS off the etcd voters and bound node container logs ([266ab59](https://github.com/ExaDev/github-runner/commit/266ab59dc7416422bab96ea52ff35d7b1431d840)), closes [#252](https://github.com/ExaDev/github-runner/issues/252)
+
 ## [3.16.4](https://github.com/ExaDev/github-runner/compare/v3.16.3...v3.16.4) (2026-12-18)
 
 ### Bug Fixes
