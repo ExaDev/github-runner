@@ -1,3 +1,21 @@
+## [3.18.0](https://github.com/ExaDev/github-runner/compare/v3.17.3...v3.18.0) (2026-12-21)
+
+### Features
+
+* **cluster:** keep a Mac's VM processes ahead of its other work for CPU ([0278362](https://github.com/ExaDev/github-runner/commit/0278362e87d46644088fe42e61a33800c571d0ce))
+
+### Bug Fixes
+
+* **cluster:** answer AAAA for external names with no records on an IPv4-only cluster ([5c53357](https://github.com/ExaDev/github-runner/commit/5c53357877a309aec49083e189f0faab94571ae0))
+* **cluster:** read the cluster DNS from the target and move pods off voters ([e528ad3](https://github.com/ExaDev/github-runner/commit/e528ad3ec49108641f77ba8236992a97df154612))
+
+### Tests
+
+* **cluster:** bound the forced-voter case by its deletions, not its last message ([1378d31](https://github.com/ExaDev/github-runner/commit/1378d3119f8b7e3ddbf392a0de8707fa12feb824))
+* **cluster:** check each forced move deleted the pod the schedule put on m3 ([9973788](https://github.com/ExaDev/github-runner/commit/9973788a669c8e49c42e34e374d9dd7a8779534b))
+* **cluster:** narrow the system-domain check to the profile's own job ([9ad9ced](https://github.com/ExaDev/github-runner/commit/9ad9ced7ff2627f68fd529f16104dd4a503da65e))
+* **cluster:** resolve names through k3s's CoreDNS after the role's DNS tasks ([fa2ab6d](https://github.com/ExaDev/github-runner/commit/fa2ab6d452e47de563d36a110e05a87b2c6e45e7))
+
 ## [3.17.3](https://github.com/ExaDev/github-runner/compare/v3.17.2...v3.17.3) (2026-12-21)
 
 ### Bug Fixes
