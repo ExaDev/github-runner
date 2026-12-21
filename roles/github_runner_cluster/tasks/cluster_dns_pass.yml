@@ -13,6 +13,9 @@
         name: coredns
       register: github_runner_cluster_dns_deployment
       check_mode: false
+      until: github_runner_cluster_dns_deployment is not failed or github_runner_cluster_dns_deployment is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_cluster_api_retries }}"
+      delay: "{{ github_runner_cluster_api_delay }}"
 
     - name: Read the cluster's DNS pods
       kubernetes.core.k8s_info:
@@ -23,6 +26,9 @@
           - k8s-app=kube-dns
       register: github_runner_cluster_dns_pods
       check_mode: false
+      until: github_runner_cluster_dns_pods is not failed or github_runner_cluster_dns_pods is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_cluster_api_retries }}"
+      delay: "{{ github_runner_cluster_api_delay }}"
 
     - name: Read the cluster's nodes
       kubernetes.core.k8s_info:
@@ -30,6 +36,9 @@
         kind: Node
       register: github_runner_cluster_dns_nodes
       check_mode: false
+      until: github_runner_cluster_dns_nodes is not failed or github_runner_cluster_dns_nodes is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_cluster_api_retries }}"
+      delay: "{{ github_runner_cluster_api_delay }}"
 
     - name: Say what is still wrong with where the cluster's DNS runs, and which pod to move
       ansible.builtin.set_fact:
@@ -54,6 +63,10 @@
         namespace: kube-system
         name: "{{ item }}"
       loop: "{{ github_runner_cluster_dns_to_move }}"
+      register: github_runner_cluster_api_call
+      until: github_runner_cluster_api_call is not failed or github_runner_cluster_api_call is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_cluster_api_retries }}"
+      delay: "{{ github_runner_cluster_api_delay }}"
 
     - name: Give the cluster time to place the pods before the next pass
       ansible.builtin.wait_for:

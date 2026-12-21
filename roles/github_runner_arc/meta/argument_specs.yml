@@ -150,7 +150,7 @@ argument_specs:
       github_runner_arc_api_retries:
         type: int
         default: 60
-        description: How many times the wait for the cluster's /readyz before each phase, and each looping kubernetes.core task, retries a transient failure (a refused or cut connection, a 503) while the server restarts. With github_runner_arc_api_delay, the time a run rides out a restart.
+        description: How many times the wait for the cluster's /readyz before each phase, and each kubernetes.core task and helm command that reaches the cluster, retries a transient failure (a refused or cut connection, a 503) while the server restarts. With github_runner_arc_api_delay, the time a run rides out a restart.
       github_runner_arc_api_delay:
         type: int
         default: 5

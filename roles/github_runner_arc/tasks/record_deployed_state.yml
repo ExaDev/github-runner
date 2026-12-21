@@ -11,3 +11,7 @@
         namespace: "{{ github_runner_arc_platform_namespace }}"
       data:
         arc: "{{ github_runner_arc_collection_version }}"
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"

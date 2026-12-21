@@ -7,12 +7,18 @@
     name: "{{ github_runner_arc_controller_release_name }}"
     release_namespace: "{{ github_runner_arc_controller_namespace }}"
   register: github_runner_arc_deployed_controller
+  until: github_runner_arc_deployed_controller is not failed or github_runner_arc_deployed_controller is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 - name: Count the running ephemeral runners
   kubernetes.core.k8s_info:
     api_version: actions.github.com/v1alpha1
     kind: EphemeralRunner
   register: github_runner_arc_running_runners
+  until: github_runner_arc_running_runners is not failed or github_runner_arc_running_runners is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 - name: Refuse a controller version change while runners are running
   ansible.builtin.fail:
@@ -41,3 +47,7 @@
   # For a release that already exists, kubernetes.core.helm runs helm diff to decide whether to upgrade whenever the diff plugin is installed, in check mode or not. By default helm-diff renders the chart with helm template, which has no cluster access, so a chart that calls lookup (the scale-set chart looks up the controller's Deployment) fails the task before it upgrades anything. The variable makes helm-diff render through helm upgrade --dry-run instead (--dry-run=server on a Helm that has it), so the role works whatever the caller's environment holds.
   environment:
     HELM_DIFF_USE_UPGRADE_DRY_RUN: "true"
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"

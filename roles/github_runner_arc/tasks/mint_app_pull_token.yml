@@ -15,6 +15,9 @@
   register: github_runner_arc_mint_app_secret
   no_log: true
   when: not (github_runner_arc_manage_secrets | bool)
+  until: github_runner_arc_mint_app_secret is not failed or github_runner_arc_mint_app_secret is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 - name: Take the App's credentials for {{ org | exadev.github_runner.arc_scope }}
   ansible.builtin.set_fact:

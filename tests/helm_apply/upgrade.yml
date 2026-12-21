@@ -14,6 +14,9 @@
       label: "{{ release }}"
     github_runner_arc_scale_set_values: "{{ scale_set_values }}"
     github_runner_arc_scale_set_set_values: []
+    # The helm task retries a transient API failure; the test cluster is up throughout, so one retry with no wait stands in for the role's settings.
+    github_runner_arc_api_retries: 1
+    github_runner_arc_api_delay: 0
   module_defaults:
     group/kubernetes.core.helm:
       kubeconfig: "{{ kubeconfig }}"

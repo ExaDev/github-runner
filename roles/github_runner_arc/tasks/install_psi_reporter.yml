@@ -51,6 +51,10 @@
           metadata:
             name: psi-reporter
             namespace: "{{ github_runner_arc_platform_namespace }}"
+      register: github_runner_arc_api_call
+      until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_arc_api_retries }}"
+      delay: "{{ github_runner_arc_api_delay }}"
 
     - name: "Platform: node pressure RBAC - the reporters patch the shared ConfigMap, the autoscaler reads it"
       kubernetes.core.k8s:
@@ -113,6 +117,9 @@
         namespace: "{{ github_runner_arc_platform_namespace }}"
         name: "{{ github_runner_arc_node_pressure_configmap }}"
       register: github_runner_arc_node_pressure_configmap_state
+      until: github_runner_arc_node_pressure_configmap_state is not failed or github_runner_arc_node_pressure_configmap_state is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_arc_api_retries }}"
+      delay: "{{ github_runner_arc_api_delay }}"
 
     - name: "Platform: pre-create the node pressure ConfigMap"
       when: github_runner_arc_node_pressure_configmap_state.resources | length == 0
@@ -124,6 +131,10 @@
             name: "{{ github_runner_arc_node_pressure_configmap }}"
             namespace: "{{ github_runner_arc_platform_namespace }}"
           data: {}
+      register: github_runner_arc_api_call
+      until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_arc_api_retries }}"
+      delay: "{{ github_runner_arc_api_delay }}"
 
     # The autoscaler's own image carries the script, so there is no image of its own to build. It runs on every node runner pods may use, taints included: a node that carries a taint to keep other workloads off is exactly one whose pressure matters, so it tolerates everything.
     - name: "Platform: install/upgrade the node pressure reporter DaemonSet"
@@ -173,3 +184,7 @@
                         cpu: "50m"
                         memory: "32Mi"
                         ephemeral-storage: "{{ github_runner_arc_platform_ephemeral_storage_limit }}"
+      register: github_runner_arc_api_call
+      until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_arc_api_retries }}"
+      delay: "{{ github_runner_arc_api_delay }}"

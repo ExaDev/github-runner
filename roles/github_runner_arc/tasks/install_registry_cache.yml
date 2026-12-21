@@ -15,6 +15,10 @@
           kind: Namespace
           metadata:
             name: "{{ github_runner_arc_registry_cache_namespace }}"
+      register: github_runner_arc_api_call
+      until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_arc_api_retries }}"
+      delay: "{{ github_runner_arc_api_delay }}"
 
     # Checked before the Deployment changes, so a missing credential fails the run rather than leaving a cache container that cannot start. Only the key names are compared; the values are never read into a variable that is printed.
     - name: "Registry cache: find each credential Secret"
@@ -68,6 +72,10 @@
         namespace: "{{ github_runner_arc_registry_cache_namespace }}"
         name: "{{ github_runner_arc_registry_cache_claim }}"
       when: github_runner_arc_registry_cache_storage != 'persistent'
+      register: github_runner_arc_api_call
+      until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_arc_api_retries }}"
+      delay: "{{ github_runner_arc_api_delay }}"
 
 - name: "Registry cache: remove it"
   when: not (github_runner_arc_registry_cache_enabled | bool)
@@ -102,6 +110,9 @@
         namespace: "{{ github_runner_arc_registry_cache_namespace }}"
       register: github_runner_arc_registry_cache_left_secrets
       no_log: true
+      until: github_runner_arc_registry_cache_left_secrets is not failed or github_runner_arc_registry_cache_left_secrets is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_arc_api_retries }}"
+      delay: "{{ github_runner_arc_api_delay }}"
 
     - name: "Registry cache: remove its namespace when nothing of the operator's is left in it"
       kubernetes.core.k8s:
@@ -112,3 +123,7 @@
       when: >-
         github_runner_arc_registry_cache_left_secrets.resources
         | rejectattr('type', 'equalto', 'kubernetes.io/service-account-token') | list | length == 0
+      register: github_runner_arc_api_call
+      until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_arc_api_retries }}"
+      delay: "{{ github_runner_arc_api_delay }}"

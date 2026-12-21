@@ -5,6 +5,9 @@
   kubernetes.core.k8s_info:
     kind: Node
   register: github_runner_arc_overlap_nodes
+  until: github_runner_arc_overlap_nodes is not failed or github_runner_arc_overlap_nodes is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 - name: Fail when two measured profiles count the same node
   ansible.builtin.fail:

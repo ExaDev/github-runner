@@ -13,6 +13,10 @@
       metadata:
         name: "{{ github_runner_arc_platform_namespace }}"
   when: github_runner_arc_role_controller_enabled | bool
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 # Pre-created empty rather than left for the controller and the probes to create: neither is granted `create` on configmaps, only get and patch of the two names. Created only when absent: applying an empty definition again would wipe what they have published.
 - name: "Role controller: check whether its ConfigMaps exist"

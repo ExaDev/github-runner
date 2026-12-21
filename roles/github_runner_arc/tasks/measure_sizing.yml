@@ -5,6 +5,9 @@
   kubernetes.core.k8s_info:
     kind: Node
   register: github_runner_arc_measure_nodes
+  until: github_runner_arc_measure_nodes is not failed or github_runner_arc_measure_nodes is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 - name: Read the pods that still hold requests for {{ github_runner_arc_measure.label }}
   kubernetes.core.k8s_info:
@@ -13,6 +16,9 @@
       - status.phase!=Succeeded
       - status.phase!=Failed
   register: github_runner_arc_measure_pods
+  until: github_runner_arc_measure_pods is not failed or github_runner_arc_measure_pods is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 # The same nodeSelector the runner pods get (scale-set-overlay.yaml.j2), and the pods of every scale set in the fleet left out, so that runners already running never lower the ceiling they are sized by.
 - name: Work out how many runners fit on the eligible nodes for {{ github_runner_arc_measure.label }}
