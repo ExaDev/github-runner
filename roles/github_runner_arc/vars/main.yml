@@ -58,6 +58,9 @@ github_runner_arc_registry_cache_buildx_config_dir: /etc/github-runner/buildx
 # Where a profile's job-started hook ConfigMap is mounted on the runner container, and its name in the profile's namespace. ACTIONS_RUNNER_HOOK_JOB_STARTED names job-started.sh in this directory, and the capability scripts it runs are in job-started.d beneath it.
 github_runner_arc_job_started_hooks_dir: /etc/github-runner/hooks
 github_runner_arc_job_started_configmap: github-runner-job-started
+# The Node preload (templates/node-autoselection.cjs.j2): its key in the job-started ConfigMap, and the absolute path it is mounted at on the runner container, which the default NODE_OPTIONS requires. Absolute, because --require resolves a relative path against each Node process's own working directory.
+github_runner_arc_node_preload_file: node-autoselection.cjs
+github_runner_arc_node_preload_path: "{{ github_runner_arc_job_started_hooks_dir }}/{{ github_runner_arc_node_preload_file }}"
 
 # The labels the role puts on every Role and RoleBinding it creates for the node cache pruner (templates/node-cache-pruner.yaml.j2) and finds them by (tasks/install_node_cache_pruner.yml). An object is the role's own only if it carries all three, so another software's object sharing one of them is never touched.
 github_runner_arc_node_cache_pruner_labels:

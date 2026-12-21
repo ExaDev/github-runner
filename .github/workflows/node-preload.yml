@@ -1,0 +1,40 @@
+name: Node preload
+
+# Runs the ARC role's Node preload, rendered from its template, under each Node release a job may run (tests/node_preload/run.sh): every one must start with NODE_OPTIONS requiring it and report the timeout it sets where the API exists. Only on changes that can affect it.
+
+on:
+  pull_request:
+    paths:
+      - roles/github_runner_arc/templates/node-autoselection.cjs.j2
+      - tests/node_preload/**
+      - .github/workflows/node-preload.yml
+  workflow_dispatch:
+
+concurrency:
+  group: node-preload-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  preload:
+    name: Preload under each Node release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Ansible
+        run: |
+          set -euo pipefail
+          if ! python3 -m venv "${RUNNER_TEMP}/venv" 2>/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq python3-venv
+            python3 -m venv "${RUNNER_TEMP}/venv"
+          fi
+          "${RUNNER_TEMP}/venv/bin/pip" install --quiet --prefer-binary ansible-core
+          echo "${RUNNER_TEMP}/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Run the preload under each release
+        run: tests/node_preload/run.sh

@@ -21,11 +21,15 @@
     msg: "{{ github_runner_arc_fleet.errors | union(github_runner_arc_local.errors) }}"
   when: (github_runner_arc_fleet.errors | union(github_runner_arc_local.errors)) | length > 0
 
-- name: Fail on an invalid runner environment
+- name: Fail on an invalid runner environment or Node preload timeout
   ansible.builtin.fail:
     msg: "{{ github_runner_arc_runner_env_problems }}"
   vars:
-    github_runner_arc_runner_env_problems: "{{ github_runner_arc_runner_env | exadev.github_runner.arc_runner_env_errors }}"
+    github_runner_arc_runner_env_problems: >-
+      {{
+        (github_runner_arc_runner_env | exadev.github_runner.arc_runner_env_errors)
+        + (github_runner_arc_node_autoselection_attempt_timeout_ms | exadev.github_runner.arc_node_autoselection_attempt_timeout_errors)
+      }}
   when: github_runner_arc_runner_env_problems | length > 0
 
 # This host's own profiles against this host's catalogue: a profile's capabilities are rendered from the catalogue of the host that installs it.

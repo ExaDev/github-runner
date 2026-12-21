@@ -874,14 +874,14 @@ class WorkVolumeTest(unittest.TestCase):
 
 class RunnerEnvTest(unittest.TestCase):
     RUNNER = {"name": "runner", "command": ["/home/runner/run.sh"]}
-    NODE_OPTIONS = {"NODE_OPTIONS": "--network-family-autoselection-attempt-timeout=2000"}
+    NODE_OPTIONS = {"NODE_OPTIONS": "--require=/etc/github-runner/hooks/node-autoselection.cjs"}
 
     def test_the_variables_are_appended_after_the_runner_containers_own(self) -> None:
         values = {"template": {"spec": {"containers": [{**self.RUNNER, "env": [{"name": "RUNNER_TOOL_CACHE", "value": "/opt/hostedtoolcache"}]}, {"name": "sidecar"}]}}}
         result = arc.arc_runner_env(values, {**self.NODE_OPTIONS, "EXTRA": "1"})
         self.assertEqual(result["errors"], [])
         [runner, sidecar] = result["values"]["template"]["spec"]["containers"]
-        self.assertEqual(runner["env"], [{"name": "RUNNER_TOOL_CACHE", "value": "/opt/hostedtoolcache"}, {"name": "NODE_OPTIONS", "value": "--network-family-autoselection-attempt-timeout=2000"}, {"name": "EXTRA", "value": "1"}])
+        self.assertEqual(runner["env"], [{"name": "RUNNER_TOOL_CACHE", "value": "/opt/hostedtoolcache"}, {"name": "NODE_OPTIONS", "value": "--require=/etc/github-runner/hooks/node-autoselection.cjs"}, {"name": "EXTRA", "value": "1"}])
         self.assertEqual(runner["command"], ["/home/runner/run.sh"])
         self.assertEqual(sidecar, {"name": "sidecar"})
         self.assertEqual(len(values["template"]["spec"]["containers"][0]["env"]), 1)
@@ -922,6 +922,66 @@ class RunnerEnvTest(unittest.TestCase):
         for name in ("RUNNER_TOOL_CACHE", "ACTIONS_RUNNER_HOOK_JOB_STARTED", "PATH", "LD_LIBRARY_PATH", "BUILDX_CONFIG"):
             with self.subTest(name=name):
                 self.assertEqual(arc.arc_runner_env_errors({name: "/x"}), [f"github_runner_arc_runner_env.{name} is set by the role itself on the runner container, so it may not be set here"])
+
+
+class NodePreloadTest(unittest.TestCase):
+    RUNNER = {"name": "runner", "command": ["/home/runner/run.sh"]}
+    HOOKS_DIR = "/etc/github-runner/hooks"
+    CONFIGMAP = "github-runner-job-started"
+    PRELOAD = "node-autoselection.cjs"
+    CONTENT = "require('net');\n"
+
+    def preload(self, values: dict[str, Any], data: dict[str, str], content: str | None = CONTENT) -> dict[str, Any]:
+        result: dict[str, Any] = arc.arc_node_preload(values, data, content, self.HOOKS_DIR, self.CONFIGMAP, self.PRELOAD)
+        return result
+
+    def test_without_a_hooks_volume_the_preload_gets_the_configmap_mounted_with_only_its_own_item(self) -> None:
+        values = {"template": {"spec": {"containers": [{**self.RUNNER, "volumeMounts": [{"name": "cache", "mountPath": "/cache"}]}], "volumes": [{"name": "cache", "emptyDir": {}}]}}}
+        result = self.preload(values, {})
+        self.assertEqual(result["errors"], [])
+        spec = result["values"]["template"]["spec"]
+        self.assertEqual(spec["volumes"], [{"name": "cache", "emptyDir": {}}, {"name": "job-started-hooks", "configMap": {"name": self.CONFIGMAP, "defaultMode": 0o444, "items": [{"key": self.PRELOAD, "path": self.PRELOAD}]}}])
+        self.assertEqual(spec["containers"][0]["volumeMounts"], [{"name": "cache", "mountPath": "/cache"}, {"name": "job-started-hooks", "mountPath": self.HOOKS_DIR, "readOnly": True}])
+        self.assertEqual(result["data"], {self.PRELOAD: self.CONTENT})
+        self.assertEqual(values["template"]["spec"]["volumes"], [{"name": "cache", "emptyDir": {}}])
+
+    def test_with_the_capabilities_hooks_volume_the_preload_is_one_more_item_of_it(self) -> None:
+        capability = arc.arc_capability_pod({"template": {"spec": {"containers": [self.RUNNER]}}}, ["hook"], {"hook": {"job_started_hook": "true\n"}}, "/opt/hostedtoolcache", "/opt/sysroot", "/node-cache", "/var/lib/x-node-cache/a/b", 1001, 123, self.HOOKS_DIR, self.CONFIGMAP, None)
+        self.assertEqual(capability["errors"], [])
+        data = {**capability["hooks"], "job-started.sh": "dispatcher"}
+        result = self.preload(capability["values"], data)
+        self.assertEqual(result["errors"], [])
+        spec = result["values"]["template"]["spec"]
+        [volume] = [volume for volume in spec["volumes"] if volume["name"] == "job-started-hooks"]
+        self.assertEqual(volume["configMap"]["items"], [*capability["values"]["template"]["spec"]["volumes"][0]["configMap"]["items"], {"key": self.PRELOAD, "path": self.PRELOAD}])
+        self.assertEqual([mount for mount in spec["containers"][0]["volumeMounts"] if mount["name"] == "job-started-hooks"], [{"name": "job-started-hooks", "mountPath": self.HOOKS_DIR, "readOnly": True}])
+        self.assertEqual(result["data"], {**data, self.PRELOAD: self.CONTENT})
+
+    def test_no_content_leaves_the_values_and_data_as_given(self) -> None:
+        values = {"template": {"spec": {"containers": [self.RUNNER]}}}
+        result = self.preload(values, {"job-started.sh": "dispatcher"}, None)
+        self.assertEqual(result["errors"], [])
+        self.assertIs(result["values"], values)
+        self.assertEqual(result["data"], {"job-started.sh": "dispatcher"})
+
+    def test_values_that_cannot_carry_the_preload_are_an_error(self) -> None:
+        cases = {
+            "the Node preload needs the values to define the runner container (template.spec.containers[] named runner), as the role's own values template does; set github_runner_arc_runner_env to {} for values that leave the runner container to the chart": {"template": {"spec": {}}},
+            "the values already define a volume named job-started-hooks, which the Node preload adds": {"template": {"spec": {"containers": [self.RUNNER], "volumes": [{"name": "job-started-hooks", "emptyDir": {}}]}}},
+        }
+        for message, values in cases.items():
+            with self.subTest(message=message):
+                result = self.preload(values, {})
+                self.assertEqual(result["errors"], [message])
+                self.assertIs(result["values"], values)
+
+    def test_the_attempt_timeout_is_an_integer_node_takes_as_it_is(self) -> None:
+        for value in (10, 2000, 2147483647):
+            with self.subTest(value=value):
+                self.assertEqual(arc.arc_node_autoselection_attempt_timeout_errors(value), [])
+        for value in (9, 0, -1, 2147483648, "2000", 2000.0, True, None):
+            with self.subTest(value=value):
+                self.assertEqual(arc.arc_node_autoselection_attempt_timeout_errors(value), [f"github_runner_arc_node_autoselection_attempt_timeout_ms must be an integer from 10 to 2147483647, the range Node's net.setDefaultAutoSelectFamilyAttemptTimeout takes without changing it (got {value!r})"])
 
 
 MARKER_LABELS = {"app.kubernetes.io/component": "runner-scale-set", "app.kubernetes.io/part-of": "github-runner", "app.kubernetes.io/managed-by": "exadev.github_runner"}
