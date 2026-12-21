@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Managed by the github_runner_cluster role of the exadev.github_runner collection: changes are overwritten on its next run. Runs files/vm-priority.sh as root at load and every {{ github_runner_cluster_vm_priority_interval }} seconds, which sets every Virtualization.framework VM process to nice {{ github_runner_cluster_vm_priority_nice }}; a run that finds every VM at it does nothing. No UserName: only root may lower a nice value, or change another user's process. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>{{ github_runner_cluster_vm_priority_label | e }}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>{{ github_runner_cluster_vm_priority_dir | e }}/vm-priority.sh</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>{{ github_runner_cluster_vm_priority_path | e }}</string>
+    <key>VM_PRIORITY_NICE</key>
+    <string>{{ github_runner_cluster_vm_priority_nice | int }}</string>
+  </dict>
+  <key>StartInterval</key>
+  <integer>{{ github_runner_cluster_vm_priority_interval | int }}</integer>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>{{ github_runner_cluster_vm_priority_log | e }}</string>
+  <key>StandardErrorPath</key>
+  <string>{{ github_runner_cluster_vm_priority_log | e }}</string>
+</dict>
+</plist>

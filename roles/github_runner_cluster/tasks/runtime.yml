@@ -7,6 +7,8 @@
 #
 # On a Colima host whose VM is x86_64 it also switches off the VM's qemu-i386 binfmt_misc entry now and after every start, so 32-bit x86 programs run natively (tasks/colima_binfmt.yml), whatever the autostart setting says.
 #
+# On every macOS host it also installs, or with github_runner_cluster_vm_priority off removes, the root launchd daemon that keeps the host's Virtualization.framework VM processes at a negative nice value (tasks/vm_priority.yml).
+#
 # Publishes github_runner_cluster_effective_runtime ({kind, colima_profile}), github_runner_cluster_runtime_colima_home, github_runner_cluster_runtime_environment (what docker and colima run with), github_runner_cluster_runtime_down_message and github_runner_cluster_runtime_up, for end_checks.yml.
 
 - name: Read the connecting user and its environment
@@ -20,7 +22,7 @@
   when: "'user_uid' not in ansible_facts or 'env' not in ansible_facts"
 
 - name: Check when the Colima profile is to be started
-  # Before anything changes. Not in meta/argument_specs.yml, which declares the native node's variables only.
+  # Before anything changes. Not in meta/argument_specs.yml, whose main entry point declares the native node's variables only.
   ansible.builtin.assert:
     that: github_runner_cluster_runtime_autostart_at in ['auto', 'login', 'boot']
     fail_msg: "github_runner_cluster_runtime_autostart_at must be auto, login or boot, not {{ github_runner_cluster_runtime_autostart_at | quote }}."
@@ -101,6 +103,10 @@
 
     - name: Read whether the container runtime is up now
       ansible.builtin.include_tasks: runtime_probe.yml
+
+- name: Keep the host's VM processes ahead of its other work for CPU
+  # Whatever the runtime and the autostart setting, and before the failure below, so a host whose runtime is down still gets the daemon its VMs need as soon as they start. The tasks follow github_runner_cluster_vm_priority themselves, installing the daemon or removing it. See tasks/vm_priority.yml.
+  ansible.builtin.include_tasks: vm_priority.yml
 
 - name: Fail unless the container runtime is up
   # Not under --check: a check run that would have started the runtime has not started it, so the runtime still being down is no verdict on the host.

@@ -342,6 +342,18 @@ github_runner_cluster_runtime_daemon_plist: "/Library/LaunchDaemons/{{ github_ru
 # Constants, not settings: the owner and group launchd requires of a daemon's property list (root, with the group of /Library/LaunchDaemons); variables only so the tests, which cannot be root, can narrow them.
 github_runner_cluster_runtime_daemon_owner: root
 github_runner_cluster_runtime_daemon_group: wheel
+# Whether the role installs a root launchd daemon (tasks/vm_priority.yml) that keeps every Virtualization.framework VM process on the Mac, Colima's Linux VM and Tart's macOS guests alike, at nice github_runner_cluster_vm_priority_nice. Under heavy host load (dozens of runnable processes from agent sessions and builds) a VM at the default nice gets no more CPU than any one of them, so k3s in a Colima VM misses its leader-election renewals and etcd its heartbeats: the k3s container restarts, and with every voter on a loaded Mac etcd loses quorum. On by default for a Colima host, whose VM runs the node; another runtime (Docker Desktop also runs a Virtualization.framework VM) can set it true. Off unloads and removes the daemon and its script, and leaves a running VM at whatever nice value it has until the VM restarts. Read from tasks/runtime.yml on macOS only, whatever github_runner_cluster_runtime_autostart says.
+github_runner_cluster_vm_priority: "{{ github_runner_cluster_effective_runtime.kind == 'colima' }}"
+# The nice value the VM processes are kept at, an integer from -20 (the most CPU) to -1, checked by the vm_priority entry point of meta/argument_specs.yml before anything is installed. -10 puts the VMs ahead of every process at the default 0 without reaching the -20 that would let a runaway guest starve the host's own daemons, sshd and launchd included.
+github_runner_cluster_vm_priority_nice: -10
+# How often, in seconds, the daemon looks for VM processes to renice (launchd's StartInterval; it also runs once when it is loaded). launchd has no trigger for a new process: WatchPaths would need each runtime's own files (Lima's under each user's home, none for Tart) and would still miss a VM started any other way. A VM that starts or restarts runs at the default nice for at most this long, less than the 15-second lease of Kubernetes leader election, at the cost of one ps per run.
+github_runner_cluster_vm_priority_interval: 10
+# Constants, not settings: the daemon's launchd label (one per host, since it covers every VM on it), its property list, the root-owned directory its script lives in, its log, and the PATH it runs with. The script runs as root, so neither it nor any program on that PATH may be writable by another user: no home directory, and no Homebrew prefix, which belongs to its user. Variables only so the tests, which cannot be root, can narrow them.
+github_runner_cluster_vm_priority_label: com.exadev.github-runner.vm-priority
+github_runner_cluster_vm_priority_plist: "/Library/LaunchDaemons/{{ github_runner_cluster_vm_priority_label }}.plist"
+github_runner_cluster_vm_priority_dir: "/Library/Application Support/exadev-github-runner"
+github_runner_cluster_vm_priority_log: "/Library/Logs/{{ github_runner_cluster_vm_priority_label }}.log"
+github_runner_cluster_vm_priority_path: /usr/bin:/bin:/usr/sbin:/sbin
 # What the Colima VM's kernel needs for the node, loaded and set now and at every VM boot on every run (tasks/colima_kernel.yml). A pod that talks to a Service whose only backend is on the same node gets no reply unless bridged traffic passes through iptables, and that needs the br_netfilter module and the two sysctls below. Constants, not settings; variables only so the tests can narrow them.
 github_runner_cluster_colima_kernel_module: br_netfilter
 github_runner_cluster_colima_sysctl_settings:

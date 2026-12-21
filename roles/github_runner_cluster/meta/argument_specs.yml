@@ -1,5 +1,5 @@
 ---
-# The variables that choose and tune the native node mode, checked when the role runs. defaults/main.yml holds each default and the reasoning behind it, and also the Docker path's variables, which are not declared here: an option that is not declared is not checked.
+# The variables that choose and tune the native node mode, checked when the role runs (the main entry point), and those of the VM priority daemon, checked by tasks/vm_priority.yml itself whichever way it is reached (the vm_priority entry point). defaults/main.yml holds each default and the reasoning behind it, and also the Docker path's variables, which are not declared here: an option that is not declared is not checked.
 argument_specs:
   main:
     short_description: Brings a host up as a k3s node, in a container under Docker Compose or natively under systemd.
@@ -88,3 +88,17 @@ argument_specs:
         type: path
         default: /proc/pressure/memory
         description: The kernel's memory pressure, which the role reads to refuse memory-pressure regrading on a native host whose kernel has none. Not a setting, and a variable only so the tests can point it at a stand-in.
+  vm_priority:
+    short_description: Keeps every Virtualization.framework VM process on a macOS host at a nice value below 0, with a root launchd daemon.
+    description:
+      - tasks/vm_priority.yml checks these options against this entry point before it installs or removes anything, since tasks/runtime.yml reaches it from the main entry point, which does not declare them.
+    options:
+      github_runner_cluster_vm_priority_nice:
+        type: int
+        default: -10
+        choices: [-20, -19, -18, -17, -16, -15, -14, -13, -12, -11, -10, -9, -8, -7, -6, -5, -4, -3, -2, -1]
+        description: The nice value the VM processes are kept at, from -20 (the most CPU) to -1. argument_specs has no range check, so the choices list every allowed value.
+      github_runner_cluster_vm_priority_interval:
+        type: int
+        default: 10
+        description: How often, in seconds, the daemon looks for VM processes to renice, and so the longest a VM that has just started runs at the default nice value.
