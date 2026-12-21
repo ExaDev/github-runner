@@ -1,5 +1,5 @@
 ---
-# Spreads the cluster's DNS over several nodes, off the etcd voters where it can (plugins/filter/cluster_dns.py), from the host that waits for the nodes, once they are Ready. k3s runs CoreDNS as one replica by default, so every pod's name lookups hung on one node, and on a voter that node's container restarts with every lost leader election, taking the pod with it. Each replica forwards through its own node's resolver, so no one host's resolver serves every pod either. Then fails the run while the pods are not where the patch puts them.
+# Spreads the cluster's DNS over several nodes, off the etcd voters where it can (plugins/filter/cluster_dns.py), from the host that waits for the nodes, once they are Ready. k3s runs CoreDNS as one replica by default, so every pod's name lookups hung on one node, and on a voter that node's container restarts with every lost leader election, taking the pod with it. Each replica forwards through its own node's resolver, so no one host's resolver serves every pod either. Then waits for the pods to be where the patch puts them, moving a pod the scheduler left on a voter, and fails the run while they are not.
 
 - name: Give k3s's CoreDNS Deployment its replicas and their placement
   kubernetes.core.k8s:
@@ -12,32 +12,18 @@
     name: coredns
     definition: "{{ github_runner_cluster_dns_replicas | exadev.github_runner.cluster_dns_patch }}"
 
-- name: Wait for the cluster's DNS pods to be where the patch puts them
-  # Read until the check finds nothing: a rollout replaces the pods one at a time (k3s's manifest allows one unavailable), and the scheduler moves a pod off a voter only when it replaces it. The nodes are read afresh on every attempt (a task's vars are templated each time they are used). Under --check the patch is not made, so the wait is skipped and the check below reports the cluster as it is.
-  kubernetes.core.k8s_info:
-    kubeconfig: "{{ github_runner_cluster_kubeconfig_path }}"
-    kind: Pod
-    namespace: kube-system
-    label_selectors:
-      - k8s-app=kube-dns
-  vars:
-    github_runner_cluster_dns_nodes: "{{ query('kubernetes.core.k8s', kind='Node', kubeconfig=github_runner_cluster_kubeconfig_path) }}"
-  register: github_runner_cluster_dns_pods
-  until: >-
-    github_runner_cluster_dns_pods.resources is defined
-    and github_runner_cluster_dns_pods.resources
-        | exadev.github_runner.cluster_dns_problems(github_runner_cluster_dns_nodes, github_runner_cluster_dns_replicas)
-        | length == 0
-  retries: "{{ 0 if ansible_check_mode else 30 }}"
-  delay: 10
-  failed_when: false
-  check_mode: false
+- name: Start the wait for the cluster's DNS pods
+  ansible.builtin.set_fact:
+    github_runner_cluster_dns_placed: false
+
+- name: Wait for the cluster's DNS pods to be where the patch puts them, moving one off an etcd voter at a time
+  # A loop of passes rather than one task's until: each pass reads three objects and may delete a pod between reads, and until re-runs a single task. A rollout replaces the pods one at a time (k3s's manifest allows one unavailable), and a pod the scheduler put on a voter stays there until a pass deletes it. Under --check the patch is not made and nothing is deleted, so one pass reports the cluster as it is.
+  ansible.builtin.include_tasks: cluster_dns_pass.yml
+  loop: "{{ range(1 if ansible_check_mode else github_runner_cluster_dns_passes | int) | list }}"
+  loop_control:
+    loop_var: github_runner_cluster_dns_pass
 
 - name: Fail while the cluster's DNS is not where the patch puts it
   ansible.builtin.fail:
     msg: "{{ (['Cluster DNS is not placed as github_runner_cluster_dns_replicas asks:'] + github_runner_cluster_dns_problems) | join(' ') }}"
-  vars:
-    github_runner_cluster_dns_problems: >-
-      {{ github_runner_cluster_dns_pods.resources | default([])
-         | exadev.github_runner.cluster_dns_problems(query('kubernetes.core.k8s', kind='Node', kubeconfig=github_runner_cluster_kubeconfig_path), github_runner_cluster_dns_replicas) }}
-  when: github_runner_cluster_dns_problems | length > 0
+  when: not github_runner_cluster_dns_placed

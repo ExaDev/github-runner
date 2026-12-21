@@ -34,6 +34,9 @@ github_runner_cluster_container_log_max_files: 3
 
 # How many replicas k3s's CoreDNS Deployment runs (tasks/cluster_dns.yml), at least two: each on its own node, preferring nodes that are not etcd voters. One replica, k3s's own default, puts every pod's name lookups behind one node, and a voter's node container restarts whenever the control plane loses its leader election, taking its pods with it.
 github_runner_cluster_dns_replicas: 2
+# How many passes, at most, the wait for the cluster's DNS pods makes (tasks/cluster_dns.yml), and the seconds between two passes. A pass reads the pods and the nodes and deletes at most one pod that sits on an etcd voter, so moving a pod takes a few passes (the deletion, the replacement starting, the replacement Ready); together they bound how long a run waits for the rollout and the moves before it fails.
+github_runner_cluster_dns_passes: 30
+github_runner_cluster_dns_pass_delay: 10
 
 # Whether k3s enforces Kubernetes NetworkPolicy. false, the default, starts every server with --disable-network-policy, so nothing changes for an existing fleet and a NetworkPolicy the API server accepts does nothing. true starts every server without it, so k3s runs kube-router's NetworkPolicy controller on every node, whose chains sit in the FORWARD path every cross-node pod packet takes; measure that cost on the cluster before turning it on. The setting is one of k3s's critical server arguments and each agent copies its server's value when it starts, so it is the same on every host of the group (tasks/network_policy.yml checks that before the role changes anything), and turning it on or off recreates every node's container, servers first. See the role README's NetworkPolicy section.
 github_runner_cluster_network_policy_enforced: false

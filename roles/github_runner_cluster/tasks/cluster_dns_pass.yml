@@ -1,0 +1,64 @@
+---
+# One pass of the wait in tasks/cluster_dns.yml (github_runner_cluster_dns_pass counts from 0): reads the coredns Deployment, the DNS pods and the nodes afresh, says what is still wrong with where the pods run, and deletes at most one pod that sits on an etcd voter while a free non-voter could take it (plugins/filter/cluster_dns.py, cluster_dns_to_move), so that its ReplicaSet's replacement is placed off the voter. Every read is a module, which runs on this host, where github_runner_cluster_kubeconfig_path is; a lookup would run on the controller. The reads change nothing, so they run under --check too, where the module's own check mode keeps the deletion to a report. Skipped whole once an earlier pass found the pods placed: the include's loop decides every pass before the first runs, so the condition has to be read here.
+
+- name: Read where the cluster's DNS runs and move one pod off an etcd voter
+  when: not github_runner_cluster_dns_placed
+  block:
+    - name: Read k3s's CoreDNS Deployment
+      kubernetes.core.k8s_info:
+        kubeconfig: "{{ github_runner_cluster_kubeconfig_path }}"
+        api_version: apps/v1
+        kind: Deployment
+        namespace: kube-system
+        name: coredns
+      register: github_runner_cluster_dns_deployment
+      check_mode: false
+
+    - name: Read the cluster's DNS pods
+      kubernetes.core.k8s_info:
+        kubeconfig: "{{ github_runner_cluster_kubeconfig_path }}"
+        kind: Pod
+        namespace: kube-system
+        label_selectors:
+          - k8s-app=kube-dns
+      register: github_runner_cluster_dns_pods
+      check_mode: false
+
+    - name: Read the cluster's nodes
+      kubernetes.core.k8s_info:
+        kubeconfig: "{{ github_runner_cluster_kubeconfig_path }}"
+        kind: Node
+      register: github_runner_cluster_dns_nodes
+      check_mode: false
+
+    - name: Say what is still wrong with where the cluster's DNS runs, and which pod to move
+      ansible.builtin.set_fact:
+        github_runner_cluster_dns_problems: >-
+          {{ github_runner_cluster_dns_pods.resources
+             | exadev.github_runner.cluster_dns_problems(github_runner_cluster_dns_nodes.resources, github_runner_cluster_dns_replicas) }}
+        github_runner_cluster_dns_to_move: >-
+          {{ github_runner_cluster_dns_pods.resources
+             | exadev.github_runner.cluster_dns_to_move(github_runner_cluster_dns_nodes.resources, github_runner_cluster_dns_deployment.resources, github_runner_cluster_dns_replicas) }}
+
+    - name: Record whether the cluster's DNS is placed
+      ansible.builtin.set_fact:
+        github_runner_cluster_dns_placed: "{{ github_runner_cluster_dns_problems | length == 0 }}"
+
+    - name: Delete a cluster DNS pod on an etcd voter, so that the scheduler places its replacement on a free non-voter
+      # The patch's node affinity is weighed only when a pod is placed, so nothing else ever moves a pod the scheduler put on a voter: during the rollout, while the old pod still held the free non-voter, or before that node came Ready, or on a node the vote has moved to since. The filter names a pod only when the rollout is done and every replica is Ready, so one replica keeps answering while the other is replaced, and the next pass waits for the replacement before moving another.
+      kubernetes.core.k8s:
+        kubeconfig: "{{ github_runner_cluster_kubeconfig_path }}"
+        state: absent
+        api_version: v1
+        kind: Pod
+        namespace: kube-system
+        name: "{{ item }}"
+      loop: "{{ github_runner_cluster_dns_to_move }}"
+
+    - name: Give the cluster time to place the pods before the next pass
+      ansible.builtin.wait_for:
+        timeout: "{{ github_runner_cluster_dns_pass_delay | int }}"
+      when:
+        - not github_runner_cluster_dns_placed
+        - not ansible_check_mode
+        - github_runner_cluster_dns_pass < (github_runner_cluster_dns_passes | int) - 1
