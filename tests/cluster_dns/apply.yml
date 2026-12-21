@@ -1,0 +1,13 @@
+---
+# Runs the cluster role's cluster DNS tasks (tasks/cluster_dns.yml) against the test cluster tests/cluster_dns/run.sh starts, through the role itself so that its defaults load as in a real run. kubeconfig is the test cluster's, passed with -e; github_runner_cluster_dns_filter_external_aaaa is the role's default unless the run passes it too.
+- name: Place and configure the test cluster's DNS
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Run the role's cluster DNS tasks
+      ansible.builtin.include_role:
+        name: exadev.github_runner.github_runner_cluster
+        tasks_from: cluster_dns
+      vars:
+        github_runner_cluster_kubeconfig_path: "{{ kubeconfig }}"
