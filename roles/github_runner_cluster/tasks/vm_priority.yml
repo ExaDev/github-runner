@@ -1,0 +1,100 @@
+---
+# macOS hosts only (runtime.yml includes it, whatever the runtime and the autostart setting). With github_runner_cluster_vm_priority on, installs files/vm-priority.sh in a root-owned directory and the launchd daemon that runs it as root at load and every github_runner_cluster_vm_priority_interval seconds, which keeps every Virtualization.framework VM process (Colima's and Tart's alike) at nice github_runner_cluster_vm_priority_nice; with it off, unloads the daemon and removes both files. A property list in /Library/LaunchDaemons and the system domain are root's, so the tasks that change them use become. The tasks follow tasks/runtime_daemon.yml's pattern: the property list is validated before it replaces the installed one, unloaded when it changed so launchd reads it again, and loaded when it is not.
+#
+# One daemon covers the Tart role's VMs as well: they are the same process, and every Tart host is a cluster host (github_runner_macos_tart_runner_hosts defaults to the github_runner_cluster group), so a second job in that role would only fight this one over the same processes.
+
+- name: Check the VM priority settings
+  # Before anything changes, against the vm_priority entry point, since the main entry point that reaches these tasks does not declare them.
+  ansible.builtin.validate_argument_spec:
+    argument_spec: "{{ (lookup('ansible.builtin.file', role_path ~ '/meta/argument_specs.yml') | from_yaml).argument_specs.vm_priority.options }}"
+
+- name: Read whether the VM priority daemon is loaded
+  ansible.builtin.command:
+    argv: [launchctl, print, "system/{{ github_runner_cluster_vm_priority_label }}"]
+  register: github_runner_cluster_vm_priority_loaded
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Install the VM priority daemon
+  when: github_runner_cluster_vm_priority | bool
+  block:
+    - name: Create the root-owned directory the daemon's script lives in
+      # Root runs the script, so no other user may be able to replace it, or the directory it is in.
+      become: true
+      ansible.builtin.file:
+        path: "{{ github_runner_cluster_vm_priority_dir }}"
+        state: directory
+        owner: "{{ github_runner_cluster_runtime_daemon_owner }}"
+        group: "{{ github_runner_cluster_runtime_daemon_group }}"
+        mode: "0755"
+
+    - name: Install the daemon's script
+      # Every run of the daemon reads the file afresh, so a new script needs no reload.
+      become: true
+      ansible.builtin.copy:
+        src: vm-priority.sh
+        dest: "{{ github_runner_cluster_vm_priority_dir }}/vm-priority.sh"
+        owner: "{{ github_runner_cluster_runtime_daemon_owner }}"
+        group: "{{ github_runner_cluster_runtime_daemon_group }}"
+        mode: "0755"
+
+    - name: Install the daemon's property list
+      # Owned by root and writable by no one else, which launchd requires of a daemon's property list. plutil rejects a malformed property list before it replaces the installed one, since launchd would otherwise fail to load the daemon at the next boot with nobody watching.
+      become: true
+      ansible.builtin.template:
+        src: vm-priority-launchd.plist.j2
+        dest: "{{ github_runner_cluster_vm_priority_plist }}"
+        owner: "{{ github_runner_cluster_runtime_daemon_owner }}"
+        group: "{{ github_runner_cluster_runtime_daemon_group }}"
+        mode: "0644"
+        validate: plutil -lint %s
+      register: github_runner_cluster_vm_priority_daemon
+
+    - name: Unload the daemon so that its new definition is read
+      # launchd keeps the definition it loaded, whatever the file says now.
+      become: true
+      ansible.builtin.command:
+        argv: [launchctl, bootout, "system/{{ github_runner_cluster_vm_priority_label }}"]
+      changed_when: true
+      when:
+        - github_runner_cluster_vm_priority_daemon is changed
+        - github_runner_cluster_vm_priority_loaded.rc == 0
+
+    - name: Load the daemon into the system domain
+      # Loading runs it once (RunAtLoad), so the VMs that are running now are reniced at once. The system domain exists whether or not anyone is logged in.
+      become: true
+      ansible.builtin.command:
+        argv: [launchctl, bootstrap, system, "{{ github_runner_cluster_vm_priority_plist }}"]
+      changed_when: true
+      when: github_runner_cluster_vm_priority_loaded.rc != 0 or github_runner_cluster_vm_priority_daemon is changed
+
+- name: Remove the VM priority daemon
+  # The VMs keep the nice value they have until they restart.
+  when: not github_runner_cluster_vm_priority | bool
+  block:
+    - name: Unload the daemon
+      become: true
+      ansible.builtin.command:
+        argv: [launchctl, bootout, "system/{{ github_runner_cluster_vm_priority_label }}"]
+      changed_when: true
+      when: github_runner_cluster_vm_priority_loaded.rc == 0
+
+    - name: Look for the daemon's files
+      # Read without root, so a host that never had them needs no become at all.
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        get_checksum: false
+      loop:
+        - "{{ github_runner_cluster_vm_priority_plist }}"
+        - "{{ github_runner_cluster_vm_priority_dir }}/vm-priority.sh"
+      register: github_runner_cluster_vm_priority_files
+
+    - name: Remove the daemon's files
+      become: true
+      ansible.builtin.file:
+        path: "{{ item.item }}"
+        state: absent
+      loop: "{{ github_runner_cluster_vm_priority_files.results | selectattr('stat.exists') | list }}"
+      loop_control:
+        label: "{{ item.item }}"

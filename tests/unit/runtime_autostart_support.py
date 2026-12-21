@@ -38,7 +38,7 @@ def ansible_env() -> dict[str, str]:
     return {**os.environ, "ANSIBLE_COLLECTIONS_PATH": str(ROOT / "playbooks" / "collections"), "ANSIBLE_LOCALHOST_WARNING": "false", "ANSIBLE_INVENTORY_UNPARSED_WARNING": "false", "ANSIBLE_RETRY_FILES_ENABLED": "false"}
 
 
-# Stands in for docker, colima, launchctl, plutil and sudo, which are all this one script under five names. State is files in $RUNTIME_STUB: runtime-up (the Docker daemon answers), session (the user has a login session), loaded (the agent is loaded in it), daemon-loaded (the daemon is loaded into the system domain, which only root can change), <container>.state (what docker ps prints), colima-start-fails; every call is appended to calls.log with the Docker context it ran with. The Colima VM is the directory vm in $RUNTIME_STUB: its files are under vm/files, /proc/sys/net/bridge exists under vm/files only while br_netfilter is loaded, and a sysctl is the file vm/sysctl/<key> (a bridge key reads 1 once the module is loaded, as the kernel's default, unless the file says otherwise).
+# Stands in for docker, colima, launchctl, plutil and sudo, which are all this one script under five names. State is files in $RUNTIME_STUB: runtime-up (the Docker daemon answers), session (the user has a login session), loaded (the agent is loaded in it), daemon-loaded (the daemon is loaded into the system domain, which only root can change; the watchdog's and the VM priority daemon's flags carry a watchdog- or vm-priority- prefix), <container>.state (what docker ps prints), colima-start-fails; every call is appended to calls.log with the Docker context it ran with. The Colima VM is the directory vm in $RUNTIME_STUB: its files are under vm/files, /proc/sys/net/bridge exists under vm/files only while br_netfilter is loaded, and a sysctl is the file vm/sysctl/<key> (a bridge key reads 1 once the module is loaded, as the kernel's default, unless the file says otherwise).
 STUB = """#!{python}
 import os, sys
 stub = os.environ["RUNTIME_STUB"]
@@ -208,9 +208,9 @@ elif name == "ps":
     print(open(os.path.join(stub, "agent-ps")).read(), end="")
 elif name == "launchctl":
     system = args[1] == "system" or args[1].startswith("system/")
-    # Each job is loaded or not on its own: the watchdog's has a flag of its own beside the start job's.
+    # Each job is loaded or not on its own: the watchdog's and the VM priority daemon's have flags of their own beside the start job's.
     def flag(target):
-        return ("watchdog-" if "watchdog" in target else "") + ("daemon-loaded" if system else "loaded")
+        return ("watchdog-" if "watchdog" in target else "vm-priority-" if "vm-priority" in target else "") + ("daemon-loaded" if system else "loaded")
     if args[0] == "print":
         sys.exit(0 if exists(flag(args[1]) if system or args[1].count("/") == 2 else "session") else 113)
     elif args[0] == "bootstrap":
@@ -294,6 +294,10 @@ class RoleFixture(unittest.TestCase):
             "github_runner_cluster_runtime_watchdog_daemon_plist": f"{self.daemons}/{{{{ github_runner_cluster_runtime_watchdog_label }}}}.plist",
             # Off unless a test turns it on, so that the exact launchctl calls the tests of the start job assert are the start job's alone.
             "github_runner_cluster_runtime_watchdog": False,
+            # The same for the VM priority daemon, whose files are narrowed to the stand-in directories so that a test that turns it on writes nothing outside them.
+            "github_runner_cluster_vm_priority": False,
+            "github_runner_cluster_vm_priority_plist": f"{self.daemons}/{{{{ github_runner_cluster_vm_priority_label }}}}.plist",
+            "github_runner_cluster_vm_priority_dir": str(self.work / "vm-priority"),
             **variables,
         }
         inventory = self.work / "inventory.yml"
