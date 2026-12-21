@@ -21,3 +21,7 @@
   loop: "{{ github_runner_arc_chart_crds.stdout | from_yaml_all | select('mapping') | list }}"
   loop_control:
     label: "{{ item.metadata.name }}"
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"

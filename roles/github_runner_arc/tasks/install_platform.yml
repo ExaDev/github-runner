@@ -10,6 +10,10 @@
       metadata:
         name: "{{ item }}"
   loop: "{{ ([github_runner_arc_platform_namespace, github_runner_arc_controller_namespace] + (github_runner_arc_fleet.autoscaled | map(attribute='namespace') | list)) | unique }}"
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 - name: "Platform: create heartbeat/autoscaler service accounts"
   kubernetes.core.k8s:
@@ -20,6 +24,10 @@
         name: "{{ item }}"
         namespace: "{{ github_runner_arc_platform_namespace }}"
   loop: "{{ ['heartbeat'] + (['autoscaler'] if github_runner_arc_fleet.autoscaled else []) }}"
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 # heartbeat: read node Ready status (cluster-wide, so a ClusterRole - Nodes are not namespaced).
 - name: "Platform: heartbeat RBAC - read nodes"
@@ -267,6 +275,10 @@
       loop: "{{ github_runner_arc_fleet.autoscaled }}"
       loop_control:
         label: "{{ item.label }}"
+      register: github_runner_arc_api_call
+      until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_arc_api_retries }}"
+      delay: "{{ github_runner_arc_api_delay }}"
 
     - name: "Platform: autoscaler RBAC - bind runnerset-manager"
       kubernetes.core.k8s:
@@ -287,6 +299,10 @@
       loop: "{{ github_runner_arc_fleet.autoscaled }}"
       loop_control:
         label: "{{ item.label }}"
+      register: github_runner_arc_api_call
+      until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_arc_api_retries }}"
+      delay: "{{ github_runner_arc_api_delay }}"
 
     # autoscaler: read/patch the shared status ConfigMap, scoped by resourceNames.
     - name: "Platform: autoscaler RBAC - manage the status ConfigMap"

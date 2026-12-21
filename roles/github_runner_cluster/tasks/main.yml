@@ -255,12 +255,24 @@
   delay: 2
   when: github_runner_cluster_wait_for_nodes | bool
 
+- name: Wait for the cluster's API before record_deployed_state
+  ansible.builtin.include_tasks: wait_for_api.yml
+  when: github_runner_cluster_record_deployed_version | bool
+
 - name: Record the collection version this run applied on this host's own node
   ansible.builtin.include_tasks: record_deployed_state.yml
   when: github_runner_cluster_record_deployed_version | bool
 
+- name: Wait for the cluster's API before wait_for_nodes
+  ansible.builtin.include_tasks: wait_for_api.yml
+  when: github_runner_cluster_wait_for_nodes | bool
+
 - name: Wait for every node this run manages to report Ready, self-healing a stale node-password registration if any fails to rejoin
   ansible.builtin.include_tasks: wait_for_nodes.yml
+  when: github_runner_cluster_wait_for_nodes | bool
+
+- name: Wait for the cluster's API before cluster_dns
+  ansible.builtin.include_tasks: wait_for_api.yml
   when: github_runner_cluster_wait_for_nodes | bool
 
 - name: Spread the cluster's DNS over several nodes, off the etcd voters where it can

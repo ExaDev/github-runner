@@ -11,6 +11,10 @@
         # Built inside one expression: Ansible templates mapping values but not mapping keys, so a YAML key written as a template would reach the API as the literal "{{ ... }}" text.
         labels: "{{ {github_runner_arc_node_label_key: github_runner_arc_node_label_value | string} }}"
   loop: "{{ github_runner_arc_labelled_nodes }}"
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 # A node taken off ARC's eligible set (github_runner_arc_unlabelled_nodes) loses the label here, so the next pod ARC places goes elsewhere. A nodeSelector does not evict, so a runner pod already on the node finishes its job there, and the controller and listeners move when their pods are next replaced. Removing a label the node does not carry changes nothing.
 - name: Remove the eligibility label from each node taken off the eligible set
@@ -23,3 +27,7 @@
         # A null value is how a merge patch removes a label; built as one expression for the same reason as the task above.
         labels: "{{ {github_runner_arc_node_label_key: None} }}"
   loop: "{{ github_runner_arc_unlabelled_nodes }}"
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"

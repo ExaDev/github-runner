@@ -401,6 +401,10 @@ github_runner_cluster_dir_name: ".github-runner"
 github_runner_cluster_compose_project: github-runner
 github_runner_cluster_kubeconfig_path: "{{ github_runner_cluster_dir }}/kubeconfig/kubeconfig.yaml"
 
+# How long the role rides out a restart of the k3s server whose API it reads from this host (github_runner_cluster_kubeconfig_path): the wait for /readyz before each phase that reads the cluster from the host (tasks/wait_for_api.yml), and each retry of a looping kubernetes.core task and of the version stamp, retry only a transient failure (exadev.github_runner.k8s_api_transient) up to github_runner_cluster_api_retries times, github_runner_cluster_api_delay seconds apart. On a CPU-starved server (the ARC host, 16 restarts in one day) k3s took from 28 s to 166 s from starting to "k3s is up and running", about 85 s in the middle; 60 attempts 5 s apart wait 300 s, the longest of those and a margin of over half again. A server down for longer than that (one took 11.5 minutes) fails the run rather than holding it.
+github_runner_cluster_api_retries: 60
+github_runner_cluster_api_delay: 5
+
 # Whether this host waits for every node to report Ready (self-healing stale node-password registrations on the way). Needs the kubernetes Python client, which this role installs through github_runner_k8s_client only when this is true, so it is off by default and turned on for the hosts that go on to talk to the Kubernetes API (see playbooks/site.yml).
 github_runner_cluster_wait_for_nodes: false
 

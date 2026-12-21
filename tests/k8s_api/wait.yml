@@ -1,0 +1,10 @@
+# Runs the shared wait for the cluster's API (roles/github_runner_k8s_client/tasks/wait_for_api.yml) as each role includes it, for tests/unit/test_k8s_api_retry.py. Takes github_runner_k8s_client_api_kubeconfig, github_runner_k8s_client_api_retries and github_runner_k8s_client_api_delay as extra vars.
+- name: Wait for the cluster's API
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Include the shared wait
+      ansible.builtin.include_role:
+        name: exadev.github_runner.github_runner_k8s_client
+        tasks_from: wait_for_api

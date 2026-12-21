@@ -21,6 +21,10 @@
   loop_control:
     label: "{{ item.kind }}/{{ item.metadata.name }}"
   when: github_runner_arc_node_recovery_enabled | bool
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 - name: "Node recovery: remove the watcher and its taints"
   when: not (github_runner_arc_node_recovery_enabled | bool)
@@ -36,6 +40,10 @@
       loop: "{{ github_runner_arc_node_recovery_resources | reverse | list }}"
       loop_control:
         label: "{{ item.kind }}/{{ item.metadata.name }}"
+      register: github_runner_arc_api_call
+      until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_arc_api_retries }}"
+      delay: "{{ github_runner_arc_api_delay }}"
 
     - name: "Node recovery: find the nodes it tainted"
       kubernetes.core.k8s_info:
@@ -57,3 +65,7 @@
       loop: "{{ github_runner_arc_node_recovery_nodes.resources | selectattr('metadata.annotations', 'defined') | selectattr('metadata.annotations', 'contains', github_runner_arc_node_recovery_annotation) | list }}"
       loop_control:
         label: "{{ item.metadata.name }}"
+      register: github_runner_arc_api_call
+      until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_arc_api_retries }}"
+      delay: "{{ github_runner_arc_api_delay }}"

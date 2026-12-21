@@ -1,0 +1,13 @@
+---
+# Waits, for at most github_runner_k8s_client_api_retries attempts github_runner_k8s_client_api_delay seconds apart after the first, for the Kubernetes API that github_runner_k8s_client_api_kubeconfig reaches (kubectl's own KUBECONFIG, or ~/.kube/config, when it is empty) to answer /readyz. Each role includes it, through its own tasks/wait_for_api.yml, before every phase that talks to the cluster from this host, so a phase that starts while the server's k3s restarts waits for it instead of failing on its first call. Only an error exadev.github_runner.k8s_api_transient recognises is waited out: an API that refuses the request, or a kubeconfig kubectl cannot use, fails at once. In check mode too, since every phase after it reads the cluster in check mode.
+
+- name: Wait for the cluster's API to answer /readyz
+  ansible.builtin.command:
+    argv: [kubectl, get, --raw, /readyz, --request-timeout=10s]
+  environment: "{{ {'KUBECONFIG': github_runner_k8s_client_api_kubeconfig} if github_runner_k8s_client_api_kubeconfig | length > 0 else {} }}"
+  register: github_runner_k8s_client_api_ready
+  until: github_runner_k8s_client_api_ready is not failed or github_runner_k8s_client_api_ready is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_k8s_client_api_retries }}"
+  delay: "{{ github_runner_k8s_client_api_delay }}"
+  changed_when: false
+  check_mode: false

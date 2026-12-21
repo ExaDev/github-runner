@@ -28,6 +28,9 @@
         label: "{{ item.name }}"
       register: github_runner_arc_registry_cache_secrets
       no_log: true
+      until: github_runner_arc_registry_cache_secrets is not failed or github_runner_arc_registry_cache_secrets is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_arc_api_retries }}"
+      delay: "{{ github_runner_arc_api_delay }}"
 
     # Reduced to messages first, without a loop, because a failing loop item is printed whole, and these items hold the Secrets' data.
     - name: "Registry cache: work out which credential Secrets or keys are missing"
@@ -51,6 +54,10 @@
       loop: "{{ github_runner_arc_registry_cache_manifests }}"
       loop_control:
         label: "{{ item.kind }}/{{ item.metadata.name }}"
+      register: github_runner_arc_api_call
+      until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_arc_api_retries }}"
+      delay: "{{ github_runner_arc_api_delay }}"
 
     # The claim only exists with persistent storage; switching to ephemeral storage deletes it with what it held, after the Deployment above has stopped using it.
     - name: "Registry cache: remove the persistent storage claim when the storage is ephemeral"
@@ -82,6 +89,10 @@
         - {api_version: v1, kind: PersistentVolumeClaim, name: "{{ github_runner_arc_registry_cache_claim }}"}
       loop_control:
         label: "{{ item.kind }}/{{ item.name }}"
+      register: github_runner_arc_api_call
+      until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_arc_api_retries }}"
+      delay: "{{ github_runner_arc_api_delay }}"
 
     # The namespace goes too, unless it still holds Secrets: the credential Secrets are the operator's, not the role's, and deleting the namespace would delete them.
     - name: "Registry cache: find Secrets left in its namespace"

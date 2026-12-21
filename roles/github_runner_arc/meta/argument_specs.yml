@@ -147,6 +147,14 @@ argument_specs:
       github_runner_arc_kubeconfig_path:
         type: str
         description: Kubeconfig on the host the role runs against. Empty means KUBECONFIG, then ~/.kube/config.
+      github_runner_arc_api_retries:
+        type: int
+        default: 60
+        description: How many times the wait for the cluster's /readyz before each phase, and each looping kubernetes.core task, retries a transient failure (a refused or cut connection, a 503) while the server restarts. With github_runner_arc_api_delay, the time a run rides out a restart.
+      github_runner_arc_api_delay:
+        type: int
+        default: 5
+        description: Seconds between those attempts.
       github_runner_arc_record_job_peaks:
         type: bool
         default: true
