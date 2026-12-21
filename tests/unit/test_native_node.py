@@ -349,7 +349,9 @@ class DefaultsTest(unittest.TestCase):
             "github_runner_cluster_native_server_runtime_dir",
             "github_runner_cluster_native_drain_for",
         }
-        self.assertEqual(set(SPECS), native - derived)
+        # Declared because both modes read them (tasks/servers_settled.yml guards the Docker and the native paths alike).
+        shared = {"github_runner_cluster_server_stability_window"}
+        self.assertEqual(set(SPECS), (native | shared) - derived)
         for name, spec in SPECS.items():
             with self.subTest(name=name):
                 default = DEFAULTS[name]

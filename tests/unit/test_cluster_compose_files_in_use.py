@@ -18,6 +18,12 @@ WITH_LABELS = ["docker-compose.yml", LABELS]
 
 
 class FilesInUseTest(RoleTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        # The other servers run, and have for longer than the stability window, so a recreate of node1 is refused only for what these tests set up.
+        for peer in ("node2", "node3"):
+            self.container(f"{peer}-k3s", config_hash=HASH_NEW)
+
     def on_host(self, node: str, *files: str) -> None:
         """Puts these Compose files in the node's project directory, as a host that has run the role before has."""
         (self.work / "nodes" / node).mkdir(parents=True, exist_ok=True)
