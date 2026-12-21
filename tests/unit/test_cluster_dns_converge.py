@@ -177,8 +177,12 @@ class ConvergeTest(ConvergeTestCase):
         result = self.run_wait()
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.reads("Pod"), self.PASSES)
-        self.assertLessEqual(len(self.deletions()), self.PASSES // 3 + 1)
-        self.assertIn("Cluster DNS runs on the etcd voter m3", result.stdout)
+        # A move takes three passes (the deletion, the old pod gone and its replacement starting, the replacement Ready), and the next deletion waits for all three, so the passes bound the deletions. The last pass can land anywhere in a move, so the message is read for the failure, not for which problem it names.
+        deletions = self.deletions()
+        self.assertGreaterEqual(len(deletions), 2, deletions)
+        self.assertLessEqual(len(deletions), -(-self.PASSES // 3), deletions)
+        self.assertEqual(deletions[0], "coredns-b")
+        self.assertIn("Cluster DNS is not placed", result.stdout)
 
     def test_check_mode_patches_and_deletes_nothing_and_reports_the_cluster_as_it_is(self) -> None:
         self.cluster([{"name": "coredns-a", "node": "i5", "ready": True}, {"name": "coredns-b", "node": "m3", "ready": True}])
