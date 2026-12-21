@@ -1,3 +1,9 @@
+## [3.17.3](https://github.com/ExaDev/github-runner/compare/v3.17.2...v3.17.3) (2026-12-21)
+
+### Bug Fixes
+
+* **autoscaler:** leave an unreadable pooled scale set out instead of stopping the poll ([4454213](https://github.com/ExaDev/github-runner/commit/44542133f360a308b83415f876a023d7b62f517e))
+
 ## [3.17.2](https://github.com/ExaDev/github-runner/compare/v3.17.1...v3.17.2) (2026-12-21)
 
 ### Bug Fixes
