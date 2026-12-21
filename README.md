@@ -79,7 +79,7 @@ Commits follow Conventional Commits (`fix:`, `feat:`, `tune:`, and so on).
 Each entry is a trap with a diagnosis and fix in [docs/non-obvious-behaviour.md](docs/non-obvious-behaviour.md); read the entry before acting on the symptom.
 
 - **A scale-set's listener pod can crash-loop forever with `ephemeralrunnersets... not found` after a Helm upgrade, even though the release itself succeeds.**
-- **k3s cannot overwrite an existing kubeconfig through Colima's macOS share.**
+- **k3s does not write the kubeconfig the host reads.**
 - **Pods can lose every cluster service IP, cluster DNS included, whenever the Colima Linux VM has not loaded `br_netfilter` (a restarted VM, after a host reboot for example).**
 - **The k3s node name must stay stable across container recreations.**
 - **`kubectl get nodes` can succeed with zero nodes.**
