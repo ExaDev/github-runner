@@ -38,6 +38,11 @@ TRANSIENT = {
     "helm refused": {"failed": True, "msg": 'Failure when executing Helm command. Exited 1.\nstdout: \nstderr: Error: kubernetes cluster unreachable: Get "https://127.0.0.1:6443/version": dial tcp 127.0.0.1:6443: connect: connection refused\n', "stderr": 'Error: kubernetes cluster unreachable: Get "https://127.0.0.1:6443/version": dial tcp 127.0.0.1:6443: connect: connection refused\n'},
     "helm EOF": {"failed": True, "msg": 'Failure when executing Helm command. Exited 1.\nstdout: \nstderr: Error: kubernetes cluster unreachable: Get "https://127.0.0.1:6443/version": EOF - error from a previous attempt: read tcp 127.0.0.1:63563->127.0.0.1:6443: read: connection reset by peer\n'},
 }
+# What until sees of the same failures on ansible-core 2.19 and later (2.21.7 captured), where it judges a result before ansible-core has written a message for an exception the module did not handle: kubernetes.core's k8s and k8s_info raise the client's connection error when they create the API client, so a refused or cut connection shows as failed with an exception and no msg at all. Before 2.19 the same crash shows as MODULE FAILURE with the traceback in module_stderr.
+TRANSIENT_AT_UNTIL = {
+    "k8s refused or cut, ansible-core 2.19 and later": {"changed": False, "failed": True, "exception": "(traceback unavailable)", "attempts": 1},
+    "k8s refused, ansible-core before 2.19": {"failed": True, "msg": "MODULE FAILURE\nSee stdout/stderr for the exact error", "module_stderr": "Traceback (most recent call last):\n  ...\nurllib3.exceptions.NewConnectionError: <urllib3.connection.HTTPSConnection object at 0x7f>: Failed to establish a new connection: [Errno 111] Connection refused\n", "rc": 1},
+}
 NOT_TRANSIENT = {
     "succeeded": {"failed": False, "changed": True},
     "succeeded after a refusal it recovered from": {"failed": False, "msg": "Connection refused earlier, then applied"},
@@ -49,6 +54,10 @@ NOT_TRANSIENT = {
     "validation": {"failed": True, "msg": "Failed to load resource definition: mapping values are not allowed here"},
     "kubeconfig missing": {"failed": True, "msg": "Could not create API client: Invalid kube-config file. No configuration found."},
     "a skipped task": {"skipped": True, "changed": False},
+    "k8s 403 at until, which keeps its msg": {"changed": False, "failed": True, "exception": "(traceback unavailable)", "msg": "Failed to retrieve requested object: {\"kind\": \"Status\", \"reason\": \"Forbidden\", \"code\": 403}", "reason": "Forbidden"},
+    "kubeconfig not found at until": {"changed": False, "failed": True, "exception": "(traceback unavailable)", "msg": "Could not find or access '/nonexistent/kc.yaml' on the Ansible Controller."},
+    "kubernetes library missing at until": {"changed": False, "failed": True, "exception": "(traceback unavailable)", "msg": "Failed to import the required Python library (kubernetes) on host's Python /usr/bin/python3."},
+    "a module crash before 2.19 that is not a connection error": {"failed": True, "msg": "MODULE FAILURE\nSee stdout/stderr for the exact error", "module_stderr": "Traceback (most recent call last):\nTypeError: unsupported operand\n", "rc": 1},
 }
 
 
@@ -63,7 +72,7 @@ def load_plugin() -> Any:
 class TransientTest(unittest.TestCase):
     def test_a_refused_reset_or_cut_connection_or_an_unready_server_is_transient(self) -> None:
         transient = load_plugin().TestModule().tests()["k8s_api_transient"]
-        for case, result in TRANSIENT.items():
+        for case, result in {**TRANSIENT, **TRANSIENT_AT_UNTIL}.items():
             with self.subTest(case=case):
                 self.assertTrue(transient(result))
 
@@ -169,7 +178,7 @@ class WaitForApiTest(unittest.TestCase):
         self.assertEqual(self.calls(), ["get --raw /readyz --request-timeout=10s KUBECONFIG=/from/the/environment"])
 
 
-# Stands in for kubernetes.core's k8s and k8s_info, as the pruner install tasks call them: the first STUB_FAILURES calls that apply an object fail with STUB_FAILURE's message (kubernetes.core's own for a refused connection, or an API refusal), as calls do while a k3s server restarts, and every call after them succeeds. Each call is recorded in STUB_LOG with whether it failed.
+# Stands in for kubernetes.core's k8s and k8s_info, as the pruner install tasks call them: the first STUB_FAILURES calls that apply an object fail, as calls do while a k3s server restarts, and every call after them succeeds. STUB_FAILURE "raise" raises a refused connection out of the module as kubernetes.core does when it creates its client; otherwise it holds fail_json's arguments, an API refusal's. Each call is recorded in STUB_LOG with whether it failed.
 FLAKY_MODULE = """from ansible.module_utils.basic import AnsibleModule
 import json, os
 
@@ -184,7 +193,11 @@ def main():
     with open(log_path, "a") as log:
         log.write(json.dumps({"module": MODULE, "failed": failing, **module.params}) + "\\n")
     if failing:
-        module.fail_json(**json.loads(os.environ["STUB_FAILURE"]))
+        failure = json.loads(os.environ["STUB_FAILURE"])
+        if failure == "raise":
+            # As kubernetes.core's get_api_client lets the client's connection error out of the module.
+            raise ConnectionRefusedError(111, "Connection refused")
+        module.fail_json(**failure)
     module.exit_json(changed=False, resources=[])
 
 
@@ -209,7 +222,7 @@ PRUNER_VARIABLES = {
 class LoopRetryTest(unittest.TestCase):
     """The run this fix is for failed on item 1 of the 217 the pruner install loop applies, while the ARC host's k3s restarted."""
 
-    def install(self, failures: int, failure: dict[str, Any]) -> tuple[subprocess.CompletedProcess[str], list[dict[str, Any]]]:
+    def install(self, failures: int, failure: dict[str, Any] | str) -> tuple[subprocess.CompletedProcess[str], list[dict[str, Any]]]:
         with tempfile.TemporaryDirectory() as work:
             modules = Path(work) / "stubs" / "ansible_collections" / "kubernetes" / "core" / "plugins" / "modules"
             modules.mkdir(parents=True)
@@ -232,7 +245,7 @@ class LoopRetryTest(unittest.TestCase):
         expected = self.applied(healthy_calls)
         self.assertTrue(expected)
         # The first object applied is refused three times, every retry the settings allow, and then the API answers.
-        completed, calls = self.install(3, {"msg": REFUSED_MODULE})
+        completed, calls = self.install(3, "raise")
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
         self.assertEqual(sum(call["failed"] for call in calls), 3)
         self.assertEqual(self.applied(calls), expected)
