@@ -1,3 +1,9 @@
+## [3.20.0](https://github.com/ExaDev/github-runner/compare/v3.19.0...v3.20.0) (2026-12-21)
+
+### Features
+
+* **autoscaler:** work the memory budget out from the eligible nodes ([4dfcd99](https://github.com/ExaDev/github-runner/commit/4dfcd9939bf4a8e5ca00a64e508bffc17723a463))
+
 ## [3.19.0](https://github.com/ExaDev/github-runner/compare/v3.18.0...v3.19.0) (2026-12-21)
 
 ### Features
