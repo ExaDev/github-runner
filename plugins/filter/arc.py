@@ -2062,6 +2062,58 @@ def arc_runner_env(values: Mapping[str, Any], env: Mapping[str, str]) -> dict[st
     return {"errors": [], "values": result}
 
 
+# The values Node's net.setDefaultAutoSelectFamilyAttemptTimeout takes as they are: it refuses anything that is not a 32-bit integer of at least 1 and raises 1 to 9 to 10 (lib/net.js), so those would not mean what they say.
+_NODE_AUTOSELECTION_ATTEMPT_TIMEOUT_MIN = 10
+_NODE_AUTOSELECTION_ATTEMPT_TIMEOUT_MAX = 2**31 - 1
+
+
+def arc_node_autoselection_attempt_timeout_errors(value: Any) -> list[str]:
+    """Return what is wrong with github_runner_arc_node_autoselection_attempt_timeout_ms: it must be an integer (not a boolean or a string) in the range Node applies unchanged.
+
+    Args:
+        value: the setting as the role resolves it.
+
+    Returns:
+        One message when the value is out of range or not an integer; empty otherwise.
+    """
+    if isinstance(value, bool) or not isinstance(value, int) or not _NODE_AUTOSELECTION_ATTEMPT_TIMEOUT_MIN <= value <= _NODE_AUTOSELECTION_ATTEMPT_TIMEOUT_MAX:
+        return [f"github_runner_arc_node_autoselection_attempt_timeout_ms must be an integer from {_NODE_AUTOSELECTION_ATTEMPT_TIMEOUT_MIN} to {_NODE_AUTOSELECTION_ATTEMPT_TIMEOUT_MAX}, the range Node's net.setDefaultAutoSelectFamilyAttemptTimeout takes without changing it (got {value!r})"]
+    return []
+
+
+def arc_node_preload(values: Mapping[str, Any], data: Mapping[str, str], content: str | None, hooks_dir: str, hooks_configmap: str, filename: str) -> dict[str, Any]:
+    """Put the Node preload into a scale set's job-started ConfigMap and mount it on the runner container.
+
+    The preload is one more key of the ConfigMap the capabilities' job-started hooks use, at hooks_dir/filename. When the capabilities already mount that ConfigMap (arc_capability_pod's job-started-hooks volume), the preload is added to its items, so the pod keeps one volume and one mount; otherwise the volume is added with the preload as its only item and mounted read-only at hooks_dir. Only the role's NODE_OPTIONS (github_runner_arc_runner_env) loads it.
+
+    Args:
+        values: the release's rendered Helm values. data: the job-started ConfigMap's data so far (empty when the capabilities need none). content: the rendered preload, or None when the role's runner environment does not require it. hooks_dir: where the ConfigMap is mounted on the runner container. hooks_configmap: the ConfigMap's name. filename: the preload's key in the ConfigMap and its file name under hooks_dir.
+
+    Returns:
+        A dict with ``errors`` (empty when the values can carry the preload), ``values`` (with the preload mounted, or as given when content is None or there are errors) and ``data`` (the ConfigMap's data with the preload added, or as given).
+    """
+    if content is None:
+        return {"errors": [], "values": values, "data": dict(data)}
+    result = copy.deepcopy(dict(values))
+    spec = result.setdefault("template", {}).setdefault("spec", {})
+    runner = _runner_container(spec)
+    if runner is None:
+        return {"errors": ["the Node preload needs the values to define the runner container (template.spec.containers[] named runner), as the role's own values template does; set github_runner_arc_runner_env to {} for values that leave the runner container to the chart"], "values": values, "data": dict(data)}
+    item = {"key": filename, "path": filename}
+    volumes: list[dict[str, Any]] = list(spec.get("volumes") or [])
+    hooks = _named(volumes, _HOOKS_VOLUME)
+    if hooks is None:
+        spec["volumes"] = volumes + [{"name": _HOOKS_VOLUME, "configMap": {"name": hooks_configmap, "defaultMode": _HOOK_FILE_MODE, "items": [item]}}]
+        runner["volumeMounts"] = list(runner.get("volumeMounts") or []) + [{"name": _HOOKS_VOLUME, "mountPath": hooks_dir, "readOnly": True}]
+    elif (hooks.get("configMap") or {}).get("name") == hooks_configmap and data:
+        # The capabilities' own volume (arc_capability_pod refuses values that define one, so a volume of this name with data to go with it is theirs), already mounted at hooks_dir.
+        hooks["configMap"]["items"] = list(hooks["configMap"].get("items") or []) + [item]
+        spec["volumes"] = volumes
+    else:
+        return {"errors": [f"the values already define a volume named {_HOOKS_VOLUME}, which the Node preload adds"], "values": values, "data": dict(data)}
+    return {"errors": [], "values": result, "data": {**data, filename: content}}
+
+
 def arc_image_ref(image: str) -> dict[str, str]:
     """Split a container image reference into registry, repository and tag or digest.
 
@@ -2263,4 +2315,6 @@ class FilterModule:
             "arc_work_volume": arc_work_volume,
             "arc_runner_env": arc_runner_env,
             "arc_runner_env_errors": arc_runner_env_errors,
+            "arc_node_preload": arc_node_preload,
+            "arc_node_autoselection_attempt_timeout_errors": arc_node_autoselection_attempt_timeout_errors,
         }

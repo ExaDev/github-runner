@@ -30,8 +30,9 @@ SYSROOT = "/opt/sysroot"
 NODE_CACHE = "/node-cache"
 NODE_CACHE_HOST = "/var/lib/example/node-cache/arc-runners/example-runners"
 HOOKS_DIR = "/etc/github-runner/hooks"
-# The role's default github_runner_arc_runner_env (defaults/main.yml), as a mapping and as the runner container's env entry.
-NODE_OPTIONS_ENV = {"NODE_OPTIONS": "--network-family-autoselection-attempt-timeout=2000"}
+# The Node preload's key in the job-started ConfigMap and file name in HOOKS_DIR (vars/main.yml), and the role's default github_runner_arc_runner_env (defaults/main.yml), which requires it, as a mapping and as the runner container's env entry.
+PRELOAD_FILE = "node-autoselection.cjs"
+NODE_OPTIONS_ENV = {"NODE_OPTIONS": f"--require={HOOKS_DIR}/{PRELOAD_FILE}"}
 NODE_OPTIONS = {"name": "NODE_OPTIONS", "value": NODE_OPTIONS_ENV["NODE_OPTIONS"]}
 CONFIGMAP = "github-runner-job-started"
 NODE_IMAGE = "ghcr.io/example/toolcache-node:22.11.0"
@@ -455,16 +456,27 @@ class CapabilityPodTest(unittest.TestCase):
 class RenderedValuesTest(unittest.TestCase):
     """The values the role installs, rendered through its own tasks file, so the wiring between the filter, the overlay and the hook data is covered too."""
 
-    def render(self, profile: dict[str, Any], settings: dict[str, Any] | None = None) -> dict[str, Any]:
+    def render(self, profile: dict[str, Any], settings: dict[str, Any] | None = None, *, runner_env_default: bool = False) -> dict[str, Any]:
+        # Without github_runner_arc_runner_env unless runner_env_default, so the capability tests compare the capabilities' changes alone; the tests of the role's runner environment and Node preload ask for its default.
+        role_settings = {} if runner_env_default else {"github_runner_arc_runner_env": {}}
         with tempfile.TemporaryDirectory() as work:
             output = Path(work) / "rendered.json"
             extra = Path(work) / "extra.json"
-            extra.write_text(json.dumps({"profile": expanded(profile), "github_runner_arc_capabilities": CATALOGUE, "render_output": str(output), **(settings or {})}))
+            extra.write_text(json.dumps({"profile": expanded(profile), "github_runner_arc_capabilities": CATALOGUE, "render_output": str(output), **role_settings, **(settings or {})}))
             env = {**os.environ, "ANSIBLE_COLLECTIONS_PATH": str(ROOT / "playbooks" / "collections"), "ANSIBLE_LOCALHOST_WARNING": "false", "ANSIBLE_INVENTORY_UNPARSED_WARNING": "false", "ANSIBLE_HOME": work, "ANSIBLE_LOCAL_TEMP": work}
             completed = subprocess.run([os.environ.get("ANSIBLE_PLAYBOOK", "ansible-playbook"), str(RENDER), "-e", f"@{extra}"], env=env, cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
             self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
             rendered: dict[str, Any] = json.loads(output.read_text())
             return rendered
+
+    def attempt_timeout_under_the_preload(self, preload: str) -> str:
+        """Run the node on PATH with the rendered preload required through NODE_OPTIONS, as the runner container's NODE_OPTIONS does, and return what it reports as the default attempt timeout."""
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / PRELOAD_FILE
+            path.write_text(preload)
+            completed = subprocess.run(["node", "-e", "console.log(require('net').getDefaultAutoSelectFamilyAttemptTimeout())"], env={**os.environ, "NODE_OPTIONS": f"--require={path}"}, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        return completed.stdout.strip()
 
     def test_the_role_renders_the_capabilities_into_the_release_values_and_the_hook_configmap(self) -> None:
         rendered = self.render({"max_runners": 3, "capabilities": ["node", "terraform", "git-identity"]})
@@ -472,7 +484,7 @@ class RenderedValuesTest(unittest.TestCase):
         self.assertEqual(values["maxRunners"], 3)
         self.assertEqual([container["name"] for container in values["template"]["spec"]["initContainers"]], ["capability-node", "capability-terraform"])
         self.assertEqual(runner(values)["command"], ["/home/runner/run.sh"])
-        self.assertEqual({variable["name"]: variable["value"] for variable in runner(values)["env"]}, {"RUNNER_TOOL_CACHE": TOOL_CACHE, "ACTIONS_RUNNER_HOOK_JOB_STARTED": f"{HOOKS_DIR}/job-started.sh", **NODE_OPTIONS_ENV})
+        self.assertEqual({variable["name"]: variable["value"] for variable in runner(values)["env"]}, {"RUNNER_TOOL_CACHE": TOOL_CACHE, "ACTIONS_RUNNER_HOOK_JOB_STARTED": f"{HOOKS_DIR}/job-started.sh"})
         job_started = rendered["job_started"]
         self.assertEqual(set(job_started), {"job-started.sh", "tool-paths", "1-git-identity.sh"})
         # The dispatcher comes from the role's own file (the file lookup drops its final newline).
@@ -504,17 +516,41 @@ class RenderedValuesTest(unittest.TestCase):
         self.assertEqual(dind["values"]["template"]["spec"]["volumes"], [tmpfs])
         self.assertNotIn("volumes", self.render({"max_runners": 1, "container_mode": "dind"})["values"]["template"]["spec"])
 
-    def test_a_profile_without_capabilities_renders_as_before(self) -> None:
+    def test_without_a_runner_environment_a_profile_without_capabilities_renders_as_before(self) -> None:
         rendered = self.render({"max_runners": 3, "container_mode": "dind"})
         self.assertEqual(rendered["job_started"], {})
         self.assertNotIn("initContainers", rendered["values"]["template"]["spec"])
-        self.assertEqual(runner(rendered["values"])["env"], [NODE_OPTIONS])
-        self.assertNotIn("env", runner(self.render({"max_runners": 3, "container_mode": "dind"}, {"github_runner_arc_runner_env": {}})["values"]))
+        self.assertNotIn("volumes", rendered["values"]["template"]["spec"])
+        self.assertNotIn("env", runner(rendered["values"]))
 
-    def test_the_role_sets_node_options_on_every_runner_container_after_the_capabilities_env(self) -> None:
-        values = self.render({"max_runners": 1, "capabilities": ["node", "git-identity"]})["values"]
+    def test_by_default_every_runner_container_requires_the_node_preload_from_the_hook_configmap(self) -> None:
+        rendered = self.render({"max_runners": 3, "container_mode": "dind"}, runner_env_default=True)
+        values = rendered["values"]
+        self.assertEqual(runner(values)["env"], [NODE_OPTIONS])
+        self.assertEqual(values["template"]["spec"]["volumes"], [{"name": "job-started-hooks", "configMap": {"name": CONFIGMAP, "defaultMode": 0o444, "items": [{"key": PRELOAD_FILE, "path": PRELOAD_FILE}]}}])
+        self.assertEqual(runner(values)["volumeMounts"], [{"name": "job-started-hooks", "mountPath": HOOKS_DIR, "readOnly": True}])
+        self.assertEqual(set(rendered["job_started"]), {PRELOAD_FILE})
+        self.assertEqual(self.attempt_timeout_under_the_preload(rendered["job_started"][PRELOAD_FILE]), "2000")
+
+    def test_the_preload_sets_the_attempt_timeout_the_role_is_given(self) -> None:
+        rendered = self.render({"max_runners": 1}, {"github_runner_arc_node_autoselection_attempt_timeout_ms": 5000}, runner_env_default=True)
+        self.assertEqual(self.attempt_timeout_under_the_preload(rendered["job_started"][PRELOAD_FILE]), "5000")
+
+    def test_with_capabilities_the_preload_shares_their_hook_configmap_and_mount(self) -> None:
+        rendered = self.render({"max_runners": 1, "capabilities": ["node", "git-identity"]}, runner_env_default=True)
+        values = rendered["values"]
         self.assertEqual([variable["name"] for variable in runner(values)["env"]], ["RUNNER_TOOL_CACHE", "ACTIONS_RUNNER_HOOK_JOB_STARTED", "NODE_OPTIONS"])
         self.assertEqual(runner(values)["env"][-1], NODE_OPTIONS)
+        [hooks] = [volume for volume in values["template"]["spec"]["volumes"] if volume["name"] == "job-started-hooks"]
+        self.assertEqual([item["key"] for item in hooks["configMap"]["items"]], ["job-started.sh", "1-git-identity.sh", PRELOAD_FILE])
+        self.assertEqual([mount["name"] for mount in runner(values)["volumeMounts"]].count("job-started-hooks"), 1)
+        self.assertEqual(set(rendered["job_started"]), {"job-started.sh", "1-git-identity.sh", PRELOAD_FILE})
+
+    def test_a_runner_environment_that_does_not_require_the_preload_does_not_mount_it(self) -> None:
+        rendered = self.render({"max_runners": 1}, {"github_runner_arc_runner_env": {"EXTRA": "1"}})
+        self.assertEqual(runner(rendered["values"])["env"], [{"name": "EXTRA", "value": "1"}])
+        self.assertNotIn("volumes", rendered["values"]["template"]["spec"])
+        self.assertEqual(rendered["job_started"], {})
 
     def test_a_values_files_own_node_options_wins_over_the_roles_default(self) -> None:
         with tempfile.TemporaryDirectory() as work:

@@ -1,5 +1,5 @@
 ---
-# Renders one scale-set profile's Helm values on the control node, with `profile` (the expanded profile from plugins/filter/arc.py) and `org` (its org entry) set by the includer: the profile's values file (or the role's default template), the role's own overlay merged over it, then the profile's capabilities added (plugins/filter/arc.py's arc_capability_pod), then, with the registry cache on, its Docker daemon pointed at the cache (arc_registry_cache_pod), then, with the profile's capability store on, the dind sidecar's copy of the runner's externals moved into the store (arc_capability_store_externals), with the profile's work_volume_medium set, the runner's work volume put on that medium (arc_work_volume), and last github_runner_arc_runner_env added to the runner container's env (arc_runner_env). Sets github_runner_arc_scale_set_values, the release's values, github_runner_arc_job_started_data, the job-started ConfigMap's data (empty when the profile needs none), github_runner_arc_registry_cache_wired, whether the profile's pods use the registry cache, and github_runner_arc_registry_cache_data, the data of the registry cache ConfigMap they then mount. Included by install_scale_set_profile.yml, and by tests/capabilities/render.yml so the tests render exactly what the role installs.
+# Renders one scale-set profile's Helm values on the control node, with `profile` (the expanded profile from plugins/filter/arc.py) and `org` (its org entry) set by the includer: the profile's values file (or the role's default template), the role's own overlay merged over it, then the profile's capabilities added (plugins/filter/arc.py's arc_capability_pod) with the Node preload beside them in the job-started ConfigMap (arc_node_preload), then, with the registry cache on, its Docker daemon pointed at the cache (arc_registry_cache_pod), then, with the profile's capability store on, the dind sidecar's copy of the runner's externals moved into the store (arc_capability_store_externals), with the profile's work_volume_medium set, the runner's work volume put on that medium (arc_work_volume), and last github_runner_arc_runner_env added to the runner container's env (arc_runner_env). Sets github_runner_arc_scale_set_values, the release's values, github_runner_arc_job_started_data, the job-started ConfigMap's data (empty when the profile needs none), github_runner_arc_registry_cache_wired, whether the profile's pods use the registry cache, and github_runner_arc_registry_cache_data, the data of the registry cache ConfigMap they then mount. Included by install_scale_set_profile.yml, and by tests/capabilities/render.yml so the tests render exactly what the role installs.
 
 - name: Set the capability store settings for {{ profile.label }}
   ansible.builtin.set_fact:
@@ -36,15 +36,29 @@
     msg: "{{ github_runner_arc_capability_render.errors | map('regex_replace', '^', profile.label ~ ': ') | list }}"
   when: github_runner_arc_capability_render.errors | length > 0
 
+# The preload goes into the capabilities' job-started ConfigMap, and into the volume that mounts it when they have one, so a profile gets one ConfigMap and one mount whatever it carries. It is rendered only while github_runner_arc_runner_env names its path, the only thing that loads it.
+- name: Add the Node preload to the job-started hook data for {{ profile.label }}
+  ansible.builtin.set_fact:
+    github_runner_arc_node_preload_render: >-
+      {{
+        github_runner_arc_capability_render['values'] | exadev.github_runner.arc_node_preload(
+          github_runner_arc_capability_render.hooks | combine({'job-started.sh': lookup('ansible.builtin.file', 'job-started.sh')})
+          if github_runner_arc_capability_render.hooks | length > 0 else {},
+          lookup('ansible.builtin.template', 'node-autoselection.cjs.j2')
+          if github_runner_arc_runner_env.values() | select('search', github_runner_arc_node_preload_path | regex_escape) | list | length > 0 else none,
+          github_runner_arc_job_started_hooks_dir, github_runner_arc_job_started_configmap, github_runner_arc_node_preload_file)
+      }}
+
+- name: Fail when the values cannot carry the Node preload for {{ profile.label }}
+  ansible.builtin.fail:
+    msg: "{{ github_runner_arc_node_preload_render.errors | map('regex_replace', '^', profile.label ~ ': ') | list }}"
+  when: github_runner_arc_node_preload_render.errors | length > 0
+
 - name: Keep the rendered values and job-started hook data for {{ profile.label }}
   ansible.builtin.set_fact:
-    github_runner_arc_scale_set_values: "{{ github_runner_arc_capability_render['values'] }}"
-    # The dispatcher the runner runs comes from the role's own file, beside the profile's tool paths and hook scripts.
-    github_runner_arc_job_started_data: >-
-      {{
-        github_runner_arc_capability_render.hooks | combine({'job-started.sh': lookup('ansible.builtin.file', 'job-started.sh')})
-        if github_runner_arc_capability_render.hooks | length > 0 else {}
-      }}
+    github_runner_arc_scale_set_values: "{{ github_runner_arc_node_preload_render['values'] }}"
+    # The dispatcher the runner runs comes from the role's own file, beside the profile's tool paths and hook scripts; the Node preload sits beside them.
+    github_runner_arc_job_started_data: "{{ github_runner_arc_node_preload_render.data }}"
 
 # Last, so a dind container the chart's dind mode would have built is written out after the capabilities' init containers are added, and is put ahead of them as the chart puts it. With the cache off the values are left exactly as rendered above.
 - name: Point the Docker daemon at the registry cache for {{ profile.label }}

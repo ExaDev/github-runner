@@ -495,7 +495,10 @@ argument_specs:
         description: activeDeadlineSeconds on every runner pod, counted from the pod's start. Unset leaves the runner pods without one.
       github_runner_arc_runner_env:
         type: dict
-        description: Variables added to every scale set's runner container, a mapping of variable name to string. A name the runner container already sets in the rendered values (the values file's own, or one the role adds) keeps its value. Names the role sets itself (the capabilities' and the registry cache's) are refused. Defaults to NODE_OPTIONS=--network-family-autoselection-attempt-timeout=2000; {} adds none.
+        description: Variables added to every scale set's runner container, a mapping of variable name to string. A name the runner container already sets in the rendered values (the values file's own, or one the role adds) keeps its value. Names the role sets itself (the capabilities' and the registry cache's) are refused. Defaults to NODE_OPTIONS=--require=<the Node preload's path>, which mounts the preload from the job-started ConfigMap; {} adds none.
+      github_runner_arc_node_autoselection_attempt_timeout_ms:
+        type: int
+        description: The per-address connect attempt timeout, in milliseconds, that the Node preload sets with net.setDefaultAutoSelectFamilyAttemptTimeout, from 10 to 2147483647. Default 2000.
       github_runner_arc_autoscaler_usable_budget_gi:
         type: int
         description: Memory runner pods may use across every node. Required for an autoscaled profile.

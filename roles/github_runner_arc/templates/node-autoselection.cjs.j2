@@ -1,0 +1,7 @@
+{# The runner container's default NODE_OPTIONS requires this file (see github_runner_arc_runner_env in defaults/main.yml), so it runs before the main module of every Node process a job starts, whichever Node release that is. #}
+'use strict';
+// Raises Node's per-address connect attempt timeout in network family autoselection from its default of 250 ms. The setter exists from Node 18.18.0 and 19.8.0; an older Node has no autoselection to tune, so the file does nothing there rather than throw and stop the process.
+const net = require('net');
+if (typeof net.setDefaultAutoSelectFamilyAttemptTimeout === 'function') {
+  net.setDefaultAutoSelectFamilyAttemptTimeout({{ github_runner_arc_node_autoselection_attempt_timeout_ms | int }});
+}
