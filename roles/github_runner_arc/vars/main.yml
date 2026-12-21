@@ -82,6 +82,8 @@ github_runner_arc_scale_set_namespace_labels:
   app.kubernetes.io/component: runner-scale-set
   app.kubernetes.io/part-of: github-runner
   app.kubernetes.io/managed-by: exadev.github_runner
+# The label every runner pod carries naming its scope (plugins/filter/arc.py's arc_scope_label_value), which the anti-affinity term github_runner_arc_runner_spread adds selects them by, across every scale set of the scope.
+github_runner_arc_runner_scope_label: github-runner.exadev/scope
 github_runner_arc_scale_set_release_annotation: github-runner.exadev/scale-set-release
 
 # The chart every scale-set release is installed from, as `helm list` names it before the version. A departed namespace holding a release of any other chart, the controller's among them, is refused.

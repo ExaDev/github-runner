@@ -501,6 +501,11 @@ argument_specs:
       github_runner_arc_runner_active_deadline_seconds:
         type: int
         description: activeDeadlineSeconds on every runner pod, counted from the pod's start. Unset leaves the runner pods without one.
+      github_runner_arc_runner_spread:
+        type: str
+        choices: [preferred, required, none]
+        default: preferred
+        description: How the runner pods of one scope are kept apart on the nodes, across every scale set of the scope as well as within one, by a pod anti-affinity term on the node's hostname against every runner pod carrying the scope's label in the role's scale-set namespaces. preferred scores it, so a pod goes to the node with the fewest of its scope's runner pods among those with room; required allows at most one runner pod of a scope on a node, leaving the rest Pending, which the autoscaler answers by lowering the whole pool; none adds neither the label nor the term.
       github_runner_arc_runner_env:
         type: dict
         description: Variables added to every scale set's runner container, a mapping of variable name to string. A name the runner container already sets in the rendered values (the values file's own, or one the role adds) keeps its value. Names the role sets itself (the capabilities' and the registry cache's) are refused. Defaults to NODE_OPTIONS=--require=<the Node preload's path>, which mounts the preload from the job-started ConfigMap; {} adds none.
