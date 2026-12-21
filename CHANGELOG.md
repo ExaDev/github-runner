@@ -1,3 +1,16 @@
+## [3.19.0](https://github.com/ExaDev/github-runner/compare/v3.18.0...v3.19.0) (2026-12-21)
+
+### Features
+
+* **arc:** set a runner container environment default on every scale set ([8061ea0](https://github.com/ExaDev/github-runner/commit/8061ea00efe7bbb430e48f95799d5bb0b31e3bb9))
+
+### Bug Fixes
+
+* **arc:** create every ConfigMap the runner pods mount from one list ([64a2a11](https://github.com/ExaDev/github-runner/commit/64a2a11766ee57fcd795389378c57fd0fe0ba67f))
+* **arc:** require a Node preload instead of setting the autoselection flag ([4c35dfb](https://github.com/ExaDev/github-runner/commit/4c35dfb30dcce79d00141faa8a2264f56e96e4d1))
+* retry a refused connection as until sees it on ansible-core 2.19+ ([43ab105](https://github.com/ExaDev/github-runner/commit/43ab105dbb45c7a9bc0f9426e85413bf41b9ff6a))
+* ride out a restart of the k3s server a run talks to ([9daeb5d](https://github.com/ExaDev/github-runner/commit/9daeb5d01c996d30460c31e6d64b1be0b5948a99))
+
 ## [3.18.0](https://github.com/ExaDev/github-runner/compare/v3.17.3...v3.18.0) (2026-12-21)
 
 ### Features
