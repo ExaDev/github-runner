@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Integration test for the ARC role's registry cache: in a kind cluster it installs the cache's resources as the role renders them (tests/registry_cache/render.yml), for Docker Hub, ghcr.io and a private registry that needs a login (an in-cluster registry with basic auth, whose credential the cache reads from a Secret), and starts a pod from the chart's runner pod template as the role renders a Docker-in-Docker profile with the cache on (tests/capabilities/render.yml). The pod's step pulls from all three registries with docker pull and builds through a docker-container builder created as docker/setup-buildx-action creates one, without logging in anywhere, and the cache's own access logs must show each pull. The cache is then scaled to nothing and a second pod must still pull and build from the public registries, directly.
+# Integration test for the ARC role's registry cache: in a kind cluster it installs the cache's resources as the role renders them (tests/registry_cache/render.yml), for Docker Hub, ghcr.io and a private registry that needs a login (an in-cluster registry with basic auth, whose credential the cache reads from a Secret), and starts a pod from the chart's runner pod template as the role renders a Docker-in-Docker profile with the cache on (tests/capabilities/render.yml), with the ConfigMaps the role creates for it. The pod's step pulls from all three registries with docker pull and builds through a docker-container builder created as docker/setup-buildx-action creates one, without logging in anywhere, and the cache's own access logs must show each pull. The cache is then scaled to nothing and a second pod must still pull and build from the public registries, directly.
 #
 # Usage: tests/registry_cache/run.sh. Needs Docker, kind, kubectl, helm, python3 with PyYAML, and ansible-playbook (ANSIBLE_PLAYBOOK overrides which); reaches the network for the chart, the images and the registries. GRTEST_SCALESET_CHART_VERSION pins the scale-set chart and the controller chart its CRDs come from (default: the latest). Creates a kind cluster named grtest-registry-cache and removes it on exit unless GRTEST_KEEP=1.
 set -euo pipefail
@@ -130,8 +130,9 @@ export ANSIBLE_COLLECTIONS_PATH="$repo_root/playbooks/collections" ANSIBLE_LOCAL
 "$ansible_playbook" "$repo_root/tests/registry_cache/render.yml" -e "@$work/cache-extra.json" >/dev/null
 "$ansible_playbook" "$repo_root/tests/capabilities/render.yml" -e "@$work/values-extra.json" >/dev/null
 python3 -c 'import json, sys, yaml; yaml.safe_dump_all(json.load(open(sys.argv[1])), open(sys.argv[2], "w"))' "$work/cache.json" "$work/cache.yaml"
-python3 -c 'import json, sys, yaml; rendered = json.load(open(sys.argv[1])); assert rendered["registry_cache_wired"]; yaml.safe_dump(rendered["values"], open(sys.argv[2], "w")); yaml.safe_dump({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "registry-cache"}, "data": rendered["registry_cache_configmap"]}, open(sys.argv[3], "w"))' \
-  "$work/rendered.json" "$work/values.yaml" "$work/configmap.yaml"
+# Every ConfigMap the role creates for the profile's pods (the registry cache's, and the job-started one holding the Node preload the role's NODE_OPTIONS requires), under the role's condition: those with data.
+python3 -c 'import json, sys, yaml; rendered = json.load(open(sys.argv[1])); assert rendered["registry_cache_wired"]; yaml.safe_dump(rendered["values"], open(sys.argv[2], "w")); yaml.safe_dump_all([{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": configmap["name"]}, "data": configmap["data"]} for configmap in rendered["configmaps"] if configmap["data"]], open(sys.argv[3], "w"))' \
+  "$work/rendered.json" "$work/values.yaml" "$work/configmaps.yaml"
 # The cache runs at the platform's priority, whose class the role creates before installing anything (tasks/install_priority_class.yml).
 kubectl create priorityclass "$(sed -n 's/^github_runner_arc_platform_priority_class_name: "\(.*\)"$/\1/p' "$repo_root/roles/github_runner_arc/defaults/main.yml")" --value=1000000 >/dev/null
 kubectl create namespace "$cache_namespace" >/dev/null
@@ -158,7 +159,7 @@ helm pull "$charts/gha-runner-scale-set-controller" "${version_flag[@]}" --untar
 kubectl apply --server-side -f "$work/controller/gha-runner-scale-set-controller/crds/" >/dev/null
 kubectl wait --for condition=established --timeout=60s crd/autoscalingrunnersets.actions.github.com >/dev/null
 kubectl apply --dry-run=server -n "$namespace" -f "$work/autoscalingrunnerset.yaml" >/dev/null || fail "the API server rejected the rendered AutoscalingRunnerSet"
-kubectl -n "$namespace" apply -f "$work/configmap.yaml" >/dev/null
+kubectl -n "$namespace" apply -f "$work/configmaps.yaml" >/dev/null
 
 # run_pod <name> <step>: starts a pod from the chart's runner pod template with the runner's command replaced by the step, and waits for it to finish.
 run_pod() {

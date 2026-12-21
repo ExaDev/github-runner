@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 ROOT = Path(__file__).resolve().parents[2]
 PLUGIN = ROOT / "plugins" / "filter" / "arc.py"
@@ -286,7 +286,7 @@ class RenderedValuesTest(unittest.TestCase):
             "dind": {"minRunners": 0, "maxRunners": 3, "containerMode": {"type": "dind"}, "template": {"spec": {"containers": [{"name": "runner", "command": ["/home/runner/run.sh"]}], "nodeSelector": {}}}},
             "default": {"minRunners": 0, "maxRunners": 2, "template": {"spec": {"containers": [{"name": "runner", "command": ["/home/runner/run.sh"]}], "nodeSelector": {}}}},
         }
-        profiles = {"dind": {"max_runners": 3, "container_mode": "dind"}, "default": {"max_runners": 2}}
+        profiles: dict[str, dict[str, Any]] = {"dind": {"max_runners": 3, "container_mode": "dind"}, "default": {"max_runners": 2}}
         for case, profile in profiles.items():
             for settings in ({}, {"github_runner_arc_registry_cache_enabled": False, "github_runner_arc_registry_cache_registries": REGISTRIES}):
                 with self.subTest(case, settings=bool(settings)):
@@ -385,6 +385,44 @@ class InstalledCacheTest(unittest.TestCase):
                 calls = self.install(*flags, github_runner_arc_registry_cache_enabled=True, github_runner_arc_registry_cache_registries=[{"name": "ghcr", "host": "ghcr.io"}])
                 applied = [call["definition"]["kind"] for call in calls if call["apply"]]
                 self.assertEqual(applied, ["ConfigMap", "PersistentVolumeClaim", "Deployment", "Service", "NetworkPolicy"])
+
+
+def configmap_references(spec: dict[str, Any]) -> list[tuple[str, list[str]]]:
+    """Return every ConfigMap a pod spec's volumes reference, plain or projected, as (name, the keys its items select)."""
+    sources = [volume["configMap"] for volume in spec.get("volumes", []) if "configMap" in volume]
+    sources += [source["configMap"] for volume in spec.get("volumes", []) if "projected" in volume for source in volume["projected"]["sources"] if "configMap" in source]
+    return [(source["name"], [item["key"] for item in source.get("items", [])]) for source in sources]
+
+
+class RenderedConfigMapsTest(unittest.TestCase):
+    """The runner pods mount only ConfigMaps the role creates for them: every ConfigMap volume in the rendered values names one in github_runner_arc_scale_set_configmaps with data (install_scale_set_profile.yml creates exactly those), holding every key the volume selects, and the role creates none the pods do not mount. A pod mounting a ConfigMap that does not exist never leaves PodInitializing."""
+
+    PROFILES: ClassVar[dict[str, dict[str, Any]]] = {
+        "default": {"max_runners": 1},
+        "dind": {"max_runners": 1, "container_mode": "dind"},
+        "dind with capabilities": {"max_runners": 1, "container_mode": "dind", "capabilities": ["node", "git-identity"]},
+    }
+    # The role's runner environment is left at its default (the Node preload) unless a case sets it.
+    SETTINGS: ClassVar[dict[str, dict[str, Any]]] = {
+        "registry cache on": {"github_runner_arc_registry_cache_enabled": True, "github_runner_arc_registry_cache_registries": REGISTRIES},
+        "registry cache off": {},
+        "registry cache on, no runner environment": {"github_runner_arc_registry_cache_enabled": True, "github_runner_arc_registry_cache_registries": REGISTRIES, "github_runner_arc_runner_env": {}},
+    }
+    CATALOGUE: ClassVar[dict[str, Any]] = {"node": {"image": "ghcr.io/example/toolcache-node:22.11.0", "path": "node/22.11.0/bin"}, "git-identity": {"job_started_hook": "git config --global user.name example\n"}}
+
+    def test_every_mounted_configmap_is_one_the_role_creates_with_the_keys_it_selects(self) -> None:
+        for profile_name, profile in self.PROFILES.items():
+            for settings_name, settings in self.SETTINGS.items():
+                with self.subTest(profile_name, settings=settings_name):
+                    completed = run_playbook(RENDER_VALUES, {"profile": expanded(profile), "org": {"name": "Example", "image": RUNNER_IMAGE}, "github_runner_arc_capabilities": self.CATALOGUE, **settings})
+                    self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+                    rendered: dict[str, Any] = completed.rendered  # type: ignore[attr-defined]
+                    created = {configmap["name"]: configmap["data"] for configmap in rendered["configmaps"] if configmap["data"]}
+                    references = configmap_references(rendered["values"]["template"]["spec"])
+                    for name, keys in references:
+                        self.assertIn(name, created, f"a volume mounts ConfigMap {name}, which the role does not create")
+                        self.assertEqual([key for key in keys if key not in created[name]], [], f"a volume selects keys ConfigMap {name} does not hold")
+                    self.assertEqual(set(created) - {name for name, _ in references}, set(), "the role creates ConfigMaps no runner pod mounts")
 
 
 if __name__ == "__main__":
