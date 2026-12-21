@@ -17,6 +17,8 @@ controller_namespace=grtest-arc-systems
 runner_namespace=grtest-arc-runners
 work="$(mktemp -d "${TMPDIR:-/tmp}/grtest-arc-upgrade.XXXXXX")"
 export KUBECONFIG="$work/kubeconfig"
+# The role's CRD task retries a transient failure through the collection's own test (exadev.github_runner.k8s_api_transient), so the collection is put ahead of wherever kubernetes.core is installed.
+export ANSIBLE_COLLECTIONS_PATH="$repo_root/playbooks/collections:${ANSIBLE_COLLECTIONS_PATH:-$HOME/.ansible/collections:/usr/share/ansible/collections}"
 
 log() { echo "==> $*"; }
 fail() {
