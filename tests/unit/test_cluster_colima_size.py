@@ -533,13 +533,13 @@ class ColimaSizeRoleTest(unittest.TestCase):
         self.assertEqual(self.mutating(), [])
 
     def test_another_server_whose_k3s_has_only_just_started_refuses_before_anything_changes(self) -> None:
-        # Ready and a healthy etcd lag a restart, so a server that restarted a minute ago passes both.
+        # Ready and a healthy etcd lag a restart, so a server that restarted a minute ago passes both. The age printed depends on how long the run takes to reach the check, so only its form is matched.
         self.write("started-server3", (datetime.now(timezone.utc) - timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%S.%f000Z"))
         result = self.run_role(limit="server1", github_runner_cluster_colima_memory_gib=8)
         self.assertNotEqual(result.returncode, 0)
         text = " ".join(result.stdout.split())
         self.assertIn("Not resizing the Colima VM of server1", text)
-        self.assertRegex(text, r"server server3's k3s last started at \S+, 1m[0-2]s before this check, within the stability window of 15m0s \(0 restarts recorded on its host\)")
+        self.assertRegex(text, r"server server3's k3s last started at \S+, \d+m\d+s before this check, within the stability window of 15m0s \(0 restarts recorded on its host\)")
         self.assertEqual(self.mutating(), [])
 
     def test_check_mode_reports_the_resize_and_changes_nothing(self) -> None:

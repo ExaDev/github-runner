@@ -228,7 +228,7 @@ class ServerRecreateCheckTest(RoleTestCase):
                 self.assertNotEqual(result.returncode, 0)
                 text = " ".join(result.stdout.split())
                 self.assertIn("Not recreating node1-k3s on node1 (the running container's Compose configuration hash", text)
-                self.assertRegex(text, r"server node3's k3s last started at \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ, 12m3[7-9]s before this check, within the stability window of 15m0s \(61 restarts recorded on its host\)")
+                self.assertRegex(text, r"server node3's k3s last started at \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ, 1[2-4]m\d+s before this check, within the stability window of 15m0s \(61 restarts recorded on its host\)")
                 self.assertIn("Nothing was changed.", text)
                 self.assertNotIn("node2's k3s", text)
         # The start was read on node3's own host, as every server's is.
