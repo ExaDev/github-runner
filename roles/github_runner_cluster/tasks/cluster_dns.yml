@@ -1,7 +1,25 @@
 ---
-# Spreads the cluster's DNS over several nodes, off the etcd voters where it can (plugins/filter/cluster_dns.py), from the host that waits for the nodes, once they are Ready. k3s runs CoreDNS as one replica by default, so every pod's name lookups hung on one node, and on a voter that node's container restarts with every lost leader election, taking the pod with it. Each replica forwards through its own node's resolver, so no one host's resolver serves every pod either. Then waits for the pods to be where the patch puts them, moving a pod the scheduler left on a voter, and fails the run while they are not.
+# Spreads the cluster's DNS over several nodes, off the etcd voters where it can (plugins/filter/cluster_dns.py), from the host that waits for the nodes, once they are Ready. k3s runs CoreDNS as one replica by default, so every pod's name lookups hung on one node, and on a voter that node's container restarts with every lost leader election, taking the pod with it. Each replica forwards through its own node's resolver, so no one host's resolver serves every pod either. While github_runner_cluster_dns_filter_external_aaaa is on, CoreDNS also answers AAAA queries for names outside the cluster with no records, through the role's key of k3s's coredns-custom ConfigMap. Then waits for the pods to be where the patch puts them, moving a pod the scheduler left on a voter, and fails the run while they are not.
 
-- name: Give k3s's CoreDNS Deployment its replicas and their placement
+- name: Decide the role's key of k3s's coredns-custom ConfigMap
+  ansible.builtin.set_fact:
+    github_runner_cluster_dns_custom: "{{ github_runner_cluster_dns_filter_external_aaaa | bool | exadev.github_runner.cluster_dns_custom }}"
+
+- name: Write or remove the role's key of k3s's coredns-custom ConfigMap
+  # Present creates the ConfigMap when it is missing and otherwise merges the key in, leaving any other key alone; patched removes the key (a JSON merge patch reads null as a removal) and, when the ConfigMap is missing, only warns, as kubernetes.core's patched state does. k3s's manifest does not declare the ConfigMap, so k3s's reapply of its manifest never touches it.
+  kubernetes.core.k8s:
+    kubeconfig: "{{ github_runner_cluster_kubeconfig_path }}"
+    state: "{{ 'present' if github_runner_cluster_dns_filter_external_aaaa | bool else 'patched' }}"
+    merge_type: merge
+    definition:
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: coredns-custom
+        namespace: kube-system
+      data: "{{ github_runner_cluster_dns_custom }}"
+
+- name: Give k3s's CoreDNS Deployment its replicas, their placement and the digest of the role's configuration
   kubernetes.core.k8s:
     kubeconfig: "{{ github_runner_cluster_kubeconfig_path }}"
     state: patched
@@ -10,7 +28,7 @@
     kind: Deployment
     namespace: kube-system
     name: coredns
-    definition: "{{ github_runner_cluster_dns_replicas | exadev.github_runner.cluster_dns_patch }}"
+    definition: "{{ github_runner_cluster_dns_replicas | exadev.github_runner.cluster_dns_patch(github_runner_cluster_dns_custom) }}"
 
 - name: Start the wait for the cluster's DNS pods
   ansible.builtin.set_fact:

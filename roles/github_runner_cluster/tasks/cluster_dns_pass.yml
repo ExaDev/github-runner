@@ -1,5 +1,5 @@
 ---
-# One pass of the wait in tasks/cluster_dns.yml (github_runner_cluster_dns_pass counts from 0): reads the coredns Deployment, the DNS pods and the nodes afresh, says what is still wrong with where the pods run, and deletes at most one pod that sits on an etcd voter while a free non-voter could take it (plugins/filter/cluster_dns.py, cluster_dns_to_move), so that its ReplicaSet's replacement is placed off the voter. Every read is a module, which runs on this host, where github_runner_cluster_kubeconfig_path is; a lookup would run on the controller. The reads change nothing, so they run under --check too, where the module's own check mode keeps the deletion to a report. Skipped whole once an earlier pass found the pods placed: the include's loop decides every pass before the first runs, so the condition has to be read here.
+# One pass of the wait in tasks/cluster_dns.yml (github_runner_cluster_dns_pass counts from 0): reads the coredns Deployment, the DNS pods and the nodes afresh, says what is still wrong with where the pods run (a rollout not yet finished included), and deletes at most one pod that sits on an etcd voter while a free non-voter could take it (plugins/filter/cluster_dns.py, cluster_dns_to_move), so that its ReplicaSet's replacement is placed off the voter. Every read is a module, which runs on this host, where github_runner_cluster_kubeconfig_path is; a lookup would run on the controller. The reads change nothing, so they run under --check too, where the module's own check mode keeps the deletion to a report. Skipped whole once an earlier pass found the pods placed: the include's loop decides every pass before the first runs, so the condition has to be read here.
 
 - name: Read where the cluster's DNS runs and move one pod off an etcd voter
   when: not github_runner_cluster_dns_placed
@@ -35,7 +35,7 @@
       ansible.builtin.set_fact:
         github_runner_cluster_dns_problems: >-
           {{ github_runner_cluster_dns_pods.resources
-             | exadev.github_runner.cluster_dns_problems(github_runner_cluster_dns_nodes.resources, github_runner_cluster_dns_replicas) }}
+             | exadev.github_runner.cluster_dns_problems(github_runner_cluster_dns_nodes.resources, github_runner_cluster_dns_deployment.resources, github_runner_cluster_dns_replicas) }}
         github_runner_cluster_dns_to_move: >-
           {{ github_runner_cluster_dns_pods.resources
              | exadev.github_runner.cluster_dns_to_move(github_runner_cluster_dns_nodes.resources, github_runner_cluster_dns_deployment.resources, github_runner_cluster_dns_replicas) }}
