@@ -891,6 +891,16 @@ class AutoscalerTest(unittest.TestCase):
         preferring = {**taint, "effect": "PreferNoSchedule"}
         self.assertIn("ceiling=5 ", self.ceiling_poll(nodes=[self.LARGE, {**self.SMALL, "taints": [preferring]}]).stdout)
 
+    def test_a_node_the_role_taints_for_the_pooled_profiles_counts_only_when_they_tolerate_it(self) -> None:
+        # An etcd voter given the role's owned taint (github_runner_arc_node_taints) so that only the pooled profiles' runner pods run there.
+        owned = {"key": "node-taint.github-runner.exadev.com/pooled-only", "value": "true", "effect": "NoSchedule"}
+        voter = {**self.SMALL, "taints": [owned]}
+        self.assertIn("ceiling=4 ", self.ceiling_poll(nodes=[self.LARGE, voter]).stdout)
+        tolerant = {**self.ELIGIBLE_TEMPLATE, "tolerations": [{"key": owned["key"], "operator": "Exists", "effect": "NoSchedule"}]}
+        self.assertIn("ceiling=5 ", self.ceiling_poll(nodes=[self.LARGE, voter], template=tolerant).stdout)
+        # Every pooled scale set must tolerate it, as validation requires them to share their tolerations.
+        self.assertIn("ceiling=4 ", self.ceiling_poll(nodes=[self.LARGE, voter], template=tolerant, templates={"ns-b": self.ELIGIBLE_TEMPLATE}).stdout)
+
     def test_every_pooled_template_must_be_placeable_on_a_counted_node(self) -> None:
         pinned = {**self.ELIGIBLE_TEMPLATE, "nodeSelector": {**self.ELIGIBLE_SELECTOR, "kubernetes.io/hostname": "a"}}
         self.assertIn("ceiling=4 ", self.ceiling_poll(templates={"ns-b": pinned}).stdout)

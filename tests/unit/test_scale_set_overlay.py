@@ -73,6 +73,15 @@ def render_controller(**role_vars: Any) -> dict[str, Any]:
         return rendered or {}
 
 
+class OwnedTaintTest(unittest.TestCase):
+    def test_a_pooled_profile_tolerating_the_roles_own_taint_gives_it_to_its_runner_pods_and_not_its_listener(self) -> None:
+        # The voter github_runner_arc_node_taints keeps for the pooled profiles: their runner pods go there, their listener stays off it.
+        owned = {"key": "node-taint.github-runner.exadev.com/pooled-only", "value": "true", "effect": "NoSchedule"}
+        overlay = render(expanded({"suffix": "", "values_file": "v.yaml", "autoscale": True, "tolerations": [{"key": owned["key"], "operator": "Exists", "effect": "NoSchedule"}]}), github_runner_arc_node_label_key=ELIGIBLE)
+        self.assertTrue(arc._tolerates(overlay["template"]["spec"]["tolerations"], owned))
+        self.assertFalse(arc._tolerates(overlay["listenerTemplate"]["spec"].get("tolerations", []), owned))
+
+
 class ControllerTest(unittest.TestCase):
     def test_the_controller_runs_under_the_platform_priority_class_only_when_asked(self) -> None:
         self.assertEqual(render_controller(github_runner_arc_control_pods_priority_enabled=True)["priorityClassName"], "github-runner-platform")
