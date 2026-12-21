@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import socket
 import subprocess
 import tempfile
@@ -262,6 +263,21 @@ class LoopRetryTest(unittest.TestCase):
 
 
 UNTIL = "{register} is not failed or {register} is not exadev.github_runner.k8s_api_transient"
+POLL_UNTIL = "(" + UNTIL + ") and ({register} is failed or "
+# helm's subcommands that never reach a cluster: show reads a chart, version the client.
+HELM_CLIENT_ONLY = ("show", "version")
+
+
+def calls_the_api(task: dict[str, Any]) -> bool:
+    """Whether a task calls a Kubernetes API: a kubernetes.core module, or helm run as a command with a subcommand that reaches the cluster."""
+    if any(key.startswith("kubernetes.core.") for key in task):
+        return True
+    command = task.get("ansible.builtin.command")
+    argv = command.get("argv") if isinstance(command, dict) else None
+    if isinstance(argv, str):
+        # A templated argv: its first two quoted words are the program and the subcommand.
+        argv = re.findall(r"'([^']+)'", argv)[:2]
+    return isinstance(argv, list) and len(argv) > 1 and argv[0] == "helm" and argv[1] not in HELM_CLIENT_ONLY
 
 
 def tasks_in(path: Path) -> list[dict[str, Any]]:
@@ -281,22 +297,32 @@ def tasks_in(path: Path) -> list[dict[str, Any]]:
 
 
 class WiringTest(unittest.TestCase):
-    def test_every_looping_kubernetes_core_task_retries_transient_failures_and_only_those(self) -> None:
-        files = [*sorted((ARC / "tasks").glob("*.yml")), CLUSTER / "tasks" / "wait_for_nodes.yml"]
+    def test_every_call_either_role_makes_to_the_api_retries_transient_failures_and_only_those(self) -> None:
+        # Every kubernetes.core task, looping or not, and every helm command that reaches the cluster: a restart can begin after a phase's wait and before any one of them.
         checked = 0
-        for path in files:
-            prefix = "github_runner_arc" if path.is_relative_to(ARC) else "github_runner_cluster"
-            for task in tasks_in(path):
-                if not any(key.startswith("kubernetes.core.") for key in task) or "loop" not in task:
-                    continue
-                checked += 1
-                with self.subTest(file=path.name, task=task.get("name")):
-                    register = task.get("register")
-                    self.assertIsInstance(register, str)
-                    self.assertEqual(task.get("until"), UNTIL.format(register=register))
-                    self.assertEqual(task.get("retries"), f"{{{{ {prefix}_api_retries }}}}")
-                    self.assertEqual(task.get("delay"), f"{{{{ {prefix}_api_delay }}}}")
-        self.assertGreater(checked, 30)
+        for role, prefix in ((ARC, "github_runner_arc"), (CLUSTER, "github_runner_cluster")):
+            for path in sorted((role / "tasks").rglob("*.yml")):
+                for task in tasks_in(path):
+                    if not calls_the_api(task):
+                        continue
+                    checked += 1
+                    with self.subTest(file=str(path.relative_to(role)), task=task.get("name")):
+                        register = task.get("register")
+                        self.assertIsInstance(register, str)
+                        until = task.get("until")
+                        # A task that polls for a condition stops on a non-transient failure too, and otherwise once it succeeds with the condition met.
+                        self.assertTrue(until == UNTIL.format(register=register) or str(until).startswith(POLL_UNTIL.format(register=register)), until)
+                        self.assertEqual(task.get("retries"), f"{{{{ {prefix}_api_retries }}}}")
+                        self.assertEqual(task.get("delay"), f"{{{{ {prefix}_api_delay }}}}")
+        self.assertGreater(checked, 90)
+
+    def test_neither_role_reads_the_api_through_a_lookup(self) -> None:
+        # A lookup runs on the controller and cannot take until, so it would get no retry; a k8s_info task reads the same and can.
+        for role in (ARC, CLUSTER):
+            for path in sorted(role.rglob("*")):
+                if path.is_file() and path.suffix in (".yml", ".yaml", ".j2"):
+                    with self.subTest(file=str(path.relative_to(ROOT))):
+                        self.assertIsNone(re.search(r"""(query|lookup)\(\s*['"]kubernetes\.core\.""", path.read_text()))
 
     def test_each_arc_phase_that_talks_to_the_cluster_starts_by_waiting_for_its_api(self) -> None:
         [install] = [task for task in yaml.safe_load((ARC / "tasks" / "main.yml").read_text()) if task.get("name") == "Install into the cluster"]
