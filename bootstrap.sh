@@ -66,7 +66,7 @@ jq -n \
         private_key: $org_private_key,
         image: env.RUNNER_IMAGE,
         scale_set_profiles: [
-          {suffix: "", autoscale: ((env.AUTOSCALER_USABLE_BUDGET_GI // "") != "")}
+          {suffix: "", autoscale: ((env.AUTOSCALER_FLOOR // "") != "")}
           + (if (env.RUNNER_VALUES_FILE // "") != "" then {values_file: env.RUNNER_VALUES_FILE} else {max_runners: env.RUNNER_MAX_RUNNERS} end)
         ]
       } + opt("repository"; "RUNNER_REPOSITORY")]
@@ -85,6 +85,7 @@ jq -n \
   + opt("github_runner_cluster_tailscale_version"; "TAILSCALE_VERSION")
   + opt("github_runner_cluster_compose_project"; "GITHUB_RUNNER_COMPOSE_PROJECT")
   + opt("github_runner_arc_autoscaler_usable_budget_gi"; "AUTOSCALER_USABLE_BUDGET_GI")
+  + opt("github_runner_arc_autoscaler_node_memory_reserve_mi"; "AUTOSCALER_NODE_MEMORY_RESERVE_MI")
   + opt("github_runner_arc_autoscaler_max_ceiling"; "AUTOSCALER_MAX_CEILING")
   + opt("github_runner_arc_autoscaler_floor"; "AUTOSCALER_FLOOR")
   + opt("github_runner_arc_autoscaler_dry_run"; "AUTOSCALER_DRY_RUN")

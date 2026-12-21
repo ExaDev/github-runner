@@ -4,7 +4,8 @@
 # Environment (provided by the Deployment - see roles/github_runner_arc/tasks/install_platform.yml):
 # - kubectl needs no KUBECONFIG here: running as a pod with a mounted ServiceAccount token, client-go auto-detects in-cluster config.
 # - AUTOSCALER_DRY_RUN: "true" computes and logs only, never patches
-# - AUTOSCALER_USABLE_BUDGET_GI: proven-safe memory budget for every pooled target's runner pods combined, across every node any of them can use
+# - AUTOSCALER_USABLE_BUDGET_GI: an optional upper bound, in GiB, on the memory budget for every pooled target's runner pods combined; empty means none. The budget itself is worked out every poll from the nodes (see USABLE_BUDGET_MIB below), and this only lowers it
+# - AUTOSCALER_NODE_MEMORY_RESERVE_MI: the memory, in MiB, kept back on each node from that budget for what runs outside its pods (default 1536)
 # - AUTOSCALER_MAX_CEILING: an optional upper bound on the pooled maxRunners total; empty means none. The ceiling itself is worked out every poll from the nodes (scripts/autoscaler-ceiling.jq), and this only lowers it
 # - AUTOSCALER_FLOOR: the combined floor every poll reverts the pooled total to under pressure; each Helm upgrade separately reverts its own target's maxRunners to that target's own values-file floor, which need not equal this combined figure divided evenly
 # - AUTOSCALER_RAISE_CONFIRM_POLLS: consecutive polls of confirmed headroom before raising
@@ -18,7 +19,11 @@ set -euo pipefail
 # The targets and the pool-specific figures have no defaults: they depend on the cluster, and the role always sets them.
 TARGETS_RAW="${AUTOSCALER_TARGETS:?AUTOSCALER_TARGETS must be set}"
 DRY_RUN="${AUTOSCALER_DRY_RUN:-true}"
-USABLE_BUDGET_GI="${AUTOSCALER_USABLE_BUDGET_GI:?AUTOSCALER_USABLE_BUDGET_GI must be set}"
+BUDGET_BOUND_GI="${AUTOSCALER_USABLE_BUDGET_GI:-}"
+case "$BUDGET_BOUND_GI" in *[!0-9]*) echo "AUTOSCALER_USABLE_BUDGET_GI must be empty or a whole number (got '$BUDGET_BOUND_GI')" >&2; exit 1 ;; esac
+# A k3s node's allocatable memory reserves nothing for k3s itself, containerd or the operating system, which take about 1.5GiB on the fleet's nodes beside their pods.
+NODE_MEMORY_RESERVE_MI="${AUTOSCALER_NODE_MEMORY_RESERVE_MI:-1536}"
+case "$NODE_MEMORY_RESERVE_MI" in ''|*[!0-9]*) echo "AUTOSCALER_NODE_MEMORY_RESERVE_MI must be a whole number (got '$NODE_MEMORY_RESERVE_MI')" >&2; exit 1 ;; esac
 CEILING_BOUND="${AUTOSCALER_MAX_CEILING:-}"
 case "$CEILING_BOUND" in *[!0-9]*) echo "AUTOSCALER_MAX_CEILING must be empty or a whole number (got '$CEILING_BOUND')" >&2; exit 1 ;; esac
 FLOOR="${AUTOSCALER_FLOOR:?AUTOSCALER_FLOOR must be set}"
@@ -121,7 +126,10 @@ write_status() {
     --argjson ceiling_measured "$CEILING_FRESH" \
     --argjson ceiling_nodes "$CEILING_NODES" \
     --argjson skipped_targets "$SKIPPED_TARGETS" \
-    '{last_run: $last_run, current_max_runners: $current_max_runners, headroom_gi: ($headroom_gi | tonumber? // null), mode: $mode, pod_limit_mib: $pod_limit_mib, targets: $targets, skipped_targets: $skipped_targets, ceiling: $ceiling, ceiling_bound: $ceiling_bound, ceiling_measured: $ceiling_measured, ceiling_nodes: $ceiling_nodes}')"
+    --argjson budget_mib "${USABLE_BUDGET_MIB:-null}" \
+    --argjson derived_budget_mib "${DERIVED_BUDGET_MIB:-null}" \
+    --argjson budget_bound_gi "${BUDGET_BOUND_GI:-null}" \
+    '{last_run: $last_run, current_max_runners: $current_max_runners, headroom_gi: ($headroom_gi | tonumber? // null), mode: $mode, pod_limit_mib: $pod_limit_mib, targets: $targets, skipped_targets: $skipped_targets, budget_mib: $budget_mib, derived_budget_mib: $derived_budget_mib, budget_bound_gi: $budget_bound_gi, ceiling: $ceiling, ceiling_bound: $ceiling_bound, ceiling_measured: $ceiling_measured, ceiling_nodes: $ceiling_nodes}')"
   configmap_set "status.json" "$status_json"
 }
 
@@ -412,6 +420,23 @@ done
 NODES_FILE="$WORK/nodes"
 kubectl get nodes -o json > "$NODES_FILE" 2>/dev/null || fail_safe "could not list the nodes"
 READY_NODES="$(jq -r -L "$JQ_MODULES" 'include "autoscaler-node"; .items[] | select(is_ready) | .metadata.name' "$NODES_FILE")" || fail_safe "could not work out which nodes are Ready"
+
+# The memory budget: on each Ready node runner pods may use (AUTOSCALER_NODE_SELECTOR, every node when empty), its allocatable memory less NODE_MEMORY_RESERVE_MI, summed, and never above the bound when one is set. It is worked out from the nodes every poll, not set by hand, because a hand-set figure stays at whatever nodes were labelled when it was set: one counting a retired and an offline node let the pool's usage grow past what the nodes now hold. A node that is cordoned or tainted still counts, because the runner pods already on it use its memory and are in the usage below; whether a new pod can be placed is the ceiling's question. A node that is not Ready counts nothing: it places no pod, and metrics-server reports none of its pods' usage either. A node whose allocatable memory is missing or is not a quantity also counts nothing and is named: a smaller budget only ever lowers the pool, and the same figure stops the ceiling being worked out, which holds raises. The figure comes from the poll's one node list, so it adds no read that can fail.
+BUDGET_RESULT="$(jq -c -L "$JQ_MODULES" --arg selector "$NODE_SELECTOR" --argjson reserve_mib "$NODE_MEMORY_RESERVE_MI" '
+  include "autoscaler-node"; include "autoscaler-quantity";
+  ($selector | index("=")) as $at
+  | [.items[] | select(is_ready)
+     | select($selector == "" or (.metadata.labels // {})[$selector[:$at]] == $selector[$at + 1:])
+     | {name: .metadata.name, mib: (try (.status.allocatable.memory | amount("memory") / 1048576 | floor - $reserve_mib | if . < 0 then 0 else . end) catch null)}]
+  | {mib: ([.[].mib // 0] | add // 0), unreadable: [.[] | select(.mib == null) | .name]}' "$NODES_FILE")" \
+  || fail_safe "could not work out the memory budget from the nodes"
+DERIVED_BUDGET_MIB="$(jq '.mib' <<< "$BUDGET_RESULT")"
+BUDGET_UNREADABLE_NODES="$(jq -r '.unreadable | join(", ")' <<< "$BUDGET_RESULT")"
+[ -z "$BUDGET_UNREADABLE_NODES" ] || echo "WARN: counting no memory for ${BUDGET_UNREADABLE_NODES} in the budget, since its allocatable memory is missing or is not a Kubernetes quantity" >&2
+USABLE_BUDGET_MIB=$DERIVED_BUDGET_MIB
+if [ -n "$BUDGET_BOUND_GI" ] && [ $(( BUDGET_BOUND_GI * 1024 )) -lt "$USABLE_BUDGET_MIB" ]; then
+  USABLE_BUDGET_MIB=$(( BUDGET_BOUND_GI * 1024 ))
+fi
 TOP_NODES_ARGS=(top nodes --no-headers)
 [ -n "$NODE_SELECTOR" ] && TOP_NODES_ARGS+=(-l "$NODE_SELECTOR")
 # kubectl's own error is kept for the message, since its exit status alone does not say which failure it was: "Metrics API not available" when API discovery lists no usable metrics.k8s.io version (not registered, or registered but marked unavailable), the API server's own error when the list request itself fails, and "metrics not available yet" when the list succeeds with no node in it, which is what a selector matching no node, or matching only nodes whose kubelets are down, comes to.
@@ -498,12 +523,11 @@ fi
 
 # ---- Algorithm ---------------------------------------------------------
 
-USABLE_BUDGET_MIB=$(( USABLE_BUDGET_GI * 1024 ))
 HEADROOM_MIB=$(( USABLE_BUDGET_MIB - USAGE_MIB ))
 # The headroom left if every runner pod with no metrics yet were at its limit. Lowering is decided on what is measured, so a new pod never lowers the pool by itself; raising needs this worst case to leave room too, so it never counts on memory a new pod may yet take.
 WORST_HEADROOM_MIB=$(( HEADROOM_MIB - ASSUMED_MIB ))
 
-echo "R_total=${R_TOTAL} maxRunners_total=${MAX_TOTAL} Wh=${WH_MIB}MiB usage=${USAGE_MIB}MiB headroom=${HEADROOM_MIB}MiB mem_available=${mem_available_pct}% pressure=${pressure} node_pressure=${node_pressure} unmeasured_nodes=${unmeasured_nodes} unmeasured_pods=${UNMEASURED_PODS} assumed=${ASSUMED_MIB}MiB unschedulable=${UNSCHEDULABLE_TOTAL} ceiling=${CEILING:-none} measured_ceiling=${CEILING_FRESH} ceiling_bound=${CEILING_BOUND:-none} targets=${TARGETS[*]} skipped=$(jq -r 'map("\(.namespace)/\(.release)") | join(",") | if . == "" then "none" else . end' <<< "$SKIPPED_TARGETS")"
+echo "R_total=${R_TOTAL} maxRunners_total=${MAX_TOTAL} Wh=${WH_MIB}MiB budget=${USABLE_BUDGET_MIB}MiB derived_budget=${DERIVED_BUDGET_MIB}MiB budget_bound=${BUDGET_BOUND_GI:+${BUDGET_BOUND_GI}Gi}${BUDGET_BOUND_GI:-none} usage=${USAGE_MIB}MiB headroom=${HEADROOM_MIB}MiB mem_available=${mem_available_pct}% pressure=${pressure} node_pressure=${node_pressure} unmeasured_nodes=${unmeasured_nodes} unmeasured_pods=${UNMEASURED_PODS} assumed=${ASSUMED_MIB}MiB unschedulable=${UNSCHEDULABLE_TOTAL} ceiling=${CEILING:-none} measured_ceiling=${CEILING_FRESH} ceiling_bound=${CEILING_BOUND:-none} targets=${TARGETS[*]} skipped=$(jq -r 'map("\(.namespace)/\(.release)") | join(",") | if . == "" then "none" else . end' <<< "$SKIPPED_TARGETS")"
 
 # The ceiling is a hard cap on the pooled total, so a total above it (each profile's own static maxRunners can sum to more, every Helm upgrade restores those, and the ceiling falls when a node goes) is lowered to it even when nothing else is wrong. With no ceiling known at all there is nothing to compare with.
 over_ceiling=false

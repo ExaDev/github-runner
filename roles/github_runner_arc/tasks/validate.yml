@@ -230,8 +230,8 @@
   ansible.builtin.fail:
     msg: >-
       The autoscaled pool ({{ github_runner_arc_fleet.autoscaled | map(attribute='label') | join(', ') }}) needs
-      github_runner_arc_autoscaler_usable_budget_gi and github_runner_arc_autoscaler_floor as whole numbers, and any bound on
-      its ceiling (github_runner_arc_autoscaler_max_ceiling, or the sizing of one of its profiles) as a whole number no lower
+      github_runner_arc_autoscaler_floor as a whole number, any bound on its memory budget
+      (github_runner_arc_autoscaler_usable_budget_gi) as a whole number, and any bound on its ceiling (github_runner_arc_autoscaler_max_ceiling, or the sizing of one of its profiles) as a whole number no lower
       than the floor.
   vars:
     # arc_profiles already rejects more than one autoscaled profile setting sizing, so this is at most one profile.
@@ -244,7 +244,7 @@
     - github_runner_arc_fleet.autoscaled | length > 0
     - github_runner_arc_heartbeat_gist_id | length > 0
     - >-
-      github_runner_arc_autoscaler_usable_budget_gi | default('') | string is not match('^[0-9]+$')
+      github_runner_arc_autoscaler_usable_budget_gi | default('', true) | string is not match('^[0-9]*$')
       or github_runner_arc_autoscaler_floor | default('') | string is not match('^[0-9]+$')
       or (not github_runner_arc_ceiling_measured and github_runner_arc_ceiling | string | length > 0
           and (github_runner_arc_ceiling | string is not match('^[0-9]+$')
