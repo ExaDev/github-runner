@@ -209,10 +209,16 @@ class CgroupTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.root / "init" / "cpu.weight").read_text().strip(), "250")
 
-    def test_without_a_weight_it_fails(self) -> None:
+    def test_without_a_weight_it_moves_the_processes_and_leaves_the_default_weight(self) -> None:
+        # A server whose container predates the setting runs the new script with its old environment until the role recreates it, and must start k3s as before.
         self.cgroup_v2_root()
-        result = self.run_function()
-        self.assertNotEqual(result.returncode, 0)
+        for env in ({}, {"K3S_CPU_WEIGHT": ""}):
+            with self.subTest(env=env):
+                result = self.run_function(**env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((self.root / "init" / "cgroup.procs").read_text().split(), ["1", "17", "42"])
+                self.assertFalse((self.root / "init" / "cpu.weight").exists())
+                self.assertIn("K3S_CPU_WEIGHT is not set", result.stderr)
 
     def test_on_cgroup_v1_it_says_the_weight_is_not_applied_and_changes_nothing(self) -> None:
         result = self.run_function(K3S_CPU_WEIGHT="10000")
@@ -226,6 +232,7 @@ class CgroupTest(unittest.TestCase):
         server_case = text[text.index("case \"$role\" in\n  server)") :]
         server_branch = server_case[: server_case.index("  agent)")]
         agent_branch = server_case[server_case.index("  agent)") : server_case.index("  *)")]
+        self.assertLess(server_branch.index("enter_k3s_cgroup"), server_branch.index("start_kubeconfig_publisher"))
         self.assertLess(server_branch.index("enter_k3s_cgroup"), server_branch.index("exec /bin/k3s server"))
         self.assertNotIn("enter_k3s_cgroup", agent_branch)
 

@@ -314,6 +314,7 @@ Limits:
 
 - Compose servers only. An agent runs no etcd or API server, and its service does not take the settings, so its container, and the runner jobs on it, are never recreated for them. A native node runs k3s under systemd, whose cgroups this does not reach.
 - cgroup v2 only. On a cgroup v1 Docker host the entrypoint says so on the container's log and starts k3s without the weight, as before.
+- A server container created before the setting existed starts k3s at the default weight, as before, until the role recreates it: the entrypoint is copied to every host first, so a restart of a server that has not had its turn yet still starts.
 - Inside the VM only. The weight orders k3s against the pods for the CPU the VM gets; it cannot give back CPU the host withholds from the VM. On a Mac whose host is saturated that is the host's scheduling, which the [VM priority daemon](#container-runtime-after-a-reboot-macos) and running the host's own heavy work at background QoS address.
 
 The settings are in each server's `.env` and the k3s service's environment, so a change recreates the server's container, which [goes through the same check as any other recreate](#recreating-servers-one-at-a-time): one server at a time, each only while every other server reports Ready. Roll it out with one `cluster.yml` run per voter (`--limit <server>`), waiting for that node to be Ready before the next.
