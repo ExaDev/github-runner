@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -72,6 +73,11 @@ class RecreateReasonTest(unittest.TestCase):
         for rendered in ("", "  ", None):
             with self.subTest(rendered=rendered), self.assertRaises(recreate.AnsibleFilterError):
                 recreate.cluster_recreate_reason(HASH_OLD, rendered)
+
+
+def ago(seconds: int) -> str:
+    """The time the given number of seconds before now, as Docker prints a container's start."""
+    return (datetime.now(timezone.utc) - timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%S.%f000Z")
 
 
 def read_of(stdout: str, rc: int = 0, **extra: Any) -> dict[str, Any]:
@@ -150,8 +156,10 @@ class ServerRecreateCheckTest(RoleTestCase):
         return self.run_tasks("server_recreate_check", hosts, group_vars, *extra, check=check, limit=run_on)
 
     def drifted(self, **nodes: str) -> None:
-        """node1's container runs one configuration, Compose now renders another, and the cluster's nodes are as given."""
+        """node1's container runs one configuration, Compose now renders another, the other servers' containers have run for longer than any stability window, and the cluster's nodes are as given."""
         self.container("node1-k3s", config_hash=HASH_OLD)
+        for peer in ("node2", "node3"):
+            self.container(f"{peer}-k3s", config_hash=HASH_NEW)
         self.rendered("node1", HASH_NEW)
         self.nodes(**({"node1": "True", "node2": "True", "node3": "True"} | nodes))
 
@@ -194,7 +202,7 @@ class ServerRecreateCheckTest(RoleTestCase):
         self.assertEqual(recap(result.stdout, "node1")["changed"], 1)
         self.assertIn("Compose would recreate node1-k3s on node1", result.stdout)
         self.assertIn(f"the running container's Compose configuration hash {'a' * 12} differs from the rendered configuration's {'b' * 12}", result.stdout)
-        self.assertIn("Every other server reports Ready, so the recreate may go ahead.", result.stdout)
+        self.assertIn("Every other server reports Ready and has run for the stability window, so the recreate may go ahead.", " ".join(result.stdout.split()))
 
     def test_a_server_that_is_not_ready_stops_the_recreate_and_is_named(self) -> None:
         self.drifted(node3="False")
@@ -209,6 +217,43 @@ class ServerRecreateCheckTest(RoleTestCase):
         result = self.check(check=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("server node2 is not Ready (its Ready condition is False); server node3 is not Ready (its Ready condition is Unknown)", result.stdout)
+
+    def test_a_server_whose_k3s_started_within_the_window_stops_the_recreate_though_it_is_ready(self) -> None:
+        # The 21 December case: every server reported Ready, but one had last started 12 minutes 37 seconds before and restarted again while the recreated one rejoined.
+        self.drifted()
+        self.container("node3-k3s", config_hash=HASH_NEW, started=ago(757), restarts=61)
+        for check in (False, True):
+            with self.subTest(check=check):
+                result = self.check(check=check)
+                self.assertNotEqual(result.returncode, 0)
+                text = " ".join(result.stdout.split())
+                self.assertIn("Not recreating node1-k3s on node1 (the running container's Compose configuration hash", text)
+                self.assertRegex(text, r"server node3's k3s last started at \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ, 12m3[7-9]s before this check, within the stability window of 15m0s \(61 restarts recorded on its host\)")
+                self.assertIn("Nothing was changed.", text)
+                self.assertNotIn("node2's k3s", text)
+        # The start was read on node3's own host, as every server's is.
+        self.assertIn("- inspect --format {{.State.StartedAt}} {{.RestartCount}} node3-k3s", self.calls())
+
+    def test_a_shorter_window_lets_the_same_server_count_as_settled(self) -> None:
+        self.drifted()
+        self.container("node3-k3s", config_hash=HASH_NEW, started=ago(757))
+        result = self.check(github_runner_cluster_server_stability_window=600)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_server_whose_start_cannot_be_read_stops_the_recreate(self) -> None:
+        self.drifted()
+        (self.stub / "containers" / "node2-k3s.state").unlink()
+        result = self.check()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("when server node2's k3s last started could not be read (Error: No such object: node2-k3s)", " ".join(result.stdout.split()))
+
+    def test_a_stability_window_that_is_not_a_positive_number_of_seconds_is_refused(self) -> None:
+        for window in (0, -5, "soon"):
+            with self.subTest(window=window):
+                self.drifted()
+                result = self.check(github_runner_cluster_server_stability_window=window)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"github_runner_cluster_server_stability_window is '{window}'; it must be a positive", result.stdout)
 
     def test_a_server_that_has_not_registered_stops_the_recreate(self) -> None:
         self.drifted()
@@ -346,6 +391,23 @@ class StartServersTest(RoleTestCase):
         self.turns_do_not_overlap()
         for n in (1, 2, 3):
             self.assertIn(f"- exec node{n}-k3s kubectl get lease --namespace kube-node-lease node{n} -o jsonpath={{.spec.renewTime}}", self.calls())
+
+    def test_a_server_this_run_recreated_and_waited_for_does_not_hold_up_the_next_turn(self) -> None:
+        # Each recreate stamps its container's start with the time, so every turn after the first finds a server that started seconds ago; the run passes only because that start is the one the earlier turn waited for.
+        self.running_cluster({"node1": HASH_OLD, "node2": HASH_OLD, "node3": HASH_OLD})
+        result = self.start()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for n in (1, 2, 3):
+            self.assertRegex((self.stub / "containers" / f"node{n}-k3s.started").read_text(), r"^\d{4}-")
+        self.assertEqual(len([call for call in self.calls() if call.startswith("module up")]), 3)
+
+    def test_a_server_that_started_on_its_own_holds_up_every_turn(self) -> None:
+        self.running_cluster({"node1": HASH_OLD, "node2": HASH_OLD, "node3": HASH_NEW})
+        self.container("node3-k3s", config_hash=HASH_NEW, started=ago(60), restarts=4)
+        result = self.start()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual([call for call in self.calls() if call.startswith("module up") and "node3" not in call], [])
+        self.assertIn("server node3's k3s last started at", " ".join(result.stdout.split()))
 
     def test_a_node_the_api_still_reports_ready_does_not_end_the_wait_before_its_heartbeat(self) -> None:
         # The API keeps the old container's Ready condition for a while, so a turn that trusted it would end at once and the next server would be recreated beside a server still coming back. Here the condition never leaves Ready, and only the lease tells.
@@ -511,6 +573,22 @@ class TaskStructureTest(unittest.TestCase):
         self.assertIn("github_runner_cluster_docker_role", task["loop"])
         self.assertIn("ansible_play_hosts_all", task["loop"])
         self.assertEqual(task["when"], f"{task['loop_control']['loop_var']} == inventory_hostname")
+
+    def test_every_step_that_takes_a_server_s_etcd_member_away_checks_the_other_servers_have_settled(self) -> None:
+        # One guard (tasks/servers_settled.yml, one filter) for every such step, so none can be given a copy that drifts.
+        for name in ("server_recreate_check.yml", "restart_guard.yml", "native/server_turn.yml", "native/demote.yml"):
+            with self.subTest(name=name):
+                self.assertIn("servers_settled.yml", [task.get("ansible.builtin.include_tasks") for task in flatten(role_tasks(name))])
+        (refusal,) = [task for task in role_tasks("servers_settled.yml") if "ansible.builtin.fail" in task and "cluster_unsettled_servers" in str(task)]
+        self.assertIn("Nothing was changed.", refusal["ansible.builtin.fail"]["msg"])
+
+    def test_every_wait_for_a_restarted_server_records_the_start_it_waited_for(self) -> None:
+        self.assertIn("github_runner_cluster_settled_start", flatten(role_tasks("server_ready.yml"))[-1].get("ansible.builtin.set_fact", {}))
+        for name in ("colima_size_turn.yml", "native/server_turn.yml"):
+            with self.subTest(name=name):
+                includes = [task.get("ansible.builtin.include_tasks") for task in flatten(role_tasks(name))]
+                self.assertIn("server_settled_record.yml", includes)
+                self.assertGreater(includes.index("server_settled_record.yml"), includes.index("native/server_ready.yml"))
 
 
 if __name__ == "__main__":

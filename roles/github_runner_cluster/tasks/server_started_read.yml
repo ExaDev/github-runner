@@ -1,0 +1,34 @@
+---
+# Reads when k3s last started on each server of github_runner_cluster_started_of (entries of the topology's hosts as dict2items gives them), on that server's own host, and registers the reads as github_runner_cluster_started_reads for plugins/filter/cluster_guard.py's cluster_unsettled_servers. On a Docker server it is the start of the node's container, whose main process is k3s, so a k3s that exits and is started again by the container's restart policy shows there too; on a native server it is the start of the server unit's main process. Each read also prints the host's own clock, so the age of a start is worked out on one clock, and how many times the host has restarted k3s by itself (the container's RestartCount, the unit's NRestarts), for the message. A read that fails, runs out of time or cannot reach its host is recorded rather than failing here, so the filter names it. Only reads, under --check too.
+
+- name: Read when k3s last started on each server
+  # The Docker context and container name as tasks/restart_guard.yml reaches each server's container, since another host's facts of this run are not there when that host is outside the play. systemctl show prints the start in UTC with --timestamp=utc (systemd 248 and later) and nothing for a unit that has never started; docker inspect fails for a container that does not exist.
+  ansible.builtin.shell: |
+    set -eu
+    if [ "$native" = True ]; then
+      started=$(systemctl show --property=ExecMainStartTimestamp --value --timestamp=utc "$unit")
+      restarts=$(systemctl show --property=NRestarts --value "$unit")
+    else
+      inspected=$(docker inspect --format '{{ '{{' }}.State.StartedAt{{ '}}' }} {{ '{{' }}.RestartCount{{ '}}' }}' "$container")
+      started=${inspected% *}
+      restarts=${inspected##* }
+    fi
+    echo "started=$started"
+    echo "now=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "restarts=$restarts"
+  environment: >-
+    {{ ({'DOCKER_CONTEXT': hostvars[item.key].github_runner_cluster_docker_context}
+        if hostvars[item.key].github_runner_cluster_docker_context | default('') | length > 0 else {})
+       | combine({'native': item.value.native | string,
+                  'unit': hostvars[item.key].github_runner_cluster_native_server_service | default('k3s'),
+                  'container': hostvars[item.key].github_runner_cluster_container_name | default('github-runner-k3s')}) }}
+  delegate_to: "{{ item.key }}"
+  loop: "{{ github_runner_cluster_started_of }}"
+  loop_control:
+    label: "{{ item.value.node_name }}"
+  register: github_runner_cluster_started_reads
+  changed_when: false
+  failed_when: false
+  ignore_unreachable: true
+  check_mode: false
+  timeout: "{{ github_runner_cluster_cluster_read_timeout | int }}"

@@ -1,5 +1,5 @@
 ---
-# The variables that choose and tune the native node mode, checked when the role runs (the main entry point), and those of the VM priority daemon, checked by tasks/vm_priority.yml itself whichever way it is reached (the vm_priority entry point). defaults/main.yml holds each default and the reasoning behind it, and also the Docker path's variables, which are not declared here: an option that is not declared is not checked.
+# The variables that choose and tune the native node mode, and those both modes share that are declared here, checked when the role runs (the main entry point), and those of the VM priority daemon, checked by tasks/vm_priority.yml itself whichever way it is reached (the vm_priority entry point). defaults/main.yml holds each default and the reasoning behind it, and also the Docker path's own variables, which are not declared here: an option that is not declared is not checked.
 argument_specs:
   main:
     short_description: Brings a host up as a k3s node, in a container under Docker Compose or natively under systemd.
@@ -12,6 +12,10 @@ argument_specs:
         default: compose
         choices: [compose, native]
         description: How this host runs its k3s node. compose is a container under Docker Compose. native is a systemd unit on a Linux host, k3s-agent for an agent and k3s for a server; a native host is a server only when it sets github_runner_cluster_node_role server or github_runner_cluster_bootstrap true.
+      github_runner_cluster_server_stability_window:
+        type: int
+        default: 900
+        description: How many seconds every other server's k3s must have run before the role takes a server's etcd member away (a Compose recreate, a network move, a Colima resize, a native restart or demotion), since Ready does not show a server that has only just started or keeps restarting. A start the role made and waited for in the same run counts as settled. Must be positive; tasks/servers_settled.yml refuses anything else.
       github_runner_cluster_native_start:
         type: bool
         default: true

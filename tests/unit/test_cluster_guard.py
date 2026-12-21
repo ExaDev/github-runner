@@ -185,5 +185,68 @@ class AddressesInNetworkTest(unittest.TestCase):
             guard.addresses_in_network("\\n".join(IP_ADDR), "192.0.2.0/24")
 
 
+def started(name: str, at: str, now: str, restarts: str = "0", native: bool = False) -> dict[str, Any]:
+    """One loop result of the role's read of when a server's k3s last started (tasks/server_started_read.yml), on that server's host."""
+    return {"item": {"key": f"host-{name}", "value": {"node_name": name, "native": native}}, "rc": 0, "stdout": f"started={at}\nnow={now}\nrestarts={restarts}\n", "stderr": ""}
+
+
+WINDOW = 900
+
+
+class UnsettledServersTest(unittest.TestCase):
+    def test_the_21_december_timeline_is_refused(self) -> None:
+        # mini's k3s last started at 11:32:07Z and m1 was recreated at 11:44:44Z, 12 minutes 37 seconds later, while every server reported Ready: mini restarted again while m1 was rejoining and the cluster lost quorum.
+        found = guard.cluster_unsettled_servers([started("mini", "2026-12-21T11:32:07.123456789Z", "2026-12-21T11:44:44Z", "61")], WINDOW, {})
+        self.assertEqual(found, ["server mini's k3s last started at 2026-12-21T11:32:07Z, 12m37s before this check, within the stability window of 15m0s (61 restarts recorded on its host)"])
+
+    def test_a_server_that_started_as_long_ago_as_the_window_is_settled(self) -> None:
+        self.assertEqual(guard.cluster_unsettled_servers([started("mini", "2026-12-21T11:29:44Z", "2026-12-21T11:44:44Z")], WINDOW, {}), [])
+        self.assertEqual(len(guard.cluster_unsettled_servers([started("mini", "2026-12-21T11:29:45Z", "2026-12-21T11:44:44Z")], WINDOW, {})), 1)
+
+    def test_a_native_server_s_systemd_timestamp_is_read(self) -> None:
+        found = guard.cluster_unsettled_servers([started("n1", "Mon 2026-12-21 11:40:00 UTC", "2026-12-21T11:44:44Z", "3", native=True)], WINDOW, {})
+        self.assertEqual(found, ["server n1's k3s last started at 2026-12-21T11:40:00Z, 4m44s before this check, within the stability window of 15m0s (3 restarts recorded on its host)"])
+
+    def test_a_restart_count_that_was_not_read_is_left_out(self) -> None:
+        found = guard.cluster_unsettled_servers([started("mini", "2026-12-21T11:40:00Z", "2026-12-21T11:44:44Z", "")], WINDOW, {})
+        self.assertTrue(found[0].endswith("within the stability window of 15m0s"), found)
+
+    def test_a_start_this_run_made_and_waited_for_is_settled(self) -> None:
+        # The role restarted that server in its own turn and waited for a heartbeat from it, so its start is no sign of a server that restarts on its own.
+        read = started("node2", "2026-12-21T11:44:00.5Z", "2026-12-21T11:44:44Z")
+        self.assertEqual(guard.cluster_unsettled_servers([read], WINDOW, {"host-node2": {"github_runner_cluster_settled_start": "2026-12-21T11:44:00.000000001Z"}}), [])
+
+    def test_a_start_after_the_one_this_run_waited_for_is_not_settled(self) -> None:
+        read = started("node2", "2026-12-21T11:44:30Z", "2026-12-21T11:44:44Z")
+        found = guard.cluster_unsettled_servers([read], WINDOW, {"host-node2": {"github_runner_cluster_settled_start": "2026-12-21T11:44:00Z"}})
+        self.assertEqual(len(found), 1)
+
+    def test_a_server_whose_start_cannot_be_read_is_named(self) -> None:
+        failed = {"item": {"key": "host-b", "value": {"node_name": "b", "native": False}}, "rc": 1, "stdout": "", "stderr": "Error: No such object: b-k3s"}
+        unreachable = {"item": {"key": "host-c", "value": {"node_name": "c", "native": False}}, "unreachable": True, "msg": "ssh: connect to host c"}
+        timed_out = {"item": {"key": "host-d", "value": {"node_name": "d", "native": False}}, "failed": True, "timedout": {"period": 30}, "msg": "Timed out after 30 second(s)."}
+        garbled = {"item": {"key": "host-e", "value": {"node_name": "e", "native": False}}, "rc": 0, "stdout": "started=\nnow=2026-12-21T11:44:44Z\n", "stderr": ""}
+        self.assertEqual(
+            guard.cluster_unsettled_servers([failed, unreachable, timed_out, garbled], WINDOW, {}),
+            [
+                "when server b's k3s last started could not be read (Error: No such object: b-k3s)",
+                "server c's host could not be reached to read when its k3s last started (ssh: connect to host c)",
+                "when server d's k3s last started could not be read within github_runner_cluster_cluster_read_timeout",
+                "when server e's k3s last started could not be read (its host printed no start time)",
+            ],
+        )
+
+    def test_no_other_server_is_nothing_to_wait_for(self) -> None:
+        self.assertEqual(guard.cluster_unsettled_servers([], WINDOW, {}), [])
+
+    def test_unusable_input_is_an_error(self) -> None:
+        for reads, window in (("text", WINDOW), ([], 0), ([], "900"), ([], True), ([{"rc": 0}], WINDOW)):
+            with self.subTest(reads=reads, window=window), self.assertRaises(guard.AnsibleFilterError):
+                guard.cluster_unsettled_servers(reads, window, {})
+
+    def test_the_filter_is_registered(self) -> None:
+        self.assertIs(guard.FilterModule().filters()["cluster_unsettled_servers"], guard.cluster_unsettled_servers)
+
+
 if __name__ == "__main__":
     unittest.main()

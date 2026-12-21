@@ -1,0 +1,14 @@
+---
+# Records, as github_runner_cluster_settled_start, when this server's k3s last started, once the role has started it and seen its node Ready on a heartbeat from that start, for tasks/servers_settled.yml in the turns of the servers after it: a start the role made and waited for is no sign of a server that restarts on its own, so it counts as settled for as long as it is still the latest start. Read as every other server's start is (tasks/server_started_read.yml), so the two compare. A read that fails records nothing, and the next turn's own read of this server then names why.
+
+- name: Read when this server's k3s last started
+  ansible.builtin.include_tasks: server_started_read.yml
+  vars:
+    github_runner_cluster_started_of: "{{ github_runner_cluster_topology.hosts | dict2items | selectattr('key', 'equalto', inventory_hostname) | list }}"
+
+- name: Record the start the role waited for
+  ansible.builtin.set_fact:
+    github_runner_cluster_settled_start: >-
+      {{ github_runner_cluster_started_reads.results[0].stdout_lines | select('match', '^started=') | first | regex_replace('^started=', '') }}
+  # A read that could not reach the host has no exit status.
+  when: github_runner_cluster_started_reads.results[0].rc | default(1) == 0

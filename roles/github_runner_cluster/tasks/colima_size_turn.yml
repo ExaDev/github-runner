@@ -147,6 +147,13 @@
         github_runner_cluster_native_started: "{{ github_runner_cluster_colima_size_stopped }}"
       when: github_runner_cluster_colima_size_live | bool
 
+    - name: Record the start of this server's k3s that the resize waited for
+      # So that the next server's turn (tasks/servers_settled.yml) counts this start as settled rather than as a server that has only just started.
+      ansible.builtin.include_tasks: server_settled_record.yml
+      when:
+        - github_runner_cluster_colima_size_live | bool
+        - github_runner_cluster_docker_role == 'server'
+
     - name: Uncordon the node
       become: "{{ github_runner_cluster_native_api_become }}"
       ansible.builtin.command:

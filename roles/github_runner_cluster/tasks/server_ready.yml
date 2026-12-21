@@ -32,3 +32,8 @@
   changed_when: false
   # A server that does not come back ends the play for every host, not just its own: the other servers' turns would otherwise carry on, and their check can read the old container's Ready condition for a while.
   any_errors_fatal: true
+
+- name: Record the start this run waited for
+  # tasks/servers_settled.yml counts this start as settled in the next server's turn, since the role made it and has just seen the node Ready on a heartbeat from it; a later start of the same container does not match it.
+  ansible.builtin.set_fact:
+    github_runner_cluster_settled_start: "{{ github_runner_cluster_server_started.stdout | trim }}"
