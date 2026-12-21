@@ -112,8 +112,8 @@ with open(extra, "w") as out:
 EOF
   ANSIBLE_COLLECTIONS_PATH="$repo_root/playbooks/collections" ANSIBLE_LOCALHOST_WARNING=false ANSIBLE_INVENTORY_UNPARSED_WARNING=false \
     "$ansible_playbook" "$repo_root/tests/capabilities/render.yml" -e "@$work/$name.extra.json" >/dev/null
-  python3 -c 'import json, sys, yaml; rendered = json.load(open(sys.argv[1])); yaml.safe_dump(rendered["values"], open(sys.argv[2], "w")); yaml.safe_dump({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "github-runner-job-started"}, "data": rendered["job_started"]}, open(sys.argv[3], "w"))' \
-    "$work/$name.rendered.json" "$work/$name.values.yaml" "$work/$name.configmap.yaml"
+  python3 -c 'import json, sys, yaml; rendered = json.load(open(sys.argv[1])); yaml.safe_dump(rendered["values"], open(sys.argv[2], "w")); yaml.safe_dump_all([{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": configmap["name"]}, "data": configmap["data"]} for configmap in rendered["configmaps"] if configmap["data"]], open(sys.argv[3], "w"))' \
+    "$work/$name.rendered.json" "$work/$name.values.yaml" "$work/$name.configmaps.yaml"
 
   log "Rendering the gha-runner-scale-set chart with the ${name} profile's values"
   # The same --set values the role passes to every release (tasks/install_scale_set_profile.yml). The chart looks the controller's service account up in a live cluster, which helm template has none of, so it is named here.
@@ -144,7 +144,8 @@ for name in plain store; do
   kubectl apply --dry-run=server -f "$work/$name.autoscalingrunnerset.yaml" >/dev/null || fail "the API server rejected the rendered ${name} AutoscalingRunnerSet"
 done
 
-kubectl -n "$namespace" apply -f "$work/plain.configmap.yaml" >/dev/null
+# The ConfigMaps the role creates for the plain profile, under its condition: those with data.
+kubectl -n "$namespace" apply -f "$work/plain.configmaps.yaml" >/dev/null
 # What the runner user must find in the node cache once the init container has run: the directory the profile names, writable, and the cache's root writable too, since a job recreates a subdirectory the pruner has set aside directly under it.
 cat >"$work/cache-step.sh" <<'EOF'
 set -euo pipefail
@@ -344,6 +345,8 @@ store_entries() {
 log "Starting a pod on a capability store already owned by the runner user, with no incoming directory"
 # The state a node is really in after an earlier pod or the pruner: the store's root given to the runner user, with no incoming directory in it. The preparation must still create it, as root over a directory it no longer owns, which needs DAC_OVERRIDE.
 docker exec "$node" sh -c 'mkdir -p "$1" && chown 1001:1001 "$1"' sh "$store_host_path"
+# The store profile's own ConfigMaps, which share the plain profile's names in this namespace, so its pods mount what the role creates for it.
+kubectl -n "$namespace" apply -f "$work/store.configmaps.yaml" >/dev/null
 write_store_step true store-a
 kubectl -n "$namespace" apply -f "$work/store-pod-store-a.yaml" >/dev/null
 wait_for_log store-a STORE-STEP-DONE
