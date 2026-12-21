@@ -13,7 +13,7 @@
   environment:
     KUBECONFIG: "{{ github_runner_cluster_kubeconfig_path }}"
   register: github_runner_cluster_stamp
-  until: github_runner_cluster_stamp.rc == 0
-  retries: 60
-  delay: 2
+  until: github_runner_cluster_stamp is not failed or github_runner_cluster_stamp is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_cluster_api_retries }}"
+  delay: "{{ github_runner_cluster_api_delay }}"
   changed_when: "'annotated' in github_runner_cluster_stamp.stdout"

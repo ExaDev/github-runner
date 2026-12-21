@@ -1,0 +1,23 @@
+---
+argument_specs:
+  main:
+    short_description: Installs the kubernetes Python client and makes it the host's module interpreter.
+    options:
+      github_runner_k8s_client_venv_path:
+        type: str
+        description: Where the virtualenv lives on the target host. Defaults to ~/.ansible-github-runner-venv.
+  wait_for_api:
+    short_description: Waits, bounded, for the Kubernetes API a kubeconfig reaches to answer /readyz, waiting out only transient failures.
+    options:
+      github_runner_k8s_client_api_kubeconfig:
+        type: str
+        required: true
+        description: The kubeconfig kubectl reads. Empty leaves kubectl to KUBECONFIG, then ~/.kube/config.
+      github_runner_k8s_client_api_retries:
+        type: int
+        required: true
+        description: How many times a transient failure is retried before the wait fails.
+      github_runner_k8s_client_api_delay:
+        type: int
+        required: true
+        description: Seconds between attempts.

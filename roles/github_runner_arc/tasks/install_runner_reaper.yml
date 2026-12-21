@@ -18,6 +18,10 @@
   loop_control:
     label: "{{ item.kind }}/{{ item.metadata.name }}"
   when: github_runner_arc_runner_reaper_enabled | bool
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 # Deleted in the reverse order, so the CronJob goes before the script and permissions it runs with.
 - name: Remove any runner reaper for {{ profile.label }}
@@ -31,3 +35,7 @@
   loop_control:
     label: "{{ item.kind }}/{{ item.metadata.name }}"
   when: not (github_runner_arc_runner_reaper_enabled | bool)
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"

@@ -131,6 +131,10 @@
               metadata:
                 name: "{{ item }}"
           loop: "{{ github_runner_arc_app_setup_secret_targets | map('first') | unique }}"
+          register: github_runner_arc_api_call
+          until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+          retries: "{{ github_runner_arc_api_retries }}"
+          delay: "{{ github_runner_arc_api_delay }}"
 
     # no_log because a successful response holds the private key, which -v would otherwise print. The next task reports GitHub's own error when the exchange fails.
     - name: Exchange the manifest code for the App's credentials
@@ -238,6 +242,10 @@
           loop_control:
             label: "{{ item.0 }}/{{ item.1 }}"
           no_log: true
+          register: github_runner_arc_api_call
+          until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+          retries: "{{ github_runner_arc_api_retries }}"
+          delay: "{{ github_runner_arc_api_delay }}"
 
         - name: Remove the private key file now that the App Secret holds the key
           ansible.builtin.file:

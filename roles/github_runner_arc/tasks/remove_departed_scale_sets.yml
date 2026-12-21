@@ -54,6 +54,9 @@
   loop_control:
     label: "{{ item.namespace }}"
   register: github_runner_arc_departed_runners
+  until: github_runner_arc_departed_runners is not failed or github_runner_arc_departed_runners is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 - name: "Departed scale sets: decide what to remove, drain or refuse"
   ansible.builtin.set_fact:
@@ -88,6 +91,10 @@
   loop: "{{ github_runner_arc_departed_plan.remove | selectattr('release') | list }}"
   loop_control:
     label: "{{ item.namespace }}/{{ item.release }}"
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 - name: "Departed scale sets: delete each departed namespace"
   kubernetes.core.k8s:
@@ -99,6 +106,10 @@
   loop: "{{ github_runner_arc_departed_plan.remove }}"
   loop_control:
     label: "{{ item.namespace }}"
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 # Draining: no minimum and no maximum, so the scale set takes no new job and the controller deletes its idle runners, while a runner running a job finishes it. Removal is left to a later run, which finds no unfinished runner.
 - name: "Departed scale sets: find the runner sets of each scale set to drain"
@@ -110,6 +121,9 @@
   loop_control:
     label: "{{ item.namespace }}"
   register: github_runner_arc_draining_runner_sets
+  until: github_runner_arc_draining_runner_sets is not failed or github_runner_arc_draining_runner_sets is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 - name: "Departed scale sets: scale each scale set to drain to no runners"
   kubernetes.core.k8s:
@@ -126,6 +140,10 @@
   loop: "{{ github_runner_arc_draining_runner_sets.results | map(attribute='resources') | flatten }}"
   loop_control:
     label: "{{ item.metadata.namespace }}/{{ item.metadata.name }}"
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 - name: "Departed scale sets: fail while a drained scale set still has runners finishing"
   ansible.builtin.fail:

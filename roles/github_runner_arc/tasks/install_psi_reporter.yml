@@ -35,6 +35,10 @@
     - api_version: v1
       kind: ServiceAccount
       name: psi-reporter
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 - name: "Platform: install the node pressure reporter"
   when: github_runner_arc_psi_reporter_wanted
@@ -98,6 +102,10 @@
             kind: Role
             name: github-runner-autoscaler-node-pressure-reader
             apiGroup: rbac.authorization.k8s.io
+      register: github_runner_arc_api_call
+      until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_arc_api_retries }}"
+      delay: "{{ github_runner_arc_api_delay }}"
 
     - name: "Platform: check whether the node pressure ConfigMap exists"
       kubernetes.core.k8s_info:

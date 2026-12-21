@@ -11,6 +11,9 @@
     - ClusterRoleBinding
     - ClusterRole
   register: github_runner_arc_node_cache_legacy_lookup
+  until: github_runner_arc_node_cache_legacy_lookup is not failed or github_runner_arc_node_cache_legacy_lookup is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 - name: "Node cache: decide what to do with the cluster-wide pod access an earlier release granted"
   ansible.builtin.set_fact:
@@ -25,6 +28,10 @@
   loop: "{{ github_runner_arc_node_cache_legacy_access.remove }}"
   loop_control:
     label: "{{ item.kind }}/{{ item.name }}"
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 - name: "Node cache: report the cluster-wide pod access left in place"
   ansible.builtin.debug:
@@ -41,6 +48,9 @@
     - Role
     - RoleBinding
   register: github_runner_arc_node_cache_pruner_access
+  until: github_runner_arc_node_cache_pruner_access is not failed or github_runner_arc_node_cache_pruner_access is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 # The API server refuses to create a Role in a Terminating namespace, and a profile that has left the fleet leaves its namespace to be deleted while its pruner Role is still listed above, so the capability store's Roles are not made there (see arc_capability_store_namespaces). Only the namespaces that could hold one are asked about, by name, so the credential needs get on Namespaces, which applying them below needs as well, and not list.
 - name: "Node cache: find the namespaces being deleted"
@@ -50,6 +60,9 @@
     name: "{{ item }}"
   loop: "{{ ((github_runner_arc_fleet.profiles | map(attribute='namespace') | list) + (github_runner_arc_node_cache_pruner_access.results | map(attribute='resources') | flatten | map(attribute='metadata.namespace') | list)) | unique | sort }}"
   register: github_runner_arc_terminating_lookup
+  until: github_runner_arc_terminating_lookup is not failed or github_runner_arc_terminating_lookup is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 - name: "Node cache: note the namespaces being deleted"
   ansible.builtin.set_fact:
@@ -79,6 +92,10 @@
           metadata:
             name: "{{ item }}"
       loop: "{{ ([github_runner_arc_platform_namespace] + (github_runner_arc_fleet.profiles | map(attribute='namespace') | list)) | unique }}"
+      register: github_runner_arc_api_call
+      until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_arc_api_retries }}"
+      delay: "{{ github_runner_arc_api_delay }}"
 
     - name: "Node cache: the pruner's manifests"
       ansible.builtin.set_fact:
@@ -90,6 +107,10 @@
       loop: "{{ github_runner_arc_node_cache_pruner_resources }}"
       loop_control:
         label: "{{ item.kind }}/{{ item.metadata.name }}"
+      register: github_runner_arc_api_call
+      until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_arc_api_retries }}"
+      delay: "{{ github_runner_arc_api_delay }}"
 
 # The DaemonSet goes before the account and permissions it runs with.
 - name: "Node cache: remove the pruner when it is not wanted"
@@ -105,6 +126,10 @@
     - {api_version: v1, kind: ServiceAccount}
   loop_control:
     label: "{{ item.kind }}/node-cache-pruner"
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 # Without the pruner, all of its access goes. With it, a profile's own Role stays, as above, but the capability store's Role and binding go from every namespace the store's references are no longer read from: all of them once no profile uses the store, and one in a namespace being deleted. Bindings go before the roles they bind.
 - name: "Node cache: remove the access the pruner no longer needs"
@@ -117,3 +142,7 @@
   loop: "{{ github_runner_arc_node_cache_pruner_access.results | map(attribute='resources') | flatten | exadev.github_runner.arc_node_cache_access_to_remove(github_runner_arc_node_cache_pruner_labels, github_runner_arc_node_cache_pruner_wanted | bool, github_runner_arc_capability_store_pruner_role, github_runner_arc_capability_store_namespaces) }}"
   loop_control:
     label: "{{ item.kind }}/{{ item.name }} in {{ item.namespace }}"
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
