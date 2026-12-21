@@ -1,5 +1,5 @@
 ---
-# The variables that choose and tune the native node mode, and those both modes share that are declared here, checked when the role runs (the main entry point), and those of the VM priority daemon, checked by tasks/vm_priority.yml itself whichever way it is reached (the vm_priority entry point). defaults/main.yml holds each default and the reasoning behind it, and also the Docker path's own variables, which are not declared here: an option that is not declared is not checked.
+# The variables that choose and tune the native node mode, those both modes share that are declared here, and the CPU a Compose server keeps for k3s (also checked by tasks/k3s_cpu.yml, which the tests run on its own), checked when the role runs (the main entry point), and those of the VM priority daemon, checked by tasks/vm_priority.yml itself whichever way it is reached (the vm_priority entry point). defaults/main.yml holds each default and the reasoning behind it, and also the Docker path's own variables, which are not declared here: an option that is not declared is not checked.
 argument_specs:
   main:
     short_description: Brings a host up as a k3s node, in a container under Docker Compose or natively under systemd.
@@ -16,6 +16,14 @@ argument_specs:
         type: int
         default: 900
         description: How many seconds every other server's k3s must have run before the role takes a server's etcd member away (a Compose recreate, a network move, a Colima resize, a native restart or demotion), since Ready does not show a server that has only just started or keeps restarting. A start the role made and waited for in the same run counts as settled. Must be positive; tasks/servers_settled.yml refuses anything else.
+      github_runner_cluster_k3s_cpu_weight:
+        type: int
+        default: 10000
+        description: The cgroup v2 cpu.weight, from 1 to 10000, of the cgroup a Compose server's k3s runs in, beside the kubelet's kubepods, so that etcd and the API server take the CPU they ask for before the runner pods on the same node. The default is cgroup v2's largest weight. Compose servers only; defaults/main.yml gives the reasoning.
+      github_runner_cluster_k3s_kube_reserved_cpu:
+        type: str
+        default: 300m
+        description: The CPU, in millicores (for example 300m), a Compose server's kubelet keeps out of the node's allocatable for k3s (--kubelet-arg=kube-reserved=cpu=<this>), so the scheduler does not promise pods the CPU the weight gives k3s first. Empty passes no reservation. The default is the most CPU k3s's resource profiling measured a server with a workload using.
       github_runner_cluster_native_start:
         type: bool
         default: true

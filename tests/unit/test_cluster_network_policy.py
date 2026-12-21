@@ -147,6 +147,7 @@ class EntrypointTest(unittest.TestCase):
                 'join_url="${K3S_JOIN_SERVER_URL:-}"',
                 function_source("set_etcd_timing_flags"),
                 function_source("set_api_port_flags"),
+                'kube_reserved_flags=""',
                 function_source(builder),
                 "set_etcd_timing_flags",
                 "set_api_port_flags",

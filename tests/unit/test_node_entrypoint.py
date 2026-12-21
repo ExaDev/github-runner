@@ -77,6 +77,7 @@ class EntrypointGuardTest(unittest.TestCase):
                 'mesh_ip="100.64.0.1"',
                 'api_port_flags=""',
                 'etcd_timing_flags=""',
+                'kube_reserved_flags=""',
                 'regrade_flags=""',
                 function_source("idle"),
                 function_source("fleet_role_guard"),

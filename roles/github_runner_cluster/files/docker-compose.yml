@@ -64,6 +64,9 @@ services:
       # Both empty (k3s's own etcd timing) or both set, in milliseconds; the Ansible role checks them before templating .env. The agent has no etcd and takes neither.
       - K3S_ETCD_HEARTBEAT_INTERVAL=${K3S_ETCD_HEARTBEAT_INTERVAL:-}
       - K3S_ETCD_ELECTION_TIMEOUT=${K3S_ETCD_ELECTION_TIMEOUT:-}
+      # The CPU this server's k3s keeps ahead of the runner pods on its node (github_runner_cluster_k3s_cpu_weight and github_runner_cluster_k3s_kube_reserved_cpu): k3s/node-entrypoint.sh writes the weight to the cgroup it starts k3s in and passes the reservation to the kubelet. Not :?required, for the same reason as K3S_AGENT_SERVER_URL on the agent: Compose checks every service's interpolation whatever the profile. The entrypoint fails without a weight instead; the role always writes one. The agent takes neither: it runs no etcd or API server, and a change here then recreates only servers, one at a time (tasks/server_recreate_check.yml).
+      - K3S_CPU_WEIGHT=${K3S_CPU_WEIGHT:-}
+      - K3S_KUBE_RESERVED_CPU=${K3S_KUBE_RESERVED_CPU:-}
     volumes:
       - k3s-data:/var/lib/rancher/k3s
       # Persists this container's own Tailscale device identity/keys across recreations - without this, every recreate would register a brand new device on the tailnet instead of reconnecting as the same one, since the join key is reusable by design.

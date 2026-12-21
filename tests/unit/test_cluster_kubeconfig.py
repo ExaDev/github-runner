@@ -100,6 +100,7 @@ class KubeconfigRestartTest(unittest.TestCase):
                 'mesh_ip="100.64.0.1"',
                 'api_port_flags=""',
                 'etcd_timing_flags=""',
+                'kube_reserved_flags=""',
                 'join_url=""',
                 # Not a self-hosted bootstrap server, so the case starts k3s itself rather than through supervise_self_hosted.
                 'self_hosted_health_url=""',
@@ -109,6 +110,8 @@ class KubeconfigRestartTest(unittest.TestCase):
                 "join_host_of() { :; }",
                 "wait_for_mesh_host() { :; }",
                 "install_tailscale_up_wait() { :; }",
+                # The cgroup move needs a cgroup v2 root (test_cluster_k3s_cpu.py tests it).
+                "enter_k3s_cgroup() { :; }",
                 'set_regrade_flags() { regrade_flags=""; }',
                 function_source("mesh_server_args"),
                 optional_function_source("publish_kubeconfig"),
@@ -186,6 +189,7 @@ def kubeconfig_modes(builder: str) -> list[str]:
             'regrade_flags=""',
             'api_port_flags=""',
             'etcd_timing_flags=""',
+            'kube_reserved_flags=""',
             # The bootstrap server's: no join URL.
             'join_url=""',
             function_source(builder),
