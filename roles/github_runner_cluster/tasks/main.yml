@@ -250,9 +250,10 @@
     kind: Node
     kubeconfig: "{{ github_runner_cluster_kubeconfig_path }}"
   register: github_runner_cluster_nodes
-  until: github_runner_cluster_nodes.resources | default([]) | length > 0
-  retries: 60
-  delay: 2
+  # Polls while the call fails transiently or succeeds with no node yet, and stops at once on any other failure, a 403 among them.
+  until: (github_runner_cluster_nodes is not failed or github_runner_cluster_nodes is not exadev.github_runner.k8s_api_transient) and (github_runner_cluster_nodes is failed or github_runner_cluster_nodes.resources | default([]) | length > 0)
+  retries: "{{ github_runner_cluster_api_retries }}"
+  delay: "{{ github_runner_cluster_api_delay }}"
   when: github_runner_cluster_wait_for_nodes | bool
 
 - name: Wait for the cluster's API before record_deployed_state

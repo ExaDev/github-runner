@@ -13,6 +13,10 @@
       metadata:
         name: "{{ github_runner_arc_platform_namespace }}"
   when: github_runner_arc_node_recovery_enabled | bool
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 - name: "Node recovery: install the watcher"
   kubernetes.core.k8s:
@@ -49,6 +53,9 @@
       kubernetes.core.k8s_info:
         kind: Node
       register: github_runner_arc_node_recovery_nodes
+      until: github_runner_arc_node_recovery_nodes is not failed or github_runner_arc_node_recovery_nodes is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_arc_api_retries }}"
+      delay: "{{ github_runner_arc_api_delay }}"
 
     # Only nodes carrying the watcher's own annotation, and only the out-of-service taint; every other taint and annotation is kept.
     - name: "Node recovery: remove the taint it applied"

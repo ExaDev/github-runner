@@ -18,6 +18,10 @@
         name: coredns-custom
         namespace: kube-system
       data: "{{ github_runner_cluster_dns_custom }}"
+  register: github_runner_cluster_api_call
+  until: github_runner_cluster_api_call is not failed or github_runner_cluster_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_cluster_api_retries }}"
+  delay: "{{ github_runner_cluster_api_delay }}"
 
 - name: Give k3s's CoreDNS Deployment its replicas, their placement and the digest of the role's configuration
   kubernetes.core.k8s:
@@ -29,6 +33,10 @@
     namespace: kube-system
     name: coredns
     definition: "{{ github_runner_cluster_dns_replicas | exadev.github_runner.cluster_dns_patch(github_runner_cluster_dns_custom) }}"
+  register: github_runner_cluster_api_call
+  until: github_runner_cluster_api_call is not failed or github_runner_cluster_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_cluster_api_retries }}"
+  delay: "{{ github_runner_cluster_api_delay }}"
 
 - name: Start the wait for the cluster's DNS pods
   ansible.builtin.set_fact:

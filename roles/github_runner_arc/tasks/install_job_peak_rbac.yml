@@ -14,6 +14,10 @@
         - apiGroups: [""]
           resources: ["events"]
           verbs: ["create"]
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 - name: "Job peaks: bind it to the runner service account for {{ profile.label }}"
   kubernetes.core.k8s:
@@ -32,3 +36,7 @@
         kind: Role
         name: github-runner-job-peak-writer
         apiGroup: rbac.authorization.k8s.io
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"

@@ -4,3 +4,7 @@
 - name: "Platform: create the priority class for the platform's own pods"
   kubernetes.core.k8s:
     definition: "{{ lookup('ansible.builtin.template', 'platform-priority-class.yaml.j2') | from_yaml }}"
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"

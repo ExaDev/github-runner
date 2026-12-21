@@ -41,6 +41,10 @@
         - apiGroups: [""]
           resources: ["nodes"]
           verbs: ["get", "list"]
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 - name: "Platform: heartbeat RBAC - bind node-reader"
   kubernetes.core.k8s:
@@ -57,6 +61,10 @@
         kind: ClusterRole
         name: github-runner-heartbeat-nodes-reader
         apiGroup: rbac.authorization.k8s.io
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 # heartbeat: list runner pods in every scale-set namespace, to spot ones the scheduler cannot place (cluster-wide, since each profile has its own namespace).
 - name: "Platform: heartbeat RBAC - read runner pods"
@@ -70,6 +78,10 @@
         - apiGroups: [""]
           resources: ["pods"]
           verbs: ["get", "list"]
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 - name: "Platform: heartbeat RBAC - bind pods-reader"
   kubernetes.core.k8s:
@@ -86,6 +98,10 @@
         kind: ClusterRole
         name: github-runner-heartbeat-pods-reader
         apiGroup: rbac.authorization.k8s.io
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 # heartbeat: read each scale set's AutoscalingRunnerSet, to confirm every configured one exists (cluster-wide, since each profile has its own namespace).
 - name: "Platform: heartbeat RBAC - read scale sets"
@@ -99,6 +115,10 @@
         - apiGroups: ["actions.github.com"]
           resources: ["autoscalingrunnersets"]
           verbs: ["get", "list"]
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 - name: "Platform: heartbeat RBAC - bind scale-sets-reader"
   kubernetes.core.k8s:
@@ -115,6 +135,10 @@
         kind: ClusterRole
         name: github-runner-heartbeat-scale-sets-reader
         apiGroup: rbac.authorization.k8s.io
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 # heartbeat: read the ARC controller's own Deployment readiness, in its own namespace.
 - name: "Platform: heartbeat RBAC - read the ARC controller Deployment"
@@ -129,6 +153,10 @@
         - apiGroups: ["apps"]
           resources: ["deployments"]
           verbs: ["get", "list"]
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 - name: "Platform: heartbeat RBAC - bind controller-reader"
   kubernetes.core.k8s:
@@ -146,6 +174,10 @@
         kind: Role
         name: github-runner-heartbeat-controller-reader
         apiGroup: rbac.authorization.k8s.io
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 # heartbeat: read the autoscaler's own shared status ConfigMap, the deployed-state ConfigMap and, with the role controller installed, its status ConfigMap, scoped by resourceNames to the objects it actually touches.
 - name: "Platform: heartbeat RBAC - read the autoscaler status ConfigMap"
@@ -161,6 +193,10 @@
           resources: ["configmaps"]
           resourceNames: "{{ ['autoscaler-status', github_runner_arc_deployed_state_configmap] + ([github_runner_arc_role_controller_status_configmap] if github_runner_arc_role_controller_enabled | bool else []) }}"
           verbs: ["get"]
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 - name: "Platform: heartbeat RBAC - bind status-reader"
   kubernetes.core.k8s:
@@ -178,6 +214,10 @@
         kind: Role
         name: github-runner-heartbeat-status-reader
         apiGroup: rbac.authorization.k8s.io
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 - name: "Platform: autoscaler RBAC"
   when: github_runner_arc_fleet.autoscaled | length > 0
@@ -197,6 +237,10 @@
             - apiGroups: [""]
               resources: ["nodes"]
               verbs: ["get", "list"]
+      register: github_runner_arc_api_call
+      until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_arc_api_retries }}"
+      delay: "{{ github_runner_arc_api_delay }}"
 
     - name: "Platform: autoscaler RBAC - bind node-metrics-reader"
       kubernetes.core.k8s:
@@ -213,6 +257,10 @@
             kind: ClusterRole
             name: github-runner-autoscaler-node-metrics-reader
             apiGroup: rbac.authorization.k8s.io
+      register: github_runner_arc_api_call
+      until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_arc_api_retries }}"
+      delay: "{{ github_runner_arc_api_delay }}"
 
     # autoscaler: list every pod in the cluster, to subtract from each node what the pods on it request when working out how many runners it places (scripts/autoscaler-ceiling.jq). A node's pods can be in any namespace, so this is cluster-wide, as the heartbeat's own pod read is; it reads pods only, and the nodes come from node-metrics-reader above.
     - name: "Platform: autoscaler RBAC - read the pods on every node"
@@ -226,6 +274,10 @@
             - apiGroups: [""]
               resources: ["pods"]
               verbs: ["get", "list"]
+      register: github_runner_arc_api_call
+      until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_arc_api_retries }}"
+      delay: "{{ github_runner_arc_api_delay }}"
 
     - name: "Platform: autoscaler RBAC - bind node-pods-reader"
       kubernetes.core.k8s:
@@ -242,6 +294,10 @@
             kind: ClusterRole
             name: github-runner-autoscaler-node-pods-reader
             apiGroup: rbac.authorization.k8s.io
+      register: github_runner_arc_api_call
+      until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_arc_api_retries }}"
+      delay: "{{ github_runner_arc_api_delay }}"
 
     # autoscaler: read and patch each pooled profile's own AutoscalingRunnerSet (scoped to that one object by resourceNames), and read pod metrics in its namespace. One Role/RoleBinding pair per pooled profile, since each lives in its own namespace.
     - name: "Platform: autoscaler RBAC - manage each pooled AutoscalingRunnerSet and read pod metrics"
@@ -318,6 +374,10 @@
               resources: ["configmaps"]
               resourceNames: ["autoscaler-status"]
               verbs: ["get", "patch"]
+      register: github_runner_arc_api_call
+      until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_arc_api_retries }}"
+      delay: "{{ github_runner_arc_api_delay }}"
 
     - name: "Platform: autoscaler RBAC - bind status-writer"
       kubernetes.core.k8s:
@@ -335,6 +395,10 @@
             kind: Role
             name: github-runner-autoscaler-status-writer
             apiGroup: rbac.authorization.k8s.io
+      register: github_runner_arc_api_call
+      until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_arc_api_retries }}"
+      delay: "{{ github_runner_arc_api_delay }}"
 
 # Pre-created empty rather than left for the autoscaler to create on first poll: neither ServiceAccount above is granted `create` on configmaps, only get/patch - a deliberate minimal-permission choice. If this ConfigMap is ever deleted by hand, both pods fail loud (RBAC Forbidden on create) rather than silently recreating it, and it self-heals the next time this task runs. Created only when absent: once the autoscaler owns its contents, applying the empty definition again would wipe its live status and raise-confirm counter on every run.
 - name: "Platform: check whether the shared autoscaler-status ConfigMap exists"
@@ -343,6 +407,9 @@
     namespace: "{{ github_runner_arc_platform_namespace }}"
     name: autoscaler-status
   register: github_runner_arc_autoscaler_status_configmap
+  until: github_runner_arc_autoscaler_status_configmap is not failed or github_runner_arc_autoscaler_status_configmap is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 - name: "Platform: pre-create the shared autoscaler-status ConfigMap"
   when: github_runner_arc_autoscaler_status_configmap.resources | length == 0
@@ -357,6 +424,10 @@
         status.json: ""
         raise-confirm-count: "0"
         rebalance-confirm-count: "0"
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 - name: "Platform: create/update heartbeat's GitHub PAT secret"
   kubernetes.core.k8s:
@@ -371,6 +442,10 @@
         token: "{{ github_runner_arc_heartbeat_gh_token }}"
   no_log: true
   when: github_runner_arc_manage_secrets | bool
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 - name: "Platform: create/update the image pull secret"
   kubernetes.core.k8s:
@@ -383,6 +458,10 @@
       username: "{{ github_runner_arc_ghcr_username }}"
       password: "{{ github_runner_arc_ghcr_token }}"
       annotations: {}
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 - name: "Platform: remove any pull Secret no longer in use"
   kubernetes.core.k8s:
@@ -394,6 +473,10 @@
   # The deleted Secret's data is the credential, and a --diff shows it.
   no_log: true
   when: not (github_runner_arc_pull_secret_in_use | bool)
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 - name: "Platform: choose the pull Secret its Deployments use"
   ansible.builtin.include_tasks: choose_platform_pull_secrets.yml
@@ -462,6 +545,10 @@
         [{'name': 'HEARTBEAT_CONTROLLER_NAMESPACE', 'value': github_runner_arc_controller_namespace}]
         if github_runner_arc_controller_namespace != 'actions-runner-controller' else []
       }}
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 - name: "Platform: measure the autoscaled pool's ceiling from the eligible nodes"
   # arc_profiles already rejects more than one autoscaled profile setting sizing, so at most one iteration of this loop ever runs its task.
@@ -564,6 +651,10 @@
                     cpu: "200m"
                     memory: "64Mi"
                     ephemeral-storage: "{{ github_runner_arc_platform_ephemeral_storage_limit }}"
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 # The per-node pressure reporters the autoscaler reads, or their removal when turned off.
 - name: "Platform: install the node pressure reporter, or remove it when turned off"

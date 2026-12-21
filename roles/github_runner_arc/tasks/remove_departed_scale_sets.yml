@@ -17,6 +17,9 @@
     kind: Namespace
     label_selectors: "{{ github_runner_arc_scale_set_namespace_labels | exadev.github_runner.arc_label_selectors }}"
   register: github_runner_arc_marked_namespaces
+  until: github_runner_arc_marked_namespaces is not failed or github_runner_arc_marked_namespaces is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 - name: "Departed scale sets: find those whose profile has left the inventory"
   ansible.builtin.set_fact:
@@ -44,6 +47,9 @@
   changed_when: false
   check_mode: false
   register: github_runner_arc_departed_releases
+  until: github_runner_arc_departed_releases is not failed or github_runner_arc_departed_releases is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
 
 - name: "Departed scale sets: list the ephemeral runners in each departed namespace"
   kubernetes.core.k8s_info:
