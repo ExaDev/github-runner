@@ -1,3 +1,13 @@
+## [3.20.1](https://github.com/ExaDev/github-runner/compare/v3.20.0...v3.20.1) (2026-12-21)
+
+### Bug Fixes
+
+* retry transient API failures in every single-object kubernetes.core task ([14e2ff5](https://github.com/ExaDev/github-runner/commit/14e2ff57907d44d9138eb752e68212873ec0274e))
+
+### Tests
+
+* require the transient retry on every API call of the ARC and cluster roles ([894610b](https://github.com/ExaDev/github-runner/commit/894610bf916464b1f750d99b4dcfa6ade204aced))
+
 ## [3.20.0](https://github.com/ExaDev/github-runner/compare/v3.19.0...v3.20.0) (2026-12-21)
 
 ### Features
