@@ -285,6 +285,8 @@ EOF
     echo "        github_runner_cluster_etcd_heartbeat_interval: ${etcd_heartbeat_ms}"
     echo "        github_runner_cluster_etcd_election_timeout: ${etcd_election_ms}"
     echo "        github_runner_cluster_regrade: ${regrade}"
+    # A scenario runs the role again within minutes of starting the cluster, so every server has only just started; recreate_a_joined_server checks the role's default window refuses that, and the rest run with a window of a second.
+    echo "        github_runner_cluster_server_stability_window: 1"
     if [ "${role_controller:-0}" = 1 ]; then echo "        github_runner_cluster_role_controller: true"; fi
     # The test cluster is throwaway: the role must not install a login item that starts the host's Colima profile.
     echo "        github_runner_cluster_runtime_autostart: false"
@@ -481,7 +483,7 @@ wait_for_echo_pod_restart() {
 
 # A joined server's container is recreated because its Compose configuration changed. Its node must rejoin without anyone deleting its node-password Secret, because /etc/rancher/node is a volume that outlives the container, and no other node's container may restart. The change is a label, in a Compose file named only through github_runner_cluster_compose_files; the other nodes get an empty one, so their configuration is unchanged.
 recreate_a_joined_server() {
-  local target=2 index drift password_before password_after secret_before secret_after echo_restarts_before
+  local target=2 index drift password_before password_after secret_before secret_after echo_restarts_before output
   local -a started_before=() started_after=()
   drift='{"github_runner_cluster_compose_files": ["compose.grtest.yml", "compose.grtest-drift.yml"]}'
   log "A cluster the role has just started must have nothing to recreate"
@@ -495,6 +497,11 @@ recreate_a_joined_server() {
     started_before+=("$(started_of "$index")")
   done
   log "Changing $(node_name "$target")'s Compose configuration: the role must say it would recreate that container, and only that one"
+  log "With the default stability window the role must refuse it, since every server of this cluster started minutes ago"
+  if output=$(ansible_run -i "${work}/inventory.yml" "${repo_root}/tests/mesh/recreate_check.yml" --check -e "$drift" -e github_runner_cluster_server_stability_window=900 2>&1); then
+    fail "the role would recreate $(container "$target") beside servers that have only just started"
+  fi
+  grep -q "k3s last started at .* within the stability window of 15m0s" <<< "$(tr '\n' ' ' <<< "$output" | tr -s ' ')" || { echo "$output" >&2; fail "the refusal does not name a server that has only just started"; }
   [ "$(would_recreate -e "$drift")" = "$(container "$target") " ] || fail "expected the role to report $(container "$target") alone, it reported: $(would_recreate -e "$drift")"
   secret_before=$(kubectl_on 1 get secret -n kube-system "$(node_name "$target").node-password.k3s" -o jsonpath='{.metadata.uid}')
   [ -n "$secret_before" ] || fail "$(node_name "$target") has no node-password Secret"
@@ -619,6 +626,8 @@ write_host_network_inventory() {
     echo "        github_runner_cluster_network_mode: host"
     echo "        github_runner_cluster_lan_cidr: ${subnet_prefix}.0/24"
     echo "        github_runner_cluster_k3s_token: ${k3s_token}"
+    # The etcd_lan scenario moves one member per run, minutes apart, so every server has only just started.
+    echo "        github_runner_cluster_server_stability_window: 1"
     echo "      hosts:"
     for index in $(seq 1 "$node_count"); do
       echo "        $(node_name "$index"):"
