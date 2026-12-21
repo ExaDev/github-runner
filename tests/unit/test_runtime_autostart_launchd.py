@@ -148,8 +148,18 @@ class LaunchdJobTest(RoleFixture):
         self.assertEqual(self.changes(), ["colima colima start --profile default --activate=false", f"colima launchctl bootstrap gui/{UID} {self.plist}"])
         self.assertEqual(list(self.daemons.iterdir()), [])
         self.assertFalse((self.stub / "sudo.log").exists())
-        # The VM's own systemd units live under /etc/systemd/system, which is not launchd's system domain.
-        self.assertEqual([call for call in self.calls() if "system" in call and "colima ssh" not in call], [])
+        # The profile's own job, by its label or its property list, never reaches the system domain; the VM priority daemon is a host-wide job of its own that does (below).
+        self.assertEqual([call for call in self.calls() if re.search(r"launchctl \S+ system", call) and "com.exadev.github-runner.colima." in call], [])
+
+    def test_the_default_profile_keeps_its_login_agent_beside_the_vm_priority_daemon_in_the_system_domain(self) -> None:
+        self.state("session")
+        result = self.run_role(github_runner_cluster_vm_priority=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        daemon = self.daemons / "com.exadev.github-runner.vm-priority.plist"
+        self.assertEqual(self.changes(), ["colima colima start --profile default --activate=false", f"colima launchctl bootstrap gui/{UID} {self.plist}", f"- launchctl bootstrap system {daemon}"])
+        self.assertEqual(list(self.daemons.iterdir()), [daemon])
+        self.assertEqual(self.system_calls(), [f"- launchctl bootstrap system {daemon}"])
+        self.assertEqual([call for call in self.calls() if re.search(r"launchctl \S+ system", call) and "com.exadev.github-runner.colima." in call], [])
 
     def test_autostart_off_leaves_an_installed_daemon_and_agent_as_they_are(self) -> None:
         self.state("runtime-up")
