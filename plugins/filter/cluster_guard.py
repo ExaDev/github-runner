@@ -1,4 +1,4 @@
-"""Filters the github_runner_cluster role uses before it restarts a node (moving its container between networks, resizing its Colima VM): whether the restart would be safe for the cluster, whether the fleet-regrade Lease that serialises such steps may be taken and how it is given back, whether the role controller holds it for a voter swap, during which no run of the role may change a node, and whether the Docker host has an address on the LAN."""
+"""Filters the github_runner_cluster role uses before it restarts a node (moving its container between networks, resizing its Colima VM): whether the restart would be safe for the cluster, whether the fleet-regrade Lease that serialises such steps may be taken and how it is given back, whether the role controller holds it for a voter swap, during which no run of the role may change a node, whether every other server's k3s has run for long enough to count as settled, and whether the Docker host has an address on the LAN."""
 
 from __future__ import annotations
 
@@ -150,6 +150,67 @@ def cluster_guard_state(results: Any) -> dict[str, Any]:
             return {"state": {"nodes": state["nodes"].get("items", []), "pods": state["pods"].get("items", [])}, "problem": ""}
         reasons.append(f"{host} gave an answer that is not the cluster's state")
     return {"state": None, "problem": f"The cluster could not be read through any server of the inventory, so whether moving this node is safe cannot be told: {'; '.join(reasons)}."}
+
+
+# The date and time of day, to the second, in both forms a server's start is read in: Docker's RFC 3339 (2026-12-21T11:32:07.123456789Z) and systemd's with --timestamp=utc (Mon 2026-12-21 11:32:07 UTC). Both are UTC.
+_START_TIME = re.compile(r"(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})")
+
+
+def _utc_second(text: str) -> datetime | None:
+    found = _START_TIME.search(text)
+    return datetime.strptime(f"{found.group(1)}T{found.group(2)}", "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc) if found else None
+
+
+def _span(seconds: int) -> str:
+    return f"{seconds // 60}m{seconds % 60}s"
+
+
+def cluster_unsettled_servers(reads: Any, window: Any, hostvars: Any) -> list[str]:
+    """Name every other server whose k3s started too recently to be counted on while this server's etcd member is away, or return an empty list.
+
+    A node stays Ready for the node controller's grace period after its k3s restarts, so Ready alone passes a server that restarted a minute ago or restarts every few minutes; taking a voter away forces a leader election, and a peer that restarts during it costs the cluster its quorum. A start that this run made itself and then waited for (the host's ``github_runner_cluster_settled_start``, recorded once its node was Ready on a heartbeat from that start) is no such sign, so it counts as settled while it is still the latest start.
+
+    :param reads: the loop results of tasks/server_started_read.yml, each with its ``item`` (the server's entry of the topology's hosts as ``dict2items`` gives it) and, on success, ``stdout`` lines ``started=<time>``, ``now=<time>`` (the host's clock, so that no two clocks are compared) and ``restarts=<count>`` (empty when not known). :param window: how many seconds a server's k3s must have run, a positive integer. :param hostvars: Ansible's hostvars, read for each server's ``github_runner_cluster_settled_start``. :returns: one sentence per server that started within the window or whose start could not be read. :raises AnsibleFilterError: if the reads are not loop results with an item or the window is not a positive integer.
+    """
+    if not isinstance(reads, Sequence) or isinstance(reads, str):
+        raise AnsibleFilterError("The reads must be a list of loop results.")
+    if isinstance(window, bool) or not isinstance(window, int) or window <= 0:
+        raise AnsibleFilterError(f"The stability window must be a positive number of seconds, not {window!r}.")
+    if not isinstance(hostvars, Mapping):
+        raise AnsibleFilterError("The hostvars must be a mapping of host names to their variables.")
+    problems: list[str] = []
+    for result in reads:
+        if not isinstance(result, Mapping) or not isinstance(result.get("item"), Mapping) or not isinstance(result["item"].get("value"), Mapping):
+            raise AnsibleFilterError(f"{result!r} is not a loop result over the topology's hosts.")
+        host = str(result["item"]["key"])
+        node = str(result["item"]["value"]["node_name"])
+        if result.get("unreachable"):
+            problems.append(f"server {node}'s host could not be reached to read when its k3s last started ({_reason(result)})")
+            continue
+        message = str(result.get("msg", "") or "")
+        if result.get("timedout") or any(text in message for text in TIMEOUT_MESSAGES):
+            problems.append(f"when server {node}'s k3s last started could not be read within github_runner_cluster_cluster_read_timeout")
+            continue
+        if result.get("rc") != 0:
+            problems.append(f"when server {node}'s k3s last started could not be read ({_reason(result)})")
+            continue
+        fields = dict(line.split("=", 1) for line in str(result.get("stdout", "")).splitlines() if "=" in line)
+        started_text = fields.get("started", "")
+        started, now = _utc_second(started_text), _utc_second(fields.get("now", ""))
+        if started is None or now is None:
+            problems.append(f"when server {node}'s k3s last started could not be read (its host printed no start time)")
+            continue
+        # A host outside the inventory has no variables, and one whose start this run did not wait for has no recorded start.
+        settled = hostvars[host].get("github_runner_cluster_settled_start") if host in hostvars else None
+        if isinstance(settled, str) and _utc_second(settled) == started:
+            continue
+        age = int((now - started).total_seconds())
+        if age >= window:
+            continue
+        restarts = fields.get("restarts", "").strip()
+        counted = f" ({restarts} restarts recorded on its host)" if restarts.isdigit() else ""
+        problems.append(f"server {node}'s k3s last started at {started.strftime('%Y-%m-%dT%H:%M:%SZ')}, {_span(age)} before this check, within the stability window of {_span(window)}{counted}")
+    return problems
 
 
 def addresses_in_network(lines: Any, network: Any) -> list[str]:
@@ -317,4 +378,5 @@ class FilterModule:
             "cluster_lease_claim": cluster_lease_claim,
             "cluster_lease_release": cluster_lease_release,
             "cluster_role_lease_guard": cluster_role_lease_guard,
+            "cluster_unsettled_servers": cluster_unsettled_servers,
         }

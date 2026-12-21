@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import textwrap
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +22,7 @@ LAN = "192.0.2.0/24"
 ON_LAN = "3: col0    inet 192.0.2.44/24 brd 192.0.2.255 scope global col0\\       valid_lft 85000sec"
 OFF_LAN = "2: eth0    inet 192.168.5.1/24 brd 192.168.5.255 scope global eth0\\       valid_lft 85000sec"
 
-# The stand-in docker appends its arguments and DOCKER_CONTEXT to calls.log and answers from files in the work directory: docker ps lists container-state (empty: no such container), or, when asked for the Compose project labels of the running containers, running (one name|project line each; no file: none), docker run prints addresses, a "--" line and links, and docker exec answers kubectl: /readyz/etcd from etcd-<container> (no file: the read fails), the node list from nodes.json and the pods from pods.json. A daemon-down file makes every call fail, kubectl-nodes-fails (or kubectl-nodes-fails-<container>) makes the node list fail, and hang-<context> makes docker exec on that context sleep for the seconds it holds.
+# The stand-in docker appends its arguments and DOCKER_CONTEXT to calls.log and answers from files in the work directory: docker ps lists container-state (empty: no such container), or, when asked for the Compose project labels of the running containers, running (one name|project line each; no file: none), docker run prints addresses, a "--" line and links, and docker inspect prints a container's start and restart count from started-<container> (no file: long ago, none), docker exec answers kubectl: /readyz/etcd from etcd-<container> (no file: the read fails), the node list from nodes.json and the pods from pods.json. A daemon-down file makes every call fail, kubectl-nodes-fails (or kubectl-nodes-fails-<container>) makes the node list fail, and hang-<context> makes docker exec on that context sleep for the seconds it holds.
 STUBS = {
     "docker": """\
         #!/bin/sh
@@ -30,6 +31,7 @@ STUBS = {
         case "$1" in
           ps) case "$*" in *Label*) { [ -e "$STUB_DIR/running" ] && cat "$STUB_DIR/running"; true; } ;; *) cat "$STUB_DIR/container-state" ;; esac ;;
           run) cat "$STUB_DIR/addresses"; echo --; cat "$STUB_DIR/links" ;;
+          inspect) for last; do :; done; if [ -e "$STUB_DIR/started-$last" ]; then cat "$STUB_DIR/started-$last"; else echo "2000-01-01T00:00:00.000000000Z 0"; fi ;;
           exec)
             [ -e "$STUB_DIR/hang-${DOCKER_CONTEXT:--}" ] && sleep "$(cat "$STUB_DIR/hang-${DOCKER_CONTEXT:--}")"
             case "$5" in
@@ -42,7 +44,7 @@ STUBS = {
 }
 LINKS = "1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue state UNKNOWN\\    link/loopback 00:00:00:00:00:00\n2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc fq_codel state UP\\    link/ether 02:00:00:00:00:01"
 TAILSCALE_LINK = "5: tailscale0: <POINTOPOINT,MULTICAST,NOARP,UP,LOWER_UP> mtu 1280 qdisc fq_codel state UNKNOWN\\    link/none"
-TOPOLOGY = {"hosts": {name: {"role": "server", "bootstrap": name == "node1", "node_name": name} for name in ("node1", "node2", "node3")}}
+TOPOLOGY = {"hosts": {name: {"role": "server", "bootstrap": name == "node1", "node_name": name, "native": False} for name in ("node1", "node2", "node3")}}
 
 
 def node(name: str, ready: bool = True, labelled: bool = True) -> dict[str, Any]:
@@ -151,6 +153,17 @@ class HostNetworkRoleTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("node3 (etcd not reported healthy)", result.stdout)
 
+    def test_a_server_whose_k3s_has_only_just_started_refuses_the_move(self) -> None:
+        # Ready and a healthy etcd lag a restart, so a server that restarted a minute ago passes both.
+        started = (datetime.now(timezone.utc) - timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%S.%f000Z")
+        (self.work / "started-node3-k3s").write_text(f"{started} 7\n")
+        result = self.run_tasks()
+        self.assertNotEqual(result.returncode, 0)
+        text = " ".join(result.stdout.split())
+        self.assertIn("Not moving node1 to the host network, which recreates its container: server node3's k3s last started at", text)
+        self.assertIn("(7 restarts recorded on its host)", text)
+        self.assertIn("docker ctx3 inspect --format {{.State.StartedAt}} {{.RestartCount}} node3-k3s", self.calls())
+
     def test_servers_without_role_labels_refuse_the_move(self) -> None:
         self.state(addresses=[ON_LAN], container="running github-runner_default", nodes=[node("node1", labelled=False), node("node2", labelled=False), node("node3", ready=False, labelled=False)], pods=[])
         result = self.run_tasks()
@@ -184,7 +197,7 @@ class HostNetworkRoleTest(unittest.TestCase):
         self.assertIn("docker ctx2 exec node2-k3s kubectl get nodes --request-timeout=30s -o json", self.calls())
 
     def test_an_agent_in_a_group_with_no_bootstrap_host_reads_the_servers(self) -> None:
-        topology = {"hosts": {"node1": {"role": "server", "bootstrap": False, "node_name": "node1"}, "node2": {"role": "agent", "bootstrap": False, "node_name": "node2"}}}
+        topology = {"hosts": {"node1": {"role": "server", "bootstrap": False, "node_name": "node1", "native": False}, "node2": {"role": "agent", "bootstrap": False, "node_name": "node2", "native": False}}}
         self.state(addresses=[ON_LAN], container="running github-runner_default", nodes=[node("node1"), node("node2", labelled=False)], pods=[])
         result = self.run_tasks(limit="node2", github_runner_cluster_effective_node_role="agent", github_runner_cluster_effective_node_name="node2", github_runner_cluster_topology=topology)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -199,7 +212,7 @@ class HostNetworkRoleTest(unittest.TestCase):
         self.assertFalse([call for call in calls if call.endswith("--raw /readyz/etcd")], "an agent has no etcd vote for the others to keep")
 
     def test_an_agent_whose_servers_are_outside_the_inventory_says_why_it_cannot_move(self) -> None:
-        topology = {"hosts": {"node2": {"role": "agent", "bootstrap": False, "node_name": "node2"}}}
+        topology = {"hosts": {"node2": {"role": "agent", "bootstrap": False, "node_name": "node2", "native": False}}}
         result = self.run_tasks(limit="node2", github_runner_cluster_effective_node_role="agent", github_runner_cluster_effective_node_name="node2", github_runner_cluster_topology=topology)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("The inventory holds no server of this cluster", result.stdout)

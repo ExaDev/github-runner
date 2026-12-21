@@ -6,7 +6,7 @@
 # - restart: the server runs and something it reads changed. Its etcd member is away while k3s restarts.
 # - start: the server unit is installed and stopped; it is started, and rejoins with its own datastore.
 #
-# Every one but a start, and a first start that bootstraps, goes ahead only while every other etcd voter the cluster lists is Ready, read from each node's etcd role label (plugins/filter/cluster_native.py's cluster_native_voter_blockers), never from the inventory, since a host's role can change at run time. Under --check the guard still reads and refuses, and the change is reported, not made.
+# Every one but a start, and a first start that bootstraps, goes ahead only while every other etcd voter the cluster lists is Ready, read from each node's etcd role label (plugins/filter/cluster_native.py's cluster_native_voter_blockers), never from the inventory, since a host's role can change at run time; a restart also waits until every other server of the inventory's k3s has run for github_runner_cluster_server_stability_window (tasks/servers_settled.yml). Under --check the guard still reads and refuses, and the change is reported, not made.
 
 - name: Work out what this server's unit needs
   ansible.builtin.set_fact:
@@ -53,6 +53,14 @@
   when:
     - github_runner_cluster_native_voters is not skipped
     - github_runner_cluster_native_voter_problems | length > 0
+
+- name: Refuse to restart this server while another server's k3s has only just started
+  # Only a restart takes this server's etcd member away; a promotion adds a learner and a start or first start brings a member back. Ready, checked above, lags a restart, so a server that is restarting over and over can pass it.
+  ansible.builtin.include_tasks: servers_settled.yml
+  vars:
+    github_runner_cluster_settled_action: >-
+      restarting {{ github_runner_cluster_native_server_service }} on {{ inventory_hostname }}
+  when: github_runner_cluster_native_turn == 'restart'
 
 - name: Report what a real run would do to this server
   ansible.builtin.debug:
@@ -148,6 +156,10 @@
         github_runner_cluster_native_poll: 5
       changed_when: false
       when: github_runner_cluster_native_started_level.content | b64decode | trim == 'etcd-only'
+
+    - name: Record the start of this server's k3s that the turn waited for
+      # So that the next server's turn (tasks/servers_settled.yml) counts this start as settled rather than as a server that has only just started.
+      ansible.builtin.include_tasks: server_settled_record.yml
 
     - name: Let the node run workloads again
       become: true

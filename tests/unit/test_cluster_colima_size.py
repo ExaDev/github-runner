@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -216,9 +217,10 @@ class LeaseFilterTest(unittest.TestCase):
         self.assertIs(filters["cluster_lease_release"], guard.cluster_lease_release)
 
 
-# Stands in for docker and colima, one script under two names, with state in files under $STUB: vm/<profile>.json is the profile's VM as `colima list --json` prints it, and while its status is not Running the Docker daemon of that profile does not answer and its containers do not run; containers/<container> holds what `docker ps` prints for a container (each host's node container is <host>-k3s, in the profile named for the host, as its node is); nodes.json and pods.json are what kubectl lists, etcd-<container> exists while that server's etcd reports ok, lease.json is the fleet-regrade Lease (no file: NotFound), runners holds how many polls still find a runner pod on the node, restarted-<profile> exists once the VM was started again after a stop, which is when its node's kubelet lease is renewed later than the stop, and colima-start-fails makes a start fail. Every call is appended to calls.log as "<DOCKER_CONTEXT or -> <tool> <arguments>".
+# Stands in for docker and colima, one script under two names, with state in files under $STUB: vm/<profile>.json is the profile's VM as `colima list --json` prints it, and while its status is not Running the Docker daemon of that profile does not answer and its containers do not run; containers/<container> holds what `docker ps` prints for a container (each host's node container is <host>-k3s, in the profile named for the host, as its node is); nodes.json and pods.json are what kubectl lists, etcd-<container> exists while that server's etcd reports ok, lease.json is the fleet-regrade Lease (no file: NotFound), runners holds how many polls still find a runner pod on the node, restarted-<profile> exists once the VM was started again after a stop, which is when its node's kubelet lease is renewed later than the stop, and started-<profile> holds when its node container started then (long ago until it does), and colima-start-fails makes a start fail. Every call is appended to calls.log as "<DOCKER_CONTEXT or -> <tool> <arguments>".
 STUB = """#!{python}
 import json, os, sys
+from datetime import datetime, timezone
 stub = os.environ["STUB"]
 tool = os.path.basename(sys.argv[0])
 args = sys.argv[1:]
@@ -258,6 +260,7 @@ if tool == "colima":
         state["status"] = "Running"
         write(json.dumps(state), "vm", profile + ".json")
         write("", "restarted-" + profile)
+        write(datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f000Z"), "started-" + profile)
     else:
         die("unexpected colima call: " + " ".join(args))
     sys.exit(0)
@@ -267,6 +270,11 @@ if command == "ps":
     if not running(container.removesuffix("-k3s")):
         die("Cannot connect to the Docker daemon")
     print(read("containers", container) or "", end="")
+    sys.exit(0)
+if command == "inspect":
+    if not running(args[-1].removesuffix("-k3s")):
+        die("Cannot connect to the Docker daemon")
+    print((read("started-" + args[-1].removesuffix("-k3s")) or "2000-01-01T00:00:00.000000000Z") + " 0")
     sys.exit(0)
 if command != "exec":
     die("unexpected docker call: " + " ".join(args))
@@ -524,6 +532,16 @@ class ColimaSizeRoleTest(unittest.TestCase):
         self.assertIn("server2 (etcd not reported healthy)", result.stdout)
         self.assertEqual(self.mutating(), [])
 
+    def test_another_server_whose_k3s_has_only_just_started_refuses_before_anything_changes(self) -> None:
+        # Ready and a healthy etcd lag a restart, so a server that restarted a minute ago passes both.
+        self.write("started-server3", (datetime.now(timezone.utc) - timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%S.%f000Z"))
+        result = self.run_role(limit="server1", github_runner_cluster_colima_memory_gib=8)
+        self.assertNotEqual(result.returncode, 0)
+        text = " ".join(result.stdout.split())
+        self.assertIn("Not resizing the Colima VM of server1", text)
+        self.assertRegex(text, r"server server3's k3s last started at \S+, 1m[0-2]s before this check, within the stability window of 15m0s \(0 restarts recorded on its host\)")
+        self.assertEqual(self.mutating(), [])
+
     def test_check_mode_reports_the_resize_and_changes_nothing(self) -> None:
         result = self.run_role("--check", limit="server1", github_runner_cluster_colima_memory_gib=8, github_runner_cluster_colima_cpus=4)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -617,6 +635,7 @@ class ColimaSizeRoleTest(unittest.TestCase):
         self.assertEqual([call for call in self.calls() if " kubectl " in call], [])
 
     def test_several_hosts_are_resized_one_at_a_time(self) -> None:
+        # Every turn after the first server's finds a server whose container started moments ago: the one an earlier turn restarted and waited for, which counts as settled.
         result = self.run_role(github_runner_cluster_colima_memory_gib=8)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         steps = [call for call in self.mutating() if re.search(r"(cordon|colima (stop|start))", call)]

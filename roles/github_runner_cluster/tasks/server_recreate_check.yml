@@ -1,5 +1,5 @@
 ---
-# Decides, before Docker Compose touches this server's container, whether that run would recreate it, and refuses when the recreate would take quorum away. Compose recreates a container whose configuration hash (the com.docker.compose.config-hash label it put on the container) differs from the hash of the configuration it renders now, so the role compares the two the same way, from the files on the host. A server's recreate stops its etcd member, so it goes ahead only while every other server reports Ready; the caller (tasks/start_server.yml) takes one server's turn at a time, so two servers are never away together. Publishes github_runner_cluster_recreate_reason (empty when Compose would keep the container, or there is none), github_runner_cluster_recreate_running (whether the container that would be recreated is running) and github_runner_cluster_recreate_held (whether other servers are registered and so hold quorum for it). Every task only reads; under --check the same answers are reported, as a change when a container would be recreated and as a failure when the run would refuse. Compares what the files on the host hold now, so a difference this same run would only write (the .env or a Compose file a task before this one has just changed, which --check does not write) shows once they are written. A Compose file the role would add to the host is named in Compose's rendering by leaving it out (github_runner_cluster_compose_files_in_use) and in the reason by name, since adding an override file always changes the configuration.
+# Decides, before Docker Compose touches this server's container, whether that run would recreate it, and refuses when the recreate would take quorum away. Compose recreates a container whose configuration hash (the com.docker.compose.config-hash label it put on the container) differs from the hash of the configuration it renders now, so the role compares the two the same way, from the files on the host. A server's recreate stops its etcd member, so it goes ahead only while every other server reports Ready and has run for github_runner_cluster_server_stability_window (tasks/servers_settled.yml); the caller (tasks/start_server.yml) takes one server's turn at a time, so two servers are never away together. Publishes github_runner_cluster_recreate_reason (empty when Compose would keep the container, or there is none), github_runner_cluster_recreate_running (whether the container that would be recreated is running) and github_runner_cluster_recreate_held (whether other servers are registered and so hold quorum for it). Every task only reads; under --check the same answers are reported, as a change when a container would be recreated and as a failure when the run would refuse. Compares what the files on the host hold now, so a difference this same run would only write (the .env or a Compose file a task before this one has just changed, which --check does not write) shows once they are written. A Compose file the role would add to the host is named in Compose's rendering by leaving it out (github_runner_cluster_compose_files_in_use) and in the reason by name, since adding an override file always changes the configuration.
 
 - name: Read the state and Compose configuration hash of this server's container
   # docker ps rather than docker inspect, so that a container that does not exist reads as absent while a daemon that cannot be reached fails the run. The label is empty on a container Compose did not make.
@@ -92,12 +92,22 @@
     - github_runner_cluster_recreate_nodes is not skipped
     - github_runner_cluster_recreate_blockers | length > 0
 
+- name: Refuse to recreate this server while another server's k3s has only just started
+  # Ready lags a restart by the node controller's grace period, so a server that is restarting over and over can pass the check above.
+  ansible.builtin.include_tasks: servers_settled.yml
+  vars:
+    github_runner_cluster_settled_action: >-
+      recreating {{ github_runner_cluster_node_container }} on {{ inventory_hostname }} ({{ github_runner_cluster_recreate_reason }})
+  when:
+    - github_runner_cluster_recreate_nodes is not skipped
+    - github_runner_cluster_recreate_held | bool
+
 - name: Report that this server's container would be recreated
   # An explicit change under --check, with the reason; in a real run the Compose task that follows is the change.
   ansible.builtin.debug:
     msg: >-
       Compose would recreate {{ github_runner_cluster_node_container }} on {{ inventory_hostname }}: {{ github_runner_cluster_recreate_reason }}.
-      {% if not github_runner_cluster_recreate_running | bool %}The container is not running, so the recreate takes no member away from the cluster.{% elif github_runner_cluster_recreate_held | bool %}Every other server reports Ready, so the recreate may go ahead.{% elif github_runner_cluster_recreate_peers | length > 0 %}No other server is registered yet, so there is no quorum to keep.{% endif %}
+      {% if not github_runner_cluster_recreate_running | bool %}The container is not running, so the recreate takes no member away from the cluster.{% elif github_runner_cluster_recreate_held | bool %}Every other server reports Ready and has run for the stability window, so the recreate may go ahead.{% elif github_runner_cluster_recreate_peers | length > 0 %}No other server is registered yet, so there is no quorum to keep.{% endif %}
   changed_when: true
   when:
     - github_runner_cluster_recreate_reason | length > 0

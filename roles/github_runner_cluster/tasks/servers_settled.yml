@@ -1,0 +1,29 @@
+---
+# Refuses to take this server's etcd member away unless every other server of the inventory's k3s has run for at least github_runner_cluster_server_stability_window seconds (plugins/filter/cluster_guard.py's cluster_unsettled_servers, on the reads of tasks/server_started_read.yml). The callers check first that the other servers are Ready; this adds what Ready cannot say, since a node stays Ready for the node controller's grace period after its k3s restarts, and a server that restarts every few minutes is Ready between restarts. A start this run made itself and waited for counts as settled (github_runner_cluster_settled_start), so the role's own one-at-a-time restarts do not hold up the next server's turn. Whatever cannot be read refuses. Takes github_runner_cluster_settled_action, what the step does in words that follow "Not" in a refusal. Only reads, under --check too; a refusal changes nothing.
+
+- name: Fail if the server stability window is not a positive whole number of seconds
+  ansible.builtin.fail:
+    msg: >-
+      github_runner_cluster_server_stability_window is '{{ github_runner_cluster_server_stability_window }}'; it must be a positive
+      whole number of seconds. Nothing was changed.
+  when: (github_runner_cluster_server_stability_window | string) is not match('^[1-9][0-9]*\\Z')
+
+- name: Read when k3s last started on every other server
+  ansible.builtin.include_tasks: server_started_read.yml
+  vars:
+    github_runner_cluster_started_of: >-
+      {{ github_runner_cluster_topology.hosts | dict2items | selectattr('value.role', 'equalto', 'server')
+         | rejectattr('key', 'equalto', inventory_hostname) | list }}
+
+- name: Refuse while another server's k3s started within the stability window
+  vars:
+    github_runner_cluster_unsettled: >-
+      {{ github_runner_cluster_started_reads.results
+         | exadev.github_runner.cluster_unsettled_servers(github_runner_cluster_server_stability_window | int, hostvars) }}
+  ansible.builtin.fail:
+    msg: >-
+      Not {{ github_runner_cluster_settled_action }}: {{ github_runner_cluster_unsettled | join('; ') }}.
+      Taking this server's etcd member away forces a leader election, and a server that has just started, or keeps restarting, can
+      restart again during it and cost the cluster its quorum, while its node still reports Ready. Run again once every other server
+      has run for {{ github_runner_cluster_server_stability_window }} seconds. Nothing was changed.
+  when: github_runner_cluster_unsettled | length > 0

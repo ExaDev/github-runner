@@ -1,5 +1,5 @@
 ---
-# Refuses a restart of this host's node unless the cluster stays safe without it (plugins/filter/cluster_guard.py's cluster_restart_blockers): the other servers with a Ready node and a healthy etcd must still be a majority of all servers, and, when github_runner_cluster_restart_guard_runners is true, no ARC runner pod that has not finished may be on the node. Whatever cannot be read refuses the restart. Shared by every step that restarts a running node: moving its container to the other network (tasks/host_network.yml) and resizing its Colima VM (tasks/colima_size_turn.yml). Takes github_runner_cluster_restart_guard_action, what the step does in words that follow "Not" in a refusal (for example "moving node1 to the host network, which recreates its container"), and github_runner_cluster_restart_guard_runners, false for a step that empties the node of its runner pods itself after this check. Every task only reads, and runs under --check too; a refusal changes nothing.
+# Refuses a restart of this host's node unless the cluster stays safe without it (plugins/filter/cluster_guard.py's cluster_restart_blockers): the other servers with a Ready node and a healthy etcd must still be a majority of all servers, and, when github_runner_cluster_restart_guard_runners is true, no ARC runner pod that has not finished may be on the node; a server also waits until every other server's k3s has run for github_runner_cluster_server_stability_window (tasks/servers_settled.yml). Whatever cannot be read refuses the restart. Shared by every step that restarts a running node: moving its container to the other network (tasks/host_network.yml) and resizing its Colima VM (tasks/colima_size_turn.yml). Takes github_runner_cluster_restart_guard_action, what the step does in words that follow "Not" in a refusal (for example "moving node1 to the host network, which recreates its container"), and github_runner_cluster_restart_guard_runners, false for a step that empties the node of its runner pods itself after this check. Every task only reads, and runs under --check too; a refusal changes nothing.
 
 - name: Read the cluster's nodes and this node's pods through each server of the inventory
   # Through the image's kubectl in each server's own container (as running_version.yml reads the cluster), this one first, each on its own host with its pinned Docker context, so the read needs no kubeconfig or published port on the host and no particular server to be up; each read is bounded by github_runner_cluster_cluster_read_timeout as a whole and as kubectl's --request-timeout. The first server that answers is the one the checks below use; plugins/filter/cluster_guard.py's cluster_guard_state says why for each when none does.
@@ -80,3 +80,10 @@
       Not {{ github_runner_cluster_restart_guard_action }}: {{ github_runner_cluster_guard_blockers | join(' ') }} Nothing was
       changed; run again once that has cleared.
   when: github_runner_cluster_guard_blockers | length > 0
+
+- name: Refuse to restart this server while another server's k3s has only just started
+  # Only a server's restart takes an etcd member away. Ready and a healthy etcd, checked above, lag a restart, so a server that is restarting over and over can pass them.
+  ansible.builtin.include_tasks: servers_settled.yml
+  vars:
+    github_runner_cluster_settled_action: "{{ github_runner_cluster_restart_guard_action }}"
+  when: github_runner_cluster_docker_role == 'server'

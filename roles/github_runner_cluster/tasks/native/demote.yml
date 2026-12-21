@@ -39,6 +39,12 @@
       Nothing was changed.
   when: github_runner_cluster_native_voter_problems | length > 0
 
+- name: Refuse to demote this server while another server's k3s has only just started
+  # The voters counted above are Ready, which lags a restart, so a voter that is restarting over and over can be counted on to hold quorum.
+  ansible.builtin.include_tasks: servers_settled.yml
+  vars:
+    github_runner_cluster_settled_action: "demoting {{ inventory_hostname }}"
+
 - name: Report the demotion a real run would make
   ansible.builtin.debug:
     msg: "demote {{ inventory_hostname }}: stop {{ github_runner_cluster_native_server_service }}, move its datastore aside, start {{ github_runner_cluster_native_agent_service }}"

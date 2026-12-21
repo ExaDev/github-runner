@@ -54,7 +54,7 @@ def flatten(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return found
 
 
-# Stands in for the docker CLI, with its state in files under $DOCKER_STUB: containers/<name>.state (what docker ps prints), .image, .hash (the Compose configuration hash label), .node/ (the files of the container's /etc/rancher/node), .volume (the volume mounted there) and .cp-fails; volumes/<name>/ and labels/<name>; rendered/<project>.txt (what docker compose config --hash prints); cluster.nodes (what kubectl get nodes prints, "<node> <Ready status>" per line); fleet-regrade.lease (what kubectl get lease fleet-regrade prints, nothing when absent); and containers/<name>.kubectl-fails and never-ready-<node>; leases/<node> counts reads of a node's lease, whose renewal is older than its container's start on the first read and later after that, which is also when the node reports Ready (kubelet confirming itself) unless never-ready-<node> exists. Every call is appended to calls.log with its DOCKER_CONTEXT, and the owner and mode of each file docker cp extracts to owners.log. docker cp moves a real tar stream between processes, so a pipeline that is wired wrongly moves nothing.
+# Stands in for the docker CLI, with its state in files under $DOCKER_STUB: containers/<name>.state (what docker ps prints), .image, .hash (the Compose configuration hash label), .started and .restarts (the container's start, 2000-01-01 when absent, and RestartCount, 0 when absent), .node/ (the files of the container's /etc/rancher/node), .volume (the volume mounted there) and .cp-fails; volumes/<name>/ and labels/<name>; rendered/<project>.txt (what docker compose config --hash prints); cluster.nodes (what kubectl get nodes prints, "<node> <Ready status>" per line); fleet-regrade.lease (what kubectl get lease fleet-regrade prints, nothing when absent); and containers/<name>.kubectl-fails and never-ready-<node>; leases/<node> counts reads of a node's lease, whose renewal is older than its container's start on the first read and later after that, which is also when the node reports Ready (kubelet confirming itself) unless never-ready-<node> exists. Every call is appended to calls.log with its DOCKER_CONTEXT, and the owner and mode of each file docker cp extracts to owners.log. docker cp moves a real tar stream between processes, so a pipeline that is wired wrongly moves nothing.
 DOCKER_STUB = """#!{python}
 import os, re, sys, tarfile
 stub = os.environ["DOCKER_STUB"]
@@ -115,7 +115,8 @@ elif command == "inspect":
     if ".Image" in args[2]:
         print(read("containers", args[-1] + ".image"))
     elif ".State.StartedAt" in args[2]:
-        print(read("containers", args[-1] + ".started") or "2000-01-01T00:00:00.000000000Z")
+        started = read("containers", args[-1] + ".started") or "2000-01-01T00:00:00.000000000Z"
+        print(started + (" " + (read("containers", args[-1] + ".restarts") or "0") if ".RestartCount" in args[2] else ""))
     else:
         print(read("containers", args[-1] + ".hash") or "")
 elif args[:2] == ["volume", "ls"]:
@@ -206,10 +207,11 @@ echo "stand-in: $(basename "$0") must not be called in this test" >&2
 exit 99
 """
 
-# Stands in for community.docker.docker_compose_v2, which would drive a real Compose project: logs the call, and, outside check mode, starts a project's k3s container, or recreates it when the hash Compose renders differs from the container's, which takes its node out of Ready (or, with a stale-ready file in the stub directory, leaves its old Ready condition in place, as the API does for a while) until a read of its lease shows the new kubelet. The project is named for its node.
+# Stands in for community.docker.docker_compose_v2, which would drive a real Compose project: logs the call, and, outside check mode, starts a project's k3s container, or recreates it when the hash Compose renders differs from the container's, stamping its start with the time, which takes its node out of Ready (or, with a stale-ready file in the stub directory, leaves its old Ready condition in place, as the API does for a while) until a read of its lease shows the new kubelet. The project is named for its node.
 COMPOSE_MODULE = """#!/usr/bin/python
 from __future__ import annotations
 import os
+from datetime import datetime, timezone
 from ansible.module_utils.basic import AnsibleModule
 
 def main():
@@ -242,6 +244,9 @@ def main():
                 handle.write("running")
             with open(hash_path, "w") as handle:
                 handle.write(wanted)
+            # The new container starts now, as Docker stamps it, so a later read of every other server's start sees how recently this one began.
+            with open(os.path.join(stub, "containers", project + "-k3s.started"), "w") as handle:
+                handle.write(datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f000Z"))
             lease = os.path.join(stub, "leases", project)
             if os.path.exists(lease):
                 os.remove(lease)
@@ -332,9 +337,13 @@ class RoleTestCase(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
 
-    def container(self, name: str, state: str = "running", config_hash: str | None = HASH_OLD, password: str | None = None, image: str = "sha256:0123") -> None:
+    def container(self, name: str, state: str = "running", config_hash: str | None = HASH_OLD, password: str | None = None, image: str = "sha256:0123", started: str | None = None, restarts: int | None = None) -> None:
         self.write("containers", f"{name}.state", text=state)
         self.write("containers", f"{name}.image", text=image)
+        if started is not None:
+            self.write("containers", f"{name}.started", text=started)
+        if restarts is not None:
+            self.write("containers", f"{name}.restarts", text=str(restarts))
         if config_hash is not None:
             self.write("containers", f"{name}.hash", text=config_hash)
         if password is not None:

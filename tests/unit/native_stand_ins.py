@@ -163,7 +163,12 @@ case "$command" in
   disable) rm -f "$state/enabled-$unit"; if [ -n "$now" ]; then rm -f "$state/active-$unit"; fi ;;
   start|restart) touch "$state/active-$unit"; case "$unit" in k3s|k3s-agent) join ;; esac ;;
   # Each start of a unit is a new run, with an invocation id of its own.
-  show) cat "$state/invocation-$unit" 2>/dev/null || echo 0 ;;
+  # The start of the unit's main process (long ago, so every server counts as settled) and its automatic restarts, or else its invocation id.
+  show) case "$*" in
+      *ExecMainStartTimestamp*) echo "Sat 2000-01-01 00:00:00 UTC" ;;
+      *NRestarts*) echo 0 ;;
+      *) cat "$state/invocation-$unit" 2>/dev/null || echo 0 ;;
+    esac ;;
 esac
 # A start of the server unit runs its ExecStartPre that records the regrading level, as systemd would, from the unit the role wrote: the real helper the role placed, with the paths the unit gives it.
 case "$command:$unit" in
@@ -201,6 +206,8 @@ done
         # `docker exec <container> kubectl ...` reaches the same kubectl stand-in as `k3s kubectl ...`. As Docker does, it passes its own standard input to the command only with --interactive, and the command otherwise reads an empty one.
         stand_in(bin_dir / "docker", log + r"""case "$*" in
   "ps "*) if [ -e "$STUB/state/docker-stopped" ]; then echo exited; else echo running; fi ;;
+  # A Docker server's container started long ago and has not restarted, so it counts as settled.
+  "inspect "*) echo "2000-01-01T00:00:00.000000000Z 0" ;;
   "exec --interactive "*" kubectl "*) shift 4; exec "$STUB/bin/kubectl" "$@" ;;
   "exec "*" kubectl "*) shift 3; exec "$STUB/bin/kubectl" "$@" < /dev/null ;;
   *) echo "docker stand-in: unexpected $*" >&2; exit 1 ;;
