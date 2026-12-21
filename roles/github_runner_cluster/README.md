@@ -297,6 +297,27 @@ A change reaches a server when the role recreates its container, which restarts 
 
 An `--etcd-arg` is global: k3s also gives it to the temporary etcd it starts on every restart against an already-initialised datastore, never on a first boot. An earlier `listen-peer-urls` override broke exactly that restart, and only that one (see the first of the known issues in the [repository README](../../README.md) about `--etcd-arg`). These two arguments do not change what etcd binds to, but test a restart of an already-initialised datastore with them set before relying on them: `tests/mesh/run.sh` does that for the `hosted` scenario, restarting one server after the cluster is up. A timing that is too slow for the relay also lengthens how long a real leader failure takes to notice, so raise them only as far as the observed round trips need.
 
+## k3s CPU over the pods
+
+A server's k3s runs etcd, the API server and the kubelet in one process, in the same container and Docker VM as the runner pods scheduled on that node. Without anything else the pods win when they compete for CPU: k3s sits in a cgroup at the default `cpu.weight` of 100, beside the kubelet's `kubepods` cgroup, whose weight the kubelet sets from the node's allocatable CPU (about 157 for 4 CPUs, 313 for 8). A node whose pods saturate the VM then leaves etcd short, its applies take longer than its 100 ms deadline, the API server's requests time out and k3s restarts.
+
+On a Compose server the role keeps CPU for k3s ahead of the pods in two ways, both on by default:
+
+- `github_runner_cluster_k3s_cpu_weight` (default `10000`, cgroup v2's largest) is the `cpu.weight` `k3s/node-entrypoint.sh` gives the `init` cgroup it moves the container's processes into before it starts k3s. A weight orders CPU only while cgroups compete, so k3s takes what it asks for first and the pods keep the rest; k3s's own [resource profiling](https://docs.k3s.io/reference/resource-profiling) measured a server with a workload at 6% to 30% of a core. This is the protection.
+- `github_runner_cluster_k3s_kube_reserved_cpu` (default `300m`, the most that profiling measured; empty for none) is passed as `--kubelet-arg=kube-reserved=cpu=<this>`, which takes that CPU out of the node's allocatable, so the scheduler does not promise pods the CPU the weight gives k3s. This is accounting only. It lowers what `github_runner_arc`'s measured sizing counts on the node by the same amount.
+
+The role checks, before it changes anything on a host, that the weight is a whole number from 1 to 10000 and the reservation a positive whole number of millicores or empty.
+
+What is not used, and why: the kubelet's own `kube-reserved-cgroup` with `enforce-node-allocatable=kube-reserved` sets the reserved cgroup's weight from the reservation (1000m gives about 39), lower than the default 100, so it would give k3s less than it has now; Compose's `cpus` caps the whole container, etcd with it; Compose's `cpu_shares` ranks the container, pods included, against other containers in the VM, not etcd against the pods; a separate nice or ionice for etcd has nothing to act on, since etcd runs inside the k3s process the weight already covers.
+
+Limits:
+
+- Compose servers only. An agent runs no etcd or API server, and its service does not take the settings, so its container, and the runner jobs on it, are never recreated for them. A native node runs k3s under systemd, whose cgroups this does not reach.
+- cgroup v2 only. On a cgroup v1 Docker host the entrypoint says so on the container's log and starts k3s without the weight, as before.
+- Inside the VM only. The weight orders k3s against the pods for the CPU the VM gets; it cannot give back CPU the host withholds from the VM. On a Mac whose host is saturated that is the host's scheduling, which the [VM priority daemon](#container-runtime-after-a-reboot-macos) and running the host's own heavy work at background QoS address.
+
+The settings are in each server's `.env` and the k3s service's environment, so a change recreates the server's container, which [goes through the same check as any other recreate](#recreating-servers-one-at-a-time): one server at a time, each only while every other server reports Ready. Roll it out with one `cluster.yml` run per voter (`--limit <server>`), waiting for that node to be Ready before the next.
+
 ## NetworkPolicy
 
 By default every server starts with `--disable-network-policy`, so k3s runs no NetworkPolicy controller: the API server accepts a NetworkPolicy and nothing enforces it, and pods in one namespace reach Services in every other. A runner-only fleet loses nothing by that, and kube-router's enforcement chains stay out of the FORWARD path every cross-node pod packet takes. A cluster that runs other workloads beside the runner pods and needs namespace isolation between them sets `github_runner_cluster_network_policy_enforced: true` (default `false`) once for the whole group:
@@ -541,6 +562,7 @@ The role controller holds the regrade Lease (`kube-system/fleet-regrade`, the Le
 - `github_runner_cluster_k3s_version`, `github_runner_cluster_tailscale_version`: the pinned image tags every node is built from, `github_runner_cluster_allow_k3s_version_jump` (default false) to skip the comparison with what runs, and `github_runner_cluster_cluster_read_timeout` (default 30, a positive whole number of seconds) for each server's read (see [Versions](#versions)). `github_runner_cluster_k3s_tested_version` is the k3s default, which the minor-version check compares hosts that set nothing against; set `github_runner_cluster_k3s_version` instead.
 - `github_runner_cluster_node_name`: the k3s node name and mesh hostname, defaulting to the inventory name.
 - `github_runner_cluster_node_taints`: Kubernetes taints (`key=value:Effect`, no spaces) the host's node registers with, empty by default. `NoSchedule` keeps pods without a matching toleration off it and `NoExecute` also evicts the ones already there. k3s applies them on every registration, so they come back if the node object is deleted, which a taint set with `kubectl` does not.
+- `github_runner_cluster_k3s_cpu_weight` (default `10000`) and `github_runner_cluster_k3s_kube_reserved_cpu` (default `300m`): the CPU weight of the cgroup a Compose server's k3s runs in and the CPU its kubelet keeps out of allocatable for it; see [k3s CPU over the pods](#k3s-cpu-over-the-pods).
 - `github_runner_cluster_dns_replicas`: how many replicas k3s's CoreDNS runs, at least 2, each on its own node and off the etcd voters where a Ready non-voter can take it; see [Cluster DNS](#cluster-dns).
 - `github_runner_cluster_dns_filter_external_aaaa` (default: on while `github_runner_cluster_pod_cidr` has no IPv6 range): whether CoreDNS answers AAAA queries for names outside the cluster with no records; see [Cluster DNS](#cluster-dns).
 - `github_runner_cluster_dns_passes` (default 30) and `github_runner_cluster_dns_pass_delay` (default 10): how many passes, at most, the wait for the cluster DNS pods makes and the seconds between two; see [Cluster DNS](#cluster-dns).

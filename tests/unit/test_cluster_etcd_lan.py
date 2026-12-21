@@ -156,6 +156,7 @@ class EntrypointTest(unittest.TestCase):
                 'regrade_flags=""',
                 'api_port_flags=""',
                 'etcd_timing_flags=""',
+                'kube_reserved_flags=""',
                 'join_url="${K3S_JOIN_SERVER_URL:-}"',
                 function_source("mesh_server_args"),
                 "mesh_server_args",

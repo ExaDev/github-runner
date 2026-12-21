@@ -28,6 +28,15 @@ github_runner_cluster_node_taints: []
 github_runner_cluster_etcd_heartbeat_interval: ""
 github_runner_cluster_etcd_election_timeout: ""
 
+# The CPU a Compose server's k3s (etcd, the API server and the kubelet, all one process) keeps ahead of the runner pods on its own node, so that pods in the same Docker VM cannot starve etcd into missing its deadlines and restarting k3s. Compose servers only: an agent runs no etcd or API server, and a native node runs k3s under systemd, whose cgroups this does not reach.
+#
+# github_runner_cluster_k3s_cpu_weight is the cgroup v2 cpu.weight of the cgroup k3s runs in inside the container (init, beside the kubelet's kubepods), which k3s/node-entrypoint.sh writes before it starts k3s. A weight orders CPU only while the two compete, so k3s takes what it asks for first and leaves the pods the rest. The default is cgroup v2's largest weight (10000; the range is [1, 10000]), because the rule is that etcd runs first, and its cost to the pods is bounded by what k3s itself uses: k3s's resource profiling measured a server with a workload at 6% to 30% of a core (https://docs.k3s.io/reference/resource-profiling). Without it the cgroup keeps the default weight of 100, against the kubepods weight the kubelet sets from the node's allocatable CPU (about 157 for 4 CPUs and 313 for 8), so the pods win.
+#
+# The kubelet's own kube-reserved-cgroup enforcement is not used for this: it sets the reserved cgroup's weight from the reservation (1000m gives about 39), lower than the default 100, which would give k3s less CPU than it has now. Compose's cpus is not used either (it would cap the whole container, etcd with it), nor its cpu_shares (it ranks the container, pods included, against other containers in the VM, not etcd against the pods).
+github_runner_cluster_k3s_cpu_weight: 10000
+# The CPU the kubelet keeps out of the node's allocatable for k3s (passed as --kubelet-arg=kube-reserved=cpu=<this>), in millicores, so that the scheduler does not promise pods the CPU the weight above gives k3s first. Accounting only: what protects etcd is the weight. The default is the most CPU k3s's resource profiling measured a server with a workload using, 30% of a core (Raspberry Pi 4B; 6% on an Intel 8375C), so it covers the slowest documented server. Empty passes no reservation. Lowering a node's allocatable lowers what github_runner_arc's measured sizing counts on it.
+github_runner_cluster_k3s_kube_reserved_cpu: 300m
+
 # The bound on every node container's log (docker-compose.yml's x-logging, Docker's json-file driver): the size one log file reaches before Docker starts the next, as Docker's max-size takes it (a whole number with k, m or g), and how many files it keeps, so a container's log never holds more than their product. Unbounded, a k3s server's log grew to 1.17 GB in fifteen days. Changing either changes every node service's Compose configuration, so the next run recreates each node container, the servers one at a time (tasks/start_servers.yml).
 github_runner_cluster_container_log_max_size: "100m"
 github_runner_cluster_container_log_max_files: 3

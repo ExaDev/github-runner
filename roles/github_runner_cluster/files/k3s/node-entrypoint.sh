@@ -46,6 +46,15 @@ set_api_port_flags() {
 }
 set_api_port_flags
 
+# Sets kube_reserved_flags from K3S_KUBE_RESERVED_CPU (github_runner_cluster_k3s_kube_reserved_cpu), for the server only: --kubelet-arg=kube-reserved=cpu=<millicores>, which keeps that CPU out of the node's allocatable so the scheduler does not promise pods the CPU enter_k3s_cgroup's weight gives k3s first. Empty passes nothing. The kubelet enforces allocatable only on the pods' cgroup (its enforce-node-allocatable default, pods), so this is accounting and the weight is the protection.
+set_kube_reserved_flags() {
+  kube_reserved_flags=""
+  if [ -n "${K3S_KUBE_RESERVED_CPU:-}" ]; then
+    kube_reserved_flags="--kubelet-arg=kube-reserved=cpu=$K3S_KUBE_RESERVED_CPU"
+  fi
+}
+set_kube_reserved_flags
+
 # Sets regrade_flags to the arguments that put this server at the level the regrade service (docker-compose.yml, files/regrade) last recorded for it, and records the level k3s is about to start at. A server that has never been stepped down has no record and starts at full. Only etcd-only changes k3s's arguments: it turns off the API server, controller manager, scheduler and agent, so the node keeps its etcd member, and its vote, and little else. full and control-plane run the same k3s and differ in the cordon and taint the regrade service puts on the Node.
 #
 # The regrade service writes regrade_level_file, on the k3s data volume, before it restarts the container, so the level survives the container being recreated and the host restarting; a level is left only by stepping up. regrade_started_file is on the container's tmpfs, so it exists only while this container runs and says what its k3s started at, which the regrade service reads as the level the node is at: k3s hides its arguments from /proc, so they cannot be read back. The paths are the regrade service's too (fleet-regrade-docker.sh); the environment variables replace them only in tests.
@@ -267,6 +276,7 @@ mesh_server_args() {
   fi
   for san in ${K3S_TLS_SAN_LIST:-} ${K3S_ETCD_LAN_ADDRESS:-}; do set -- "$@" --tls-san "$san"; done
   for flag in $etcd_timing_flags; do set -- "$@" "$flag"; done
+  for flag in $kube_reserved_flags; do set -- "$@" "$flag"; done
   for flag in $regrade_flags; do set -- "$@" "$flag"; done
   server_args="$*"
 }
@@ -279,7 +289,26 @@ direct_server_args() {
   for flag in $api_port_flags; do set -- "$@" "$flag"; done
   for san in ${K3S_TLS_SAN_LIST:-}; do set -- "$@" --tls-san "$san"; done
   for flag in $etcd_timing_flags; do set -- "$@" "$flag"; done
+  for flag in $kube_reserved_flags; do set -- "$@" "$flag"; done
   server_args="$*"
+}
+
+# Moves every process of the container out of its cgroup v2 root into a child cgroup, init, delegates every controller to the root's children, and gives init the CPU weight K3S_CPU_WEIGHT (github_runner_cluster_k3s_cpu_weight), before k3s starts. k3s then runs in init, beside the kubepods cgroup the kubelet makes for the pods, and with the weight above kubepods' (which the kubelet sets from the node's allocatable CPU, about 157 for 4 CPUs) etcd and the API server get the CPU they ask for before the runner pods on this node do.
+#
+# The move is what k3s does itself, but only as PID 1 (EvacuateCgroup2 in pkg/cli/cmds/init_linux.go, through rootlesskit's cgrouputil), and cgroup v2 refuses the kubelet's pod cgroups while processes remain in the root: without it a k3s that is not PID 1, as under supervise_self_hosted, fails with "cannot enter cgroupv2 /sys/fs/cgroup/kubepods with domain controllers -- it is in an invalid state". A k3s exec'd as PID 1 after this evacuates again, from init into init/init, and delegates init's controllers to it; the weight stays on init, which holds all of k3s.
+#
+# On cgroup v1 (no cgroup.controllers in the root) it changes nothing and says so: k3s then runs without the weight, as it did before, rather than not at all. The root is /sys/fs/cgroup; K3S_CGROUP_ROOT replaces it only in tests.
+enter_k3s_cgroup() {
+  cgroup_root=${K3S_CGROUP_ROOT:-/sys/fs/cgroup}
+  cpu_weight=${K3S_CPU_WEIGHT:?K3S_CPU_WEIGHT must be set in .env - the cpu.weight of the cgroup k3s runs in}
+  if [ ! -f "$cgroup_root/cgroup.controllers" ]; then
+    echo "github-runner-node: $cgroup_root is not a cgroup v2 root, so k3s starts without its CPU weight ($cpu_weight) over the pods" >&2
+    return 0
+  fi
+  mkdir -p "$cgroup_root/init"
+  xargs -n1 < "$cgroup_root/cgroup.procs" > "$cgroup_root/init/cgroup.procs" 2>/dev/null || true
+  sed -e 's/ / +/g' -e 's/^/+/' < "$cgroup_root/cgroup.controllers" > "$cgroup_root/cgroup.subtree_control"
+  printf '%s\n' "$cpu_weight" > "$cgroup_root/init/cpu.weight"
 }
 
 control_server_answers() {
@@ -288,12 +317,7 @@ control_server_answers() {
 
 # The bootstrap server of a cluster whose Headscale server runs inside the cluster, as a static pod on this node. k3s cannot start with --vpn-auth until Headscale answers, and Headscale cannot answer until k3s runs its static pod, so this node always starts off the mesh first: k3s runs directly on the container's network, kubelet starts the Headscale static pod, and once Headscale answers (and there is a join key), k3s is stopped and started again on the mesh. Only the k3s process restarts, never the container, so the Headscale pod keeps running throughout and the mesh has a control server to register with. The same sequence covers the first start, when the join key does not exist yet, and every later cold start (a reboot, a recreated container).
 supervise_self_hosted() {
-  # k3s moves the container's processes out of the root cgroup itself only when it runs as PID 1, which it does not here, and cgroup v2 refuses kubelet's pod cgroups while processes remain in the root. So do what k3s would: move every process into a child cgroup and delegate every controller to the root's children. Without this kubelet fails with "cannot enter cgroupv2 /sys/fs/cgroup/kubepods with domain controllers -- it is in an invalid state" and k3s exits.
-  if [ -f /sys/fs/cgroup/cgroup.controllers ]; then
-    mkdir -p /sys/fs/cgroup/init
-    xargs -rn1 < /sys/fs/cgroup/cgroup.procs > /sys/fs/cgroup/init/cgroup.procs 2>/dev/null || true
-    sed -e 's/ / +/g' -e 's/^/+/' < /sys/fs/cgroup/cgroup.controllers > /sys/fs/cgroup/cgroup.subtree_control
-  fi
+  enter_k3s_cgroup
   start_kubeconfig_publisher
   k3s_pid=""
   watcher_pid=""
@@ -334,6 +358,7 @@ case "$role" in
     set_regrade_flags
     mesh_server_args
     start_kubeconfig_publisher
+    enter_k3s_cgroup
     # shellcheck disable=SC2086 # As above.
     PATH="$tailscale_up_wait_dir:$PATH" exec /bin/k3s server --write-kubeconfig="$private_kubeconfig" $server_args $node_taint_flags $node_label_flags
     ;;
