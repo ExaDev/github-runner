@@ -274,7 +274,8 @@ class RenderedValuesTest(unittest.TestCase):
     """The scale-set values the role installs, rendered through its own tasks, with the cache off and on."""
 
     def render(self, profile: dict[str, Any], **settings: Any) -> dict[str, Any]:
-        completed = run_playbook(RENDER_VALUES, {"profile": expanded(profile), "org": {"name": "Example", "image": RUNNER_IMAGE}, "github_runner_arc_capabilities": {"node": {"image": "ghcr.io/example/toolcache-node:22.11.0"}}, **settings})
+        # Without github_runner_arc_runner_env, which adds to the runner container whether the cache is on or off (tests/unit/test_capabilities.py covers it), so these compare the cache's changes alone.
+        completed = run_playbook(RENDER_VALUES, {"profile": expanded(profile), "org": {"name": "Example", "image": RUNNER_IMAGE}, "github_runner_arc_capabilities": {"node": {"image": "ghcr.io/example/toolcache-node:22.11.0"}}, "github_runner_arc_runner_env": {}, **settings})
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
         rendered: dict[str, Any] = completed.rendered  # type: ignore[attr-defined]
         return rendered
