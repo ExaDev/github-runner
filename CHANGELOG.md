@@ -1,3 +1,9 @@
+## [3.17.2](https://github.com/ExaDev/github-runner/compare/v3.17.1...v3.17.2) (2026-12-21)
+
+### Bug Fixes
+
+* **github_runner_cluster:** publish the kubeconfig atomically for host readers ([0324abb](https://github.com/ExaDev/github-runner/commit/0324abbb6bebb6e469066a72eb725ecf38d019d5))
+
 ## [3.17.1](https://github.com/ExaDev/github-runner/compare/v3.17.0...v3.17.1) (2026-12-20)
 
 ### Bug Fixes
