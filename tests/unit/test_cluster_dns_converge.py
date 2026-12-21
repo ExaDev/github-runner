@@ -181,7 +181,8 @@ class ConvergeTest(ConvergeTestCase):
         deletions = self.deletions()
         self.assertGreaterEqual(len(deletions), 2, deletions)
         self.assertLessEqual(len(deletions), -(-self.PASSES // 3), deletions)
-        self.assertEqual(deletions[0], "coredns-b")
+        # coredns-b ran on m3, and the schedule put every replacement back there.
+        self.assertEqual(deletions, ["coredns-b"] + [f"coredns-new-{number}" for number in range(1, len(deletions))])
         self.assertIn("Cluster DNS is not placed", result.stdout)
 
     def test_check_mode_patches_and_deletes_nothing_and_reports_the_cluster_as_it_is(self) -> None:
