@@ -376,7 +376,7 @@ github_runner_cluster_colima_resize_lease_holder: "colima-resize/{{ github_runne
 github_runner_cluster_regrade_lease_name: fleet-regrade
 github_runner_cluster_regrade_lease_namespace: kube-system
 
-# The directory on the target host the role manages as this host's Compose project: it copies the collection's docker-compose.yml and k3s/ build context there, templates .env there, and k3s writes the kubeconfig to its kubeconfig/ subdirectory. Needs no checkout of anything on the host. The default reads HOME from the target's gathered facts, so it is the connecting user's home on that host, not the control node's.
+# The directory on the target host the role manages as this host's Compose project: it copies the collection's docker-compose.yml and k3s/ build context there, templates .env there, and the server's container publishes the kubeconfig to its kubeconfig/ subdirectory. Needs no checkout of anything on the host. The default reads HOME from the target's gathered facts, so it is the connecting user's home on that host, not the control node's.
 github_runner_cluster_dir: "{{ ansible_facts['env']['HOME'] }}/{{ github_runner_cluster_dir_name }}"
 # The default directory's name under HOME. A constant, kept separate so the Headscale providers can work out another host's default directory through hostvars, which never sees role defaults.
 github_runner_cluster_dir_name: ".github-runner"

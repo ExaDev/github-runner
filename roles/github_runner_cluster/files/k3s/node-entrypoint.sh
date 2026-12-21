@@ -204,9 +204,36 @@ install_tailscale_up_wait() {
   chmod 0755 "$2/tailscale"
 }
 
+# The admin kubeconfig, in two places. k3s writes it to private_kubeconfig (--write-kubeconfig, at every k3s server invocation below; the flag takes precedence over K3S_KUBECONFIG_OUTPUT in docker-compose.yml) on every start, by truncating the file and writing it again, and it does so before its API answers. Readers on the host read published_kubeconfig, in the directory docker-compose.yml bind-mounts from the host's kubeconfig directory (github_runner_cluster_kubeconfig_path): the cluster role, and the ARC role on the host that runs it. When k3s wrote there itself and this script removed the file before each start, as Colima's share once required, a host whose k3s restarts often had no whole kubeconfig for most of a minute at a time, and a kubernetes.core task that read it then failed the run with "Invalid kube-config file. No configuration found". The published copy is only ever replaced by a rename, so a reader finds the previous whole file or the next one, never none and never part of one; a server whose k3s is starting, or at the etcd-only regrading level, keeps the last copy its API answered with.
+#
+# private_kubeconfig is on the k3s-data volume, not the /run tmpfs, so it outlasts a restart too. k3s points /etc/rancher/k3s/k3s.yaml at whichever file it writes, replacing the link to /output an older start left, so the kubectl inside the container (the role's docker exec reads, the regrade service) reads the private file through that link as before.
+private_kubeconfig=/var/lib/rancher/k3s/admin-kubeconfig.yaml
+published_kubeconfig=/output/kubeconfig.yaml
+
+# Publishes private_kubeconfig as published_kubeconfig when they differ and k3s's API answers /readyz through the copy: the copy is staged beside the published file, on the same file system so that the rename replaces it in one step, and is checked after it is staged, since k3s may truncate the private file again between any check of it and the copy. The staged file's name starts with a dot so that no reader takes it for the kubeconfig. 644, as --write-kubeconfig-mode gives the private file: the role reads the published one as the user it connects as (see mesh_server_args).
+publish_kubeconfig() {
+  [ -s "$private_kubeconfig" ] || return 0
+  ! cmp -s "$private_kubeconfig" "$published_kubeconfig" || return 0
+  staged=$(mktemp "${published_kubeconfig%/*}/.kubeconfig.yaml.XXXXXX") || return 0
+  if cp "$private_kubeconfig" "$staged" && chmod 644 "$staged" \
+    && kubectl --kubeconfig "$staged" get --raw /readyz --request-timeout=5s >/dev/null 2>&1; then
+    mv -f "$staged" "$published_kubeconfig"
+  else
+    rm -f "$staged"
+  fi
+}
+
+# Runs publish_kubeconfig every 2 seconds in the background for the life of the container: k3s rewrites its kubeconfig at every start, whether this script execs it (it stays the publisher's parent) or supervise_self_hosted restarts it. A pass that finds nothing changed costs one cmp.
+start_kubeconfig_publisher() {
+  while :; do
+    publish_kubeconfig
+    sleep 2
+  done &
+}
+
 # Sets server_args to the arguments of `k3s server` on the mesh.
 #
-# --write-kubeconfig-mode=644: k3s writes the admin kubeconfig to /output, which docker-compose.yml bind-mounts from the host's kubeconfig directory, and the role reads it there as the user it connects as, without become. On a host whose Docker runs containers as root the file is root's, so that user reads it through the permission bits for others; the role creates the directory 0700 for that user, which keeps every other local user out. k3s applies the mode each time it writes the file, at every start, and the flag takes precedence over K3S_KUBECONFIG_MODE in docker-compose.yml.
+# --write-kubeconfig-mode=644: the mode k3s gives private_kubeconfig, and publish_kubeconfig the copy it publishes to the host's kubeconfig directory, where the role reads it as the user it connects as, without become. On a host whose Docker runs containers as root the file is root's, so that user reads it through the permission bits for others; the role creates the directory 0700 for that user, which keeps every other local user out. k3s applies the mode each time it writes the file, at every start, and the flag takes precedence over K3S_KUBECONFIG_MODE in docker-compose.yml.
 #
 # --disable-network-policy unless K3S_NETWORK_POLICY_ENFORCED is true (github_runner_cluster_network_policy_enforced, through docker-compose.network-policy.yml): with the flag, k3s runs no NetworkPolicy controller, so a NetworkPolicy the API server accepts does nothing; without it, kube-router's enforcement chains sit in the FORWARD path every cross-node pod packet takes. The flag is one of k3s's critical server arguments, which a joining server must share with the cluster (compareConfig in pkg/cluster/bootstrap.go), and each agent copies the server's value when it starts (pkg/agent/config/config.go), so the role checks that every host of the group has the same setting.
 #
@@ -267,6 +294,7 @@ supervise_self_hosted() {
     xargs -rn1 < /sys/fs/cgroup/cgroup.procs > /sys/fs/cgroup/init/cgroup.procs 2>/dev/null || true
     sed -e 's/ / +/g' -e 's/^/+/' < /sys/fs/cgroup/cgroup.controllers > /sys/fs/cgroup/cgroup.subtree_control
   fi
+  start_kubeconfig_publisher
   k3s_pid=""
   watcher_pid=""
   trap 'if [ -n "$k3s_pid" ]; then kill -TERM "$k3s_pid" 2>/dev/null; wait "$k3s_pid"; fi; exit 0' TERM INT
@@ -280,9 +308,8 @@ supervise_self_hosted() {
       direct_server_args
     fi
     echo "Starting k3s server ($mode)"
-    rm -f /output/kubeconfig.yaml
     # shellcheck disable=SC2086 # Word splitting of server_args, node_taint_flags and node_label_flags is deliberate: every argument is a flag or a value without spaces.
-    /bin/k3s server $server_args $node_taint_flags $node_label_flags &
+    /bin/k3s server --write-kubeconfig="$private_kubeconfig" $server_args $node_taint_flags $node_label_flags &
     k3s_pid=$!
     watcher_pid=""
     if [ "$mode" = direct ] && [ -n "$join_key" ]; then
@@ -304,11 +331,11 @@ case "$role" in
     server_join_host=$(join_host_of "$join_url")
     wait_for_mesh_host "$server_join_host"
     install_tailscale_up_wait "$server_join_host" "$tailscale_up_wait_dir" /usr/local/bin/tailscale
-    rm -f /output/kubeconfig.yaml
     set_regrade_flags
     mesh_server_args
+    start_kubeconfig_publisher
     # shellcheck disable=SC2086 # As above.
-    PATH="$tailscale_up_wait_dir:$PATH" exec /bin/k3s server $server_args $node_taint_flags $node_label_flags
+    PATH="$tailscale_up_wait_dir:$PATH" exec /bin/k3s server --write-kubeconfig="$private_kubeconfig" $server_args $node_taint_flags $node_label_flags
     ;;
   agent)
     agent_join_host=$(join_host_of "${K3S_URL:-}")
