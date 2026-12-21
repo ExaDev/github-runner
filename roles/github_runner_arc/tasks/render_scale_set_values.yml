@@ -1,5 +1,5 @@
 ---
-# Renders one scale-set profile's Helm values on the control node, with `profile` (the expanded profile from plugins/filter/arc.py) and `org` (its org entry) set by the includer: the profile's values file (or the role's default template), the role's own overlay merged over it, then the profile's capabilities added (plugins/filter/arc.py's arc_capability_pod) with the Node preload beside them in the job-started ConfigMap (arc_node_preload), then, with the registry cache on, its Docker daemon pointed at the cache (arc_registry_cache_pod), then, with the profile's capability store on, the dind sidecar's copy of the runner's externals moved into the store (arc_capability_store_externals), with the profile's work_volume_medium set, the runner's work volume put on that medium (arc_work_volume), and last github_runner_arc_runner_env added to the runner container's env (arc_runner_env). Sets github_runner_arc_scale_set_values, the release's values, github_runner_arc_job_started_data, the job-started ConfigMap's data (empty when the profile needs none), github_runner_arc_registry_cache_wired, whether the profile's pods use the registry cache, github_runner_arc_registry_cache_data, the data of the registry cache ConfigMap they then mount, and github_runner_arc_scale_set_configmaps, every ConfigMap the pods may mount as {name, data}, which install_scale_set_profile.yml creates when its data is non-empty and removes otherwise. Included by install_scale_set_profile.yml, and by tests/capabilities/render.yml so the tests render exactly what the role installs.
+# Renders one scale-set profile's Helm values on the control node, with `profile` (the expanded profile from plugins/filter/arc.py) and `org` (its org entry) set by the includer: the profile's values file (or the role's default template), the role's own overlay merged over it, then the profile's capabilities added (plugins/filter/arc.py's arc_capability_pod) with the Node preload beside them in the job-started ConfigMap (arc_node_preload), then, with the registry cache on, its Docker daemon pointed at the cache (arc_registry_cache_pod), then, with the profile's capability store on, the dind sidecar's copy of the runner's externals moved into the store (arc_capability_store_externals), with the profile's work_volume_medium set, the runner's work volume put on that medium (arc_work_volume), github_runner_arc_runner_env added to the runner container's env (arc_runner_env), and last the scope's label and the anti-affinity term that keeps its runner pods apart (arc_runner_spread). Sets github_runner_arc_scale_set_values, the release's values, github_runner_arc_job_started_data, the job-started ConfigMap's data (empty when the profile needs none), github_runner_arc_registry_cache_wired, whether the profile's pods use the registry cache, github_runner_arc_registry_cache_data, the data of the registry cache ConfigMap they then mount, and github_runner_arc_scale_set_configmaps, every ConfigMap the pods may mount as {name, data}, which install_scale_set_profile.yml creates when its data is non-empty and removes otherwise. Included by install_scale_set_profile.yml, and by tests/capabilities/render.yml so the tests render exactly what the role installs.
 
 - name: Set the capability store settings for {{ profile.label }}
   ansible.builtin.set_fact:
@@ -127,6 +127,24 @@
 - name: Keep the values with the role's runner environment for {{ profile.label }}
   ansible.builtin.set_fact:
     github_runner_arc_scale_set_values: "{{ github_runner_arc_runner_env_render['values'] }}"
+
+# The scope's label and the anti-affinity term that keeps the scope's runner pods apart on the nodes, across all of its scale sets (plugins/filter/arc.py's arc_runner_spread). Added to whatever affinity the values file and the placement set, so it may come after them in any order; last, beside the other additions. With github_runner_arc_runner_spread none the values are left exactly as rendered above.
+- name: Keep the runner pods of {{ profile.scope }} apart on the nodes for {{ profile.label }}
+  ansible.builtin.set_fact:
+    github_runner_arc_runner_spread_render: >-
+      {{
+        github_runner_arc_scale_set_values | exadev.github_runner.arc_runner_spread(
+          profile.scope, github_runner_arc_runner_spread, github_runner_arc_runner_scope_label, github_runner_arc_scale_set_namespace_labels)
+      }}
+
+- name: Fail when the values cannot keep the runner pods apart for {{ profile.label }}
+  ansible.builtin.fail:
+    msg: "{{ github_runner_arc_runner_spread_render.errors | map('regex_replace', '^', profile.label ~ ': ') | list }}"
+  when: github_runner_arc_runner_spread_render.errors | length > 0
+
+- name: Keep the values with the runner pods kept apart for {{ profile.label }}
+  ansible.builtin.set_fact:
+    github_runner_arc_scale_set_values: "{{ github_runner_arc_runner_spread_render['values'] }}"
 
 # The ConfigMaps the profile's runner pods mount, each with the data install_scale_set_profile.yml gives it in the profile's namespace: present when the data is non-empty, removed otherwise. One list, so the role's install and the tests that start pods from these values create exactly the same ConfigMaps.
 - name: Keep the ConfigMaps the runner pods mount for {{ profile.label }}

@@ -2062,6 +2062,76 @@ def arc_runner_env(values: Mapping[str, Any], env: Mapping[str, str]) -> dict[st
     return {"errors": [], "values": result}
 
 
+# What Kubernetes accepts as a label value (apimachinery's validation.IsValidLabelValue): at most 63 characters, alphanumeric at each end, with '-', '_' and '.' between.
+_LABEL_VALUE = re.compile(r"^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$")
+_LABEL_VALUE_MAX_LENGTH = 63
+# A scope label value too long or otherwise invalid as it stands keeps this many hex digits of its sha256 after a readable prefix, so two such scopes stay apart (64 bits).
+_SCOPE_LABEL_DIGEST_LENGTH = 16
+# The node-level topology every runner pod spreads over: the node's own hostname label, which the kubelet sets on every node.
+_HOSTNAME_TOPOLOGY_KEY = "kubernetes.io/hostname"
+# The highest weight a preferred pod anti-affinity term may carry (1-100 in the Kubernetes API), so keeping a scope's runner pods apart counts as much as any other preference the scheduler scores.
+_SPREAD_WEIGHT = 100
+# github_runner_arc_runner_spread's values: what the anti-affinity term between a scope's runner pods is, or none.
+_RUNNER_SPREAD_MODES = ("preferred", "required", "none")
+
+
+def arc_scope_label_value(scope: str) -> str:
+    """Return the value of the label naming a scope on its runner pods: the scope lower-cased with its '/' as '.' (GitHub treats logins and repository names case-insensitively, and a login holds no '.', so the first '.' still marks where the repository starts), or, when that is longer than a label value may be or does not end in a letter or digit, as much of it as fits ahead of a hex digest of the whole.
+
+    Args:
+        scope: a scope as arc_scope returns it, a login or login/repository.
+
+    Returns:
+        A valid Kubernetes label value, the same for every profile of the scope and different for every other scope.
+    """
+    value = scope.lower().replace("/", ".")
+    if len(value) <= _LABEL_VALUE_MAX_LENGTH and _LABEL_VALUE.match(value):
+        return value
+    digest = hashlib.sha256(value.encode()).hexdigest()[:_SCOPE_LABEL_DIGEST_LENGTH]
+    # The login always starts with a letter or digit; whatever the prefix ends in, the '-' and the digest follow it.
+    prefix = value[: _LABEL_VALUE_MAX_LENGTH - _SCOPE_LABEL_DIGEST_LENGTH - 1].rstrip("-_.")
+    return f"{prefix}-{digest}"
+
+
+def arc_runner_spread(values: Mapping[str, Any], scope: str, mode: str, label_key: str, namespace_labels: Mapping[str, str]) -> dict[str, Any]:
+    """Keep a scope's runner pods apart on the nodes, across every scale set of the scope as well as within one.
+
+    The pod template gets the label label_key naming the scope (arc_scope_label_value), and a pod anti-affinity term on the node's hostname against every pod carrying that label in any namespace with the role's scale-set namespace marker. Every profile has a namespace of its own, and a topologySpreadConstraint counts only the pods of the incoming pod's own namespace (it has no namespaceSelector), so only an affinity term, which takes one, sees a scope's other scale sets. The term is added to what the values file and the placement already set: a values file's own affinity terms and topologySpreadConstraints stay, as does the node affinity a burst profile gets.
+
+    With mode preferred the term is scored, weight 100: the scheduler puts the pod on the node with the fewest of the scope's runner pods among those with room for it, and still places it when every node with room already holds one. With mode required it is a rule: at most one runner pod of the scope on a node, and a pod with no such node stays Pending. With mode none the values are left as given.
+
+    Args:
+        values: the release's rendered Helm values. scope: the profile's scope (arc_scope). mode: github_runner_arc_runner_spread. label_key: the scope label's key. namespace_labels: the labels the role marks every scale set's namespace with.
+
+    Returns:
+        A dict with ``errors`` (empty when the values can carry the spread) and ``values`` (with the label and the term added, or as given when mode is none or there are errors).
+    """
+    if mode not in _RUNNER_SPREAD_MODES:
+        return {"errors": [f"github_runner_arc_runner_spread must be one of {', '.join(_RUNNER_SPREAD_MODES)}, not {mode!r}"], "values": values}
+    if mode == "none":
+        return {"errors": [], "values": values}
+    value = arc_scope_label_value(scope)
+    result = copy.deepcopy(dict(values))
+    template = result.setdefault("template", {})
+    labels = (template.get("metadata") or {}).get("labels") or {}
+    if labels.get(label_key, value) != value:
+        return {"errors": [f"the values set the runner pods' {label_key} label to {labels[label_key]!r}, which the role sets to {value!r} to keep the scope's runner pods apart"], "values": values}
+    template["metadata"] = {**(template.get("metadata") or {}), "labels": {**labels, label_key: value}}
+    term = {"topologyKey": _HOSTNAME_TOPOLOGY_KEY, "labelSelector": {"matchLabels": {label_key: value}}, "namespaceSelector": {"matchLabels": dict(namespace_labels)}}
+    spec = template.setdefault("spec", {})
+    affinity = dict(spec.get("affinity") or {})
+    anti = dict(affinity.get("podAntiAffinity") or {})
+    if mode == "preferred":
+        field, entry = "preferredDuringSchedulingIgnoredDuringExecution", {"weight": _SPREAD_WEIGHT, "podAffinityTerm": term}
+    else:
+        field, entry = "requiredDuringSchedulingIgnoredDuringExecution", term
+    existing = list(anti.get(field) or [])
+    anti[field] = existing if entry in existing else [*existing, entry]
+    affinity["podAntiAffinity"] = anti
+    spec["affinity"] = affinity
+    return {"errors": [], "values": result}
+
+
 # The values Node's net.setDefaultAutoSelectFamilyAttemptTimeout takes as they are: it refuses anything that is not a 32-bit integer of at least 1 and raises 1 to 9 to 10 (lib/net.js), so those would not mean what they say.
 _NODE_AUTOSELECTION_ATTEMPT_TIMEOUT_MIN = 10
 _NODE_AUTOSELECTION_ATTEMPT_TIMEOUT_MAX = 2**31 - 1
@@ -2412,6 +2482,8 @@ class FilterModule:
             "arc_work_volume": arc_work_volume,
             "arc_runner_env": arc_runner_env,
             "arc_runner_env_errors": arc_runner_env_errors,
+            "arc_runner_spread": arc_runner_spread,
+            "arc_scope_label_value": arc_scope_label_value,
             "arc_node_preload": arc_node_preload,
             "arc_node_autoselection_attempt_timeout_errors": arc_node_autoselection_attempt_timeout_errors,
             "arc_node_taints_errors": arc_node_taints_errors,
