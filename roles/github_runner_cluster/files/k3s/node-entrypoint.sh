@@ -297,17 +297,21 @@ direct_server_args() {
 #
 # The move is what k3s does itself, but only as PID 1 (EvacuateCgroup2 in pkg/cli/cmds/init_linux.go, through rootlesskit's cgrouputil), and cgroup v2 refuses the kubelet's pod cgroups while processes remain in the root: without it a k3s that is not PID 1, as under supervise_self_hosted, fails with "cannot enter cgroupv2 /sys/fs/cgroup/kubepods with domain controllers -- it is in an invalid state". A k3s exec'd as PID 1 after this evacuates again, from init into init/init, and delegates init's controllers to it; the weight stays on init, which holds all of k3s.
 #
-# On cgroup v1 (no cgroup.controllers in the root) it changes nothing and says so: k3s then runs without the weight, as it did before, rather than not at all. The root is /sys/fs/cgroup; K3S_CGROUP_ROOT replaces it only in tests.
+# Without K3S_CPU_WEIGHT it moves the processes and leaves init at the kernel's default weight, as k3s ran before the setting existed. That is a real state, not a hypothetical one: the role copies this script to every host before it recreates the servers one at a time, so a server whose container predates the setting runs this script with its old environment until its turn, and any restart of it meanwhile (a k3s crash, a regrade, a VM reboot) must start k3s as before rather than not at all. On cgroup v1 (no cgroup.controllers in the root) it changes nothing and says so. The root is /sys/fs/cgroup; K3S_CGROUP_ROOT replaces it only in tests.
 enter_k3s_cgroup() {
   cgroup_root=${K3S_CGROUP_ROOT:-/sys/fs/cgroup}
-  cpu_weight=${K3S_CPU_WEIGHT:?K3S_CPU_WEIGHT must be set in .env - the cpu.weight of the cgroup k3s runs in}
+  cpu_weight=${K3S_CPU_WEIGHT:-}
   if [ ! -f "$cgroup_root/cgroup.controllers" ]; then
-    echo "github-runner-node: $cgroup_root is not a cgroup v2 root, so k3s starts without its CPU weight ($cpu_weight) over the pods" >&2
+    echo "github-runner-node: $cgroup_root is not a cgroup v2 root, so k3s starts without a CPU weight over the pods" >&2
     return 0
   fi
   mkdir -p "$cgroup_root/init"
   xargs -n1 < "$cgroup_root/cgroup.procs" > "$cgroup_root/init/cgroup.procs" 2>/dev/null || true
   sed -e 's/ / +/g' -e 's/^/+/' < "$cgroup_root/cgroup.controllers" > "$cgroup_root/cgroup.subtree_control"
+  if [ -z "$cpu_weight" ]; then
+    echo "github-runner-node: K3S_CPU_WEIGHT is not set (a container created before the setting), so k3s starts at the default CPU weight until the role recreates this container" >&2
+    return 0
+  fi
   printf '%s\n' "$cpu_weight" > "$cgroup_root/init/cpu.weight"
 }
 
@@ -357,8 +361,9 @@ case "$role" in
     install_tailscale_up_wait "$server_join_host" "$tailscale_up_wait_dir" /usr/local/bin/tailscale
     set_regrade_flags
     mesh_server_args
-    start_kubeconfig_publisher
+    # Before the publisher, as in supervise_self_hosted: a process forked into the root while the move runs would make the subtree_control write fail.
     enter_k3s_cgroup
+    start_kubeconfig_publisher
     # shellcheck disable=SC2086 # As above.
     PATH="$tailscale_up_wait_dir:$PATH" exec /bin/k3s server --write-kubeconfig="$private_kubeconfig" $server_args $node_taint_flags $node_label_flags
     ;;
