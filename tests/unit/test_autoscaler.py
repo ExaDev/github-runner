@@ -35,23 +35,32 @@ FAKE_KUBECTL = textwrap.dedent(
     state = json.load(open(os.environ["FAKE_STATE"]))
     joined = " ".join(args)
     if args[:2] == ["get", "autoscalingrunnerset"]:
+        release = args[2]
+        # As the real kubectl answers for an object that does not exist: nothing and success with --ignore-not-found, an error naming NotFound without it.
+        if release in state["missing_sets"]:
+            if "--ignore-not-found" in args:
+                sys.exit(0)
+            sys.stderr.write('Error from server (NotFound): autoscalingrunnersets.actions.github.com "%s" not found\\n' % release)
+            sys.exit(1)
+        if release in state["unreadable_sets"]:
+            sys.stderr.write("Error from server (InternalError): an error on the server has prevented the request from succeeding\\n")
+            sys.exit(1)
         # The running count is no longer read from this object's status (ARC 0.15 leaves it out), so a read of it is an unexpected call.
         if "spec.maxRunners" in joined:
-            release = args[2]
             sys.stdout.write(str(state["max_runners"].get(release, state["default_max_runners"])))
         elif "limits.memory" in joined:
             sys.stdout.write("7Gi")
         elif args[-2:] == ["-o", "json"]:
             namespace = args[args.index("-n") + 1]
-            sys.stdout.write(json.dumps({"spec": {"template": {"spec": state["templates"].get(namespace, state["template"])}}}))
+            sys.stdout.write(json.dumps({"spec": {"maxRunners": state["max_runners"].get(release, state["default_max_runners"]), "template": {"spec": state["templates"].get(namespace, state["template"])}}}))
         else:
             sys.stderr.write("unexpected kubectl call: %s\\n" % args)
             sys.exit(2)
         sys.exit(0)
     if args[:2] == ["get", "ephemeralrunners"]:
-        if state["ephemeral_fails"]:
-            sys.exit(1)
         namespace = args[args.index("-n") + 1]
+        if state["ephemeral_fails"] or namespace in state["ephemeral_failing_namespaces"]:
+            sys.exit(1)
         sys.stdout.write(json.dumps({"items": [{"status": {"phase": phase}} for phase in state["ephemeral"].get(namespace, [])]}))
         sys.exit(0)
     if args[:3] == ["get", "pods", "--all-namespaces"]:
@@ -186,6 +195,9 @@ class AutoscalerTest(unittest.TestCase):
         max_runners: dict[str, int] | None = None,
         ephemeral: dict[str, list[str]] | None = None,
         ephemeral_fails: bool = False,
+        ephemeral_failing_namespaces: tuple[str, ...] = (),
+        missing_sets: tuple[str, ...] = (),
+        unreadable_sets: tuple[str, ...] = (),
         node_mem_pct: int = 20,
         nodes: list[dict[str, object]] | None = None,
         node_selector: str | None = None,
@@ -212,6 +224,9 @@ class AutoscalerTest(unittest.TestCase):
                     "max_runners": {f"release-{ns}": count for ns, count in (max_runners or {}).items()},
                     "ephemeral": ephemeral if ephemeral is not None else {ns: ["Running"] * (running or 0) for ns in namespaces},
                     "ephemeral_fails": ephemeral_fails,
+                    "ephemeral_failing_namespaces": list(ephemeral_failing_namespaces),
+                    "missing_sets": [f"release-{ns}" for ns in missing_sets],
+                    "unreadable_sets": [f"release-{ns}" for ns in unreadable_sets],
                     "nodes": nodes if nodes is not None else [{"name": "node", "labels": [], "mem": f"{node_mem_pct}%"}],
                     "configmap": configmap or {},
                     "pods": pods,
@@ -529,8 +544,66 @@ class AutoscalerTest(unittest.TestCase):
     def test_an_unreadable_ephemeral_runner_list_stops_the_poll_instead_of_counting_zero(self) -> None:
         result = self.poll({}, ephemeral_fails=True)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("could not count", result.stderr)
+        self.assertIn("no pooled scale set could be read (ns-a/release-ns-a: its ephemeral runners could not be counted;", result.stderr)
         self.assertNotIn("R_total", result.stdout)
+
+    def test_every_pooled_set_unreadable_stops_the_poll(self) -> None:
+        result = self.poll({}, unreadable_sets=NAMESPACES)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no pooled scale set could be read", result.stderr)
+        self.assertNotIn("R_total", result.stdout)
+
+    # As on 21 Dec 2026: a deploy created ns-b's namespace before its AutoscalingRunnerSet, and every poll stopped on it, so ns-a, which was above the ceiling, was never lowered.
+    def test_a_pooled_set_whose_scale_set_does_not_exist_yet_is_skipped_and_the_rest_are_still_scaled(self) -> None:
+        result = self.poll({"ns-a": [SCHEDULED_POD]}, running=0, ceiling=3, max_runners={"ns-a": 5}, ephemeral={"ns-a": [], "ns-b": []}, missing_sets=("ns-b",))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("FAIL-SAFE", result.stderr)
+        self.assertIn("ns-b/release-ns-b has no AutoscalingRunnerSet", result.stderr)
+        self.assertIn("measured_ceiling=true", result.stdout)
+        self.assertEqual(self.patched_maximums(result), {"ns-a": 3})
+        status = json.loads(self.stored("status.json") or "{}")
+        self.assertEqual([t["namespace"] for t in status["targets"]], ["ns-a"])
+        self.assertEqual(status["skipped_targets"], [{"namespace": "ns-b", "release": "release-ns-b", "reason": "no AutoscalingRunnerSet"}])
+
+    def test_a_missing_scale_set_holds_no_slots_so_it_does_not_hold_back_a_raise(self) -> None:
+        result = self.poll({"ns-a": [SCHEDULED_POD]}, running=0, ceiling=8, ephemeral={"ns-a": [], "ns-b": []}, missing_sets=("ns-b",), configmap={"raise-confirm-count": "1"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("raise:", result.stdout)
+        self.assertEqual(self.patched_maximums(result), {"ns-a": MAX_RUNNERS + 1})
+
+    # The runners of a set whose AutoscalingRunnerSet has gone hold their pods until they finish. Left out of the pool, their pods count against the nodes as another workload's, so they lower the ceiling once: two 2 CPU pods on the large node leave it room for two runners, not four.
+    def test_the_runners_left_behind_by_a_missing_scale_set_lower_the_ceiling_once(self) -> None:
+        leftover = [{"metadata": {"name": f"left-{n}", "namespace": "ns-b"}, "spec": {"nodeName": "a", "containers": RUNNER_TEMPLATE["containers"]}, "status": {"phase": "Running"}} for n in range(2)]
+        result = self.ceiling_poll(cluster_pods=[self.SYSTEM_POD_ON_SMALL, *leftover], max_runners={"ns-a": 5}, ephemeral={"ns-a": [], "ns-b": ["Running", "Running"]}, missing_sets=("ns-b",))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ceiling=3 measured_ceiling=true", result.stdout)
+        self.assertEqual(self.patched_maximums(result), {"ns-a": 3})
+
+    # Their memory is not in the usage, which is read for the pooled namespaces only.
+    def test_the_runners_left_behind_by_a_missing_scale_set_hold_back_a_raise(self) -> None:
+        result = self.poll({"ns-a": [SCHEDULED_POD]}, running=0, ceiling=8, ephemeral={"ns-a": [], "ns-b": ["Running"]}, missing_sets=("ns-b",), configmap={"raise-confirm-count": "1"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("would patch", result.stdout)
+        self.assertIn("1 runner(s) remain in the namespace of a pooled scale set that no longer exists", json.loads(self.stored("status.json") or "{}")["mode"])
+
+    # A set that cannot be read for any other reason may be running anything up to a maxRunners nobody knows, so the readable sets are only ever lowered.
+    def test_a_pooled_set_that_cannot_be_read_still_lets_the_others_be_lowered(self) -> None:
+        for case, failure in {"its scale set": {"unreadable_sets": ("ns-b",)}, "its runners": {"ephemeral_failing_namespaces": ("ns-b",)}}.items():
+            with self.subTest(case):
+                result = self.poll({"ns-a": [SCHEDULED_POD]}, running=0, ceiling=3, max_runners={"ns-a": 5}, **failure)  # type: ignore[arg-type]
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("FAIL-SAFE", result.stderr)
+                self.assertIn("ERROR: could not read ns-b/release-ns-b", result.stderr)
+                self.assertEqual(self.patched_maximums(result), {"ns-a": 3})
+
+    def test_a_pooled_set_that_cannot_be_read_holds_back_a_raise(self) -> None:
+        result = self.poll({"ns-a": [SCHEDULED_POD]}, running=0, ceiling=8, unreadable_sets=("ns-b",), configmap={"raise-confirm-count": "1"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("would patch", result.stdout)
+        status = json.loads(self.stored("status.json") or "{}")
+        self.assertIn("could not be read", status["mode"])
+        self.assertEqual(status["skipped_targets"][0]["namespace"], "ns-b")
+        self.assertEqual(self.stored("raise-confirm-count"), "0")
 
     # Both targets hold three slots under a ceiling of six, so the pool is healthy and full: the state in which a saturated target used to wait while another sat idle.
     FULL_POOL = {"ns-a": [SCHEDULED_POD], "ns-b": [SCHEDULED_POD]}

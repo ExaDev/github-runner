@@ -120,7 +120,8 @@ write_status() {
     --argjson ceiling_bound "${CEILING_BOUND:-null}" \
     --argjson ceiling_measured "$CEILING_FRESH" \
     --argjson ceiling_nodes "$CEILING_NODES" \
-    '{last_run: $last_run, current_max_runners: $current_max_runners, headroom_gi: ($headroom_gi | tonumber? // null), mode: $mode, pod_limit_mib: $pod_limit_mib, targets: $targets, ceiling: $ceiling, ceiling_bound: $ceiling_bound, ceiling_measured: $ceiling_measured, ceiling_nodes: $ceiling_nodes}')"
+    --argjson skipped_targets "$SKIPPED_TARGETS" \
+    '{last_run: $last_run, current_max_runners: $current_max_runners, headroom_gi: ($headroom_gi | tonumber? // null), mode: $mode, pod_limit_mib: $pod_limit_mib, targets: $targets, skipped_targets: $skipped_targets, ceiling: $ceiling, ceiling_bound: $ceiling_bound, ceiling_measured: $ceiling_measured, ceiling_nodes: $ceiling_nodes}')"
   configmap_set "status.json" "$status_json"
 }
 
@@ -263,7 +264,7 @@ measure_ceiling() (
     -L "$JQ_MODULES" -f "$CEILING_PROGRAM" "$work/pods"
 )
 
-# For a failure before every target's current state is known: fail_safe patches from that state, so with none or part of it, the only honest outcome is to stop loudly (the API server is unreachable, so nothing could be patched anyway).
+# For a poll in which no pooled target could be read: fail_safe patches from the targets' own state, so with none of it the only honest outcome is to stop loudly (usually the API server is unreachable, so nothing could be patched anyway).
 die() {
   echo "ERROR: $1" >&2
   exit 1
@@ -286,33 +287,82 @@ CEILING=""
 CEILING_FRESH=false
 CEILING_NODES="null"
 
-# Phase 1: every target's own running count, maxRunners and unschedulable runner pods. fail_safe needs all of these to lower anything, so a failure here dies instead.
+# Phase 1: every target's own running count, maxRunners and unschedulable runner pods. Each target is read on its own: one that cannot be read is left out of this poll (never patched, and named in the status), and the rest are still scaled, since one broken or half-deployed scale set stopping every poll leaves every other set wherever it last was. How a left-out target counts in the pool is set below by why it could not be read. fail_safe needs this state for every target it patches, so a poll in which no target can be read dies instead.
+READ_TARGETS=()
+READ_NAMESPACES=()
+READ_RELEASES=()
+READ_R=()
+READ_MAX=()
+# The runners still left in the namespaces of targets whose AutoscalingRunnerSet does not exist. They are not added to the pooled totals: once a target is left out, the ceiling counts its namespace's pods as another workload's, so they already lower it. Their memory is not in the usage, though, which is read for the pooled namespaces only, so while any remain the pool is not raised.
+ABSENT_R=0
+# How many targets could not be read for a reason other than their AutoscalingRunnerSet not existing.
+UNREAD_TARGETS=0
+SKIPPED_TARGETS="[]"
+skip_target() {
+  SKIPPED_TARGETS="$(jq -c --arg namespace "$1" --arg release "$2" --arg reason "$3" '. + [{namespace: $namespace, release: $release, reason: $reason}]' <<< "$SKIPPED_TARGETS")"
+}
 for i in "${!TARGETS[@]}"; do
   namespace=${NAMESPACES[$i]}
   release=${RELEASES[$i]}
   target=${TARGETS[$i]}
 
-  # R: how many runner slots the target holds right now, counted from its EphemeralRunners (an EphemeralRunner is one runner pod, from creation until it finishes), not from the AutoscalingRunnerSet's status: that object's status carries only `phase` and `observedGeneration` in the ARC release this role pins (0.15), so a count read from it is always empty. A runner that has finished (`Succeeded`) or given up (`Failed`) no longer holds a slot; a `Pending` one does, because its pod already counts against the pool. The role gives every scale-set profile its own namespace, so each target namespace holds exactly this one scale set's runners. A failed read stops the poll: a guessed zero would let every rule below that depends on a running count (never lower below it, slack per target) act on a number that is not real.
+  # R: how many runner slots the target holds right now, counted from its EphemeralRunners (an EphemeralRunner is one runner pod, from creation until it finishes), not from the AutoscalingRunnerSet's status: that object's status carries only `phase` and `observedGeneration` in the ARC release this role pins (0.15), so a count read from it is always empty. A runner that has finished (`Succeeded`) or given up (`Failed`) no longer holds a slot; a `Pending` one does, because its pod already counts against the pool. The role gives every scale-set profile its own namespace, so each target namespace holds exactly this one scale set's runners. A failed read leaves the target out instead of counting zero: a guessed zero would let every rule below that depends on a running count (never lower below it, slack per target) act on a number that is not real.
   r="$(kubectl get ephemeralrunners -n "$namespace" -o json 2>/dev/null \
-    | jq '[.items[] | select((.status.phase // "") != "Succeeded" and (.status.phase // "") != "Failed")] | length')" \
-    || die "could not count ${target}'s ephemeral runners"
-  case "$r" in ''|*[!0-9]*) die "${target}'s ephemeral runner count was not a plain integer ('$r')" ;; esac
-  R[i]=$r
+    | jq '[.items[] | select((.status.phase // "") != "Succeeded" and (.status.phase // "") != "Failed")] | length')" || r=""
+  case "$r" in ''|*[!0-9]*)
+    echo "ERROR: could not read ${target}: its ephemeral runners could not be counted ('$r'); leaving it out of this poll and not raising the pool" >&2
+    UNREAD_TARGETS=$(( UNREAD_TARGETS + 1 ))
+    skip_target "$namespace" "$release" "its ephemeral runners could not be counted"
+    continue ;;
+  esac
 
-  max="$(kubectl get autoscalingrunnerset "$release" -n "$namespace" -o jsonpath='{.spec.maxRunners}' 2>/dev/null)" \
-    || die "could not read ${target}'s current spec.maxRunners"
-  case "$max" in ''|*[!0-9]*) die "${target}'s spec.maxRunners was not a plain integer ('$max')" ;; esac
-  MAX[i]=$max
+  # --ignore-not-found makes a scale set that does not exist an empty answer with success, so it is told apart from a failed read without parsing kubectl's error text.
+  if scale_set="$(kubectl get autoscalingrunnerset "$release" -n "$namespace" --ignore-not-found -o json 2>/dev/null)"; then
+    if [ -z "$scale_set" ]; then
+      # No AutoscalingRunnerSet, as when a deploy has created the namespace and not yet the scale set: it asks for no runner, so it adds nothing to the pooled maxRunners. Whatever runners its namespace still holds, read above, count against the nodes in the ceiling as another workload's pods; while any remain the pool is not raised (see ABSENT_R). With none, as in a fresh deploy, nothing about it is unknown, so it holds nothing back.
+      echo "WARN: ${target} has no AutoscalingRunnerSet; leaving it and its ${r} remaining runner(s) out of this poll" >&2
+      ABSENT_R=$(( ABSENT_R + r ))
+      skip_target "$namespace" "$release" "no AutoscalingRunnerSet"
+      continue
+    fi
+    max="$(jq -r '.spec.maxRunners // ""' <<< "$scale_set")" || max=""
+  else
+    max=""
+  fi
+  case "$max" in ''|*[!0-9]*)
+    echo "ERROR: could not read ${target}: its current spec.maxRunners was not a plain integer ('$max'); leaving it out of this poll and not raising the pool" >&2
+    UNREAD_TARGETS=$(( UNREAD_TARGETS + 1 ))
+    skip_target "$namespace" "$release" "its spec.maxRunners could not be read"
+    continue ;;
+  esac
 
   # Runner pods the scheduler has found no node for. The memory budget below sums every node's capacity, so it cannot see that a node is cordoned or tainted (disk pressure, for one) or that a pod's request fits no single node; a pod stuck Unschedulable is the direct evidence that the budgeted capacity is not real.
-  # The list is kept for phase 2, which counts a placed runner pod with no metrics yet at its limit.
-  kubectl get pods -n "$namespace" -l actions-ephemeral-runner=True -o json > "$WORK/runner-pods-$i" 2>/dev/null \
-    || die "could not list ${target}'s runner pods"
-  unschedulable="$(jq '[.items[] | select(any(.status.conditions[]?; .type == "PodScheduled" and .status == "False" and .reason == "Unschedulable"))] | length' "$WORK/runner-pods-$i")" \
-    || die "could not list ${target}'s unschedulable runner pods"
-  case "$unschedulable" in ''|*[!0-9]*) die "${target}'s unschedulable runner pod count was not a plain integer ('$unschedulable')" ;; esac
+  # The list is kept for phase 2, which counts a placed runner pod with no metrics yet at its limit, under the index the target has once the left-out targets are dropped.
+  n=${#READ_TARGETS[@]}
+  unschedulable=""
+  if kubectl get pods -n "$namespace" -l actions-ephemeral-runner=True -o json > "$WORK/runner-pods-$n" 2>/dev/null; then
+    unschedulable="$(jq '[.items[] | select(any(.status.conditions[]?; .type == "PodScheduled" and .status == "False" and .reason == "Unschedulable"))] | length' "$WORK/runner-pods-$n")" || unschedulable=""
+  fi
+  case "$unschedulable" in ''|*[!0-9]*)
+    echo "ERROR: could not read ${target}: its runner pods could not be listed ('$unschedulable'); leaving it out of this poll and not raising the pool" >&2
+    UNREAD_TARGETS=$(( UNREAD_TARGETS + 1 ))
+    skip_target "$namespace" "$release" "its runner pods could not be listed"
+    continue ;;
+  esac
   UNSCHEDULABLE_TOTAL=$(( UNSCHEDULABLE_TOTAL + unschedulable ))
+  READ_TARGETS+=("$target")
+  READ_NAMESPACES+=("$namespace")
+  READ_RELEASES+=("$release")
+  READ_R+=("$r")
+  READ_MAX+=("$max")
 done
+[ "${#READ_TARGETS[@]}" -gt 0 ] || die "no pooled scale set could be read ($(jq -r 'map("\(.namespace)/\(.release): \(.reason)") | join("; ")' <<< "$SKIPPED_TARGETS"))"
+# From here on the pool is the targets that were read: every rule below, and every patch, works on these alone.
+TARGETS=("${READ_TARGETS[@]}")
+NAMESPACES=("${READ_NAMESPACES[@]}")
+RELEASES=("${READ_RELEASES[@]}")
+R=("${READ_R[@]}")
+MAX=("${READ_MAX[@]}")
 
 # Phase 2: memory measurements. Any failure fails safe, which can now lower every target because phase 1 read them all.
 USAGE_MIB=0
@@ -349,6 +399,7 @@ done
 record_job_peaks "$JOB_OBSERVATIONS" || echo "WARN: could not record the jobs' observed memory" >&2
 record_measured_peaks || echo "WARN: could not record the jobs' measured peak memory" >&2
 
+# Only the targets that were read: a left-out target's running pods count against the nodes in the ceiling instead (see ABSENT_R), and the algorithm below never raises while one is unreadable or still holds runners.
 R_TOTAL=0
 MAX_TOTAL=0
 for i in "${!TARGETS[@]}"; do
@@ -452,7 +503,7 @@ HEADROOM_MIB=$(( USABLE_BUDGET_MIB - USAGE_MIB ))
 # The headroom left if every runner pod with no metrics yet were at its limit. Lowering is decided on what is measured, so a new pod never lowers the pool by itself; raising needs this worst case to leave room too, so it never counts on memory a new pod may yet take.
 WORST_HEADROOM_MIB=$(( HEADROOM_MIB - ASSUMED_MIB ))
 
-echo "R_total=${R_TOTAL} maxRunners_total=${MAX_TOTAL} Wh=${WH_MIB}MiB usage=${USAGE_MIB}MiB headroom=${HEADROOM_MIB}MiB mem_available=${mem_available_pct}% pressure=${pressure} node_pressure=${node_pressure} unmeasured_nodes=${unmeasured_nodes} unmeasured_pods=${UNMEASURED_PODS} assumed=${ASSUMED_MIB}MiB unschedulable=${UNSCHEDULABLE_TOTAL} ceiling=${CEILING:-none} measured_ceiling=${CEILING_FRESH} ceiling_bound=${CEILING_BOUND:-none} targets=${TARGETS[*]}"
+echo "R_total=${R_TOTAL} maxRunners_total=${MAX_TOTAL} Wh=${WH_MIB}MiB usage=${USAGE_MIB}MiB headroom=${HEADROOM_MIB}MiB mem_available=${mem_available_pct}% pressure=${pressure} node_pressure=${node_pressure} unmeasured_nodes=${unmeasured_nodes} unmeasured_pods=${UNMEASURED_PODS} assumed=${ASSUMED_MIB}MiB unschedulable=${UNSCHEDULABLE_TOTAL} ceiling=${CEILING:-none} measured_ceiling=${CEILING_FRESH} ceiling_bound=${CEILING_BOUND:-none} targets=${TARGETS[*]} skipped=$(jq -r 'map("\(.namespace)/\(.release)") | join(",") | if . == "" then "none" else . end' <<< "$SKIPPED_TARGETS")"
 
 # The ceiling is a hard cap on the pooled total, so a total above it (each profile's own static maxRunners can sum to more, every Helm upgrade restores those, and the ceiling falls when a node goes) is lowered to it even when nothing else is wrong. With no ceiling known at all there is nothing to compare with.
 over_ceiling=false
@@ -485,6 +536,13 @@ if [ "$pressure" = "true" ] || [ "$HEADROOM_MIB" -lt "$WH_MIB" ] || [ "$UNSCHEDU
   else
     write_status "$MAX_TOTAL" "steady: already at or below the safe target" "$HEADROOM_MIB"
   fi
+elif [ "$UNREAD_TARGETS" -gt 0 ] || [ "$ABSENT_R" -gt 0 ]; then
+  # A left-out target's running pods already count against the nodes in the ceiling, but its memory is not in the usage, and an unreadable one's maxRunners is unknown, so it may start more pods than the ceiling has yet seen. Lowering the readable sets is always safe and is done above; a raise or a rebalance could hand them room those pods take, so the pool holds until every set reads again and no missing set's runners remain.
+  configmap_set "raise-confirm-count" "0"
+  configmap_set "$REBALANCE_CONFIRM_KEY" "0"
+  hold_reason="${UNREAD_TARGETS} pooled scale set(s) could not be read"
+  [ "$UNREAD_TARGETS" -gt 0 ] || hold_reason="${ABSENT_R} runner(s) remain in the namespace of a pooled scale set that no longer exists"
+  write_status "$MAX_TOTAL" "steady: ${hold_reason}, so the pool is not raised or rebalanced" "$HEADROOM_MIB"
 elif [ "$WORST_HEADROOM_MIB" -ge "$WH_MIB" ] && [ "$CEILING_FRESH" = "true" ] && [ "$MAX_TOTAL" -lt "$CEILING" ] && [ "$unmeasured_nodes" -eq 0 ]; then
   configmap_set "$REBALANCE_CONFIRM_KEY" "0"
   confirm_count="$(configmap_get 'raise-confirm-count')"
