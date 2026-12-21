@@ -30,6 +30,9 @@ SYSROOT = "/opt/sysroot"
 NODE_CACHE = "/node-cache"
 NODE_CACHE_HOST = "/var/lib/example/node-cache/arc-runners/example-runners"
 HOOKS_DIR = "/etc/github-runner/hooks"
+# The role's default github_runner_arc_runner_env (defaults/main.yml), as a mapping and as the runner container's env entry.
+NODE_OPTIONS_ENV = {"NODE_OPTIONS": "--network-family-autoselection-attempt-timeout=2000"}
+NODE_OPTIONS = {"name": "NODE_OPTIONS", "value": NODE_OPTIONS_ENV["NODE_OPTIONS"]}
 CONFIGMAP = "github-runner-job-started"
 NODE_IMAGE = "ghcr.io/example/toolcache-node:22.11.0"
 BUSYBOX = "docker.io/library/busybox:1.37.0@sha256:" + "2" * 64
@@ -452,11 +455,11 @@ class CapabilityPodTest(unittest.TestCase):
 class RenderedValuesTest(unittest.TestCase):
     """The values the role installs, rendered through its own tasks file, so the wiring between the filter, the overlay and the hook data is covered too."""
 
-    def render(self, profile: dict[str, Any]) -> dict[str, Any]:
+    def render(self, profile: dict[str, Any], settings: dict[str, Any] | None = None) -> dict[str, Any]:
         with tempfile.TemporaryDirectory() as work:
             output = Path(work) / "rendered.json"
             extra = Path(work) / "extra.json"
-            extra.write_text(json.dumps({"profile": expanded(profile), "github_runner_arc_capabilities": CATALOGUE, "render_output": str(output)}))
+            extra.write_text(json.dumps({"profile": expanded(profile), "github_runner_arc_capabilities": CATALOGUE, "render_output": str(output), **(settings or {})}))
             env = {**os.environ, "ANSIBLE_COLLECTIONS_PATH": str(ROOT / "playbooks" / "collections"), "ANSIBLE_LOCALHOST_WARNING": "false", "ANSIBLE_INVENTORY_UNPARSED_WARNING": "false", "ANSIBLE_HOME": work, "ANSIBLE_LOCAL_TEMP": work}
             completed = subprocess.run([os.environ.get("ANSIBLE_PLAYBOOK", "ansible-playbook"), str(RENDER), "-e", f"@{extra}"], env=env, cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL)
             self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
@@ -469,7 +472,7 @@ class RenderedValuesTest(unittest.TestCase):
         self.assertEqual(values["maxRunners"], 3)
         self.assertEqual([container["name"] for container in values["template"]["spec"]["initContainers"]], ["capability-node", "capability-terraform"])
         self.assertEqual(runner(values)["command"], ["/home/runner/run.sh"])
-        self.assertEqual({variable["name"]: variable["value"] for variable in runner(values)["env"]}, {"RUNNER_TOOL_CACHE": TOOL_CACHE, "ACTIONS_RUNNER_HOOK_JOB_STARTED": f"{HOOKS_DIR}/job-started.sh"})
+        self.assertEqual({variable["name"]: variable["value"] for variable in runner(values)["env"]}, {"RUNNER_TOOL_CACHE": TOOL_CACHE, "ACTIONS_RUNNER_HOOK_JOB_STARTED": f"{HOOKS_DIR}/job-started.sh", **NODE_OPTIONS_ENV})
         job_started = rendered["job_started"]
         self.assertEqual(set(job_started), {"job-started.sh", "tool-paths", "1-git-identity.sh"})
         # The dispatcher comes from the role's own file (the file lookup drops its final newline).
@@ -505,7 +508,20 @@ class RenderedValuesTest(unittest.TestCase):
         rendered = self.render({"max_runners": 3, "container_mode": "dind"})
         self.assertEqual(rendered["job_started"], {})
         self.assertNotIn("initContainers", rendered["values"]["template"]["spec"])
-        self.assertNotIn("env", runner(rendered["values"]))
+        self.assertEqual(runner(rendered["values"])["env"], [NODE_OPTIONS])
+        self.assertNotIn("env", runner(self.render({"max_runners": 3, "container_mode": "dind"}, {"github_runner_arc_runner_env": {}})["values"]))
+
+    def test_the_role_sets_node_options_on_every_runner_container_after_the_capabilities_env(self) -> None:
+        values = self.render({"max_runners": 1, "capabilities": ["node", "git-identity"]})["values"]
+        self.assertEqual([variable["name"] for variable in runner(values)["env"]], ["RUNNER_TOOL_CACHE", "ACTIONS_RUNNER_HOOK_JOB_STARTED", "NODE_OPTIONS"])
+        self.assertEqual(runner(values)["env"][-1], NODE_OPTIONS)
+
+    def test_a_values_files_own_node_options_wins_over_the_roles_default(self) -> None:
+        with tempfile.TemporaryDirectory() as work:
+            values_file = Path(work) / "values.yaml"
+            values_file.write_text(yaml.safe_dump({"template": {"spec": {"containers": [{"name": "runner", "command": ["/home/runner/run.sh"], "env": [{"name": "NODE_OPTIONS", "value": "--max-old-space-size=4096"}]}]}}}))
+            values = self.render({"max_runners": 1, "values_file": str(values_file)}, {"github_runner_arc_runner_env": {**NODE_OPTIONS_ENV, "EXTRA": "1"}})["values"]
+        self.assertEqual(runner(values)["env"], [{"name": "NODE_OPTIONS", "value": "--max-old-space-size=4096"}, {"name": "EXTRA", "value": "1"}])
 
 
 class DispatcherTest(unittest.TestCase):

@@ -872,6 +872,58 @@ class WorkVolumeTest(unittest.TestCase):
                 self.assertIs(result["values"], values)
 
 
+class RunnerEnvTest(unittest.TestCase):
+    RUNNER = {"name": "runner", "command": ["/home/runner/run.sh"]}
+    NODE_OPTIONS = {"NODE_OPTIONS": "--network-family-autoselection-attempt-timeout=2000"}
+
+    def test_the_variables_are_appended_after_the_runner_containers_own(self) -> None:
+        values = {"template": {"spec": {"containers": [{**self.RUNNER, "env": [{"name": "RUNNER_TOOL_CACHE", "value": "/opt/hostedtoolcache"}]}, {"name": "sidecar"}]}}}
+        result = arc.arc_runner_env(values, {**self.NODE_OPTIONS, "EXTRA": "1"})
+        self.assertEqual(result["errors"], [])
+        [runner, sidecar] = result["values"]["template"]["spec"]["containers"]
+        self.assertEqual(runner["env"], [{"name": "RUNNER_TOOL_CACHE", "value": "/opt/hostedtoolcache"}, {"name": "NODE_OPTIONS", "value": "--network-family-autoselection-attempt-timeout=2000"}, {"name": "EXTRA", "value": "1"}])
+        self.assertEqual(runner["command"], ["/home/runner/run.sh"])
+        self.assertEqual(sidecar, {"name": "sidecar"})
+        self.assertEqual(len(values["template"]["spec"]["containers"][0]["env"]), 1)
+
+    def test_a_values_files_own_entry_of_the_same_name_wins_and_is_not_set_twice(self) -> None:
+        for own in ({"name": "NODE_OPTIONS", "value": "--max-old-space-size=4096"}, {"name": "NODE_OPTIONS", "valueFrom": {"configMapKeyRef": {"name": "node", "key": "options"}}}):
+            with self.subTest(own=own):
+                values = {"template": {"spec": {"containers": [{**self.RUNNER, "env": [own]}]}}}
+                result = arc.arc_runner_env(values, self.NODE_OPTIONS)
+                self.assertEqual(result["errors"], [])
+                self.assertEqual(result["values"]["template"]["spec"]["containers"][0]["env"], [own])
+
+    def test_an_empty_mapping_leaves_the_values_as_given(self) -> None:
+        for values in ({"template": {"spec": {"containers": [self.RUNNER]}}}, {"template": {"spec": {}}}):
+            with self.subTest(values=values):
+                self.assertIs(arc.arc_runner_env(values, {})["values"], values)
+
+    def test_values_without_a_runner_container_are_an_error(self) -> None:
+        for values in ({}, {"template": {"spec": {}}}, {"template": {"spec": {"containers": [{"name": "listener"}]}}}):
+            with self.subTest(values=values):
+                result = arc.arc_runner_env(values, self.NODE_OPTIONS)
+                self.assertEqual(result["errors"], ["github_runner_arc_runner_env needs the values to define the runner container (template.spec.containers[] named runner), as the role's own values template does; set it to {} for values that leave the runner container to the chart"])
+                self.assertIs(result["values"], values)
+
+    def test_the_setting_must_map_variable_names_to_strings_the_role_does_not_set(self) -> None:
+        self.assertEqual(arc.arc_runner_env_errors(self.NODE_OPTIONS), [])
+        self.assertEqual(arc.arc_runner_env_errors({}), [])
+        cases = {
+            "github_runner_arc_runner_env must be a mapping of variable name to value": ["NODE_OPTIONS=--x"],
+            "github_runner_arc_runner_env: 'NODE-OPTIONS' is not a variable name (letters, digits and '_', not starting with a digit)": {"NODE-OPTIONS": "x"},
+            "github_runner_arc_runner_env: '1X' is not a variable name (letters, digits and '_', not starting with a digit)": {"1X": "x"},
+            "github_runner_arc_runner_env.NODE_OPTIONS must be a string (quote a number or a boolean)": {"NODE_OPTIONS": 2000},
+            "github_runner_arc_runner_env.CI must be a string (quote a number or a boolean)": {"CI": True},
+        }
+        for message, env in cases.items():
+            with self.subTest(message=message):
+                self.assertEqual(arc.arc_runner_env_errors(env), [message])
+        for name in ("RUNNER_TOOL_CACHE", "ACTIONS_RUNNER_HOOK_JOB_STARTED", "PATH", "LD_LIBRARY_PATH", "BUILDX_CONFIG"):
+            with self.subTest(name=name):
+                self.assertEqual(arc.arc_runner_env_errors({name: "/x"}), [f"github_runner_arc_runner_env.{name} is set by the role itself on the runner container, so it may not be set here"])
+
+
 MARKER_LABELS = {"app.kubernetes.io/component": "runner-scale-set", "app.kubernetes.io/part-of": "github-runner", "app.kubernetes.io/managed-by": "exadev.github_runner"}
 RELEASE_ANNOTATION = "github-runner.exadev/scale-set-release"
 PROTECTED = ["default", "kube-system", "kube-public", "kube-node-lease", "actions-runner-controller", "github-runner-platform", "github-runner-registry-cache"]

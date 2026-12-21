@@ -2013,6 +2013,55 @@ def arc_work_volume(values: Mapping[str, Any], medium: str, size_limit: str) -> 
     return {"errors": [], "values": result}
 
 
+# Variables the role sets on the runner container itself: the capabilities' (_RESERVED_ENV) and the registry cache's BUILDX_CONFIG, each refused by its own filter when the values already set it. github_runner_arc_runner_env may not name them, since its entries are skipped wherever the runner container already sets the name, and one of these would then be dropped without a word.
+_RUNNER_ENV_RESERVED = _RESERVED_ENV | {_BUILDX_CONFIG_ENV}
+
+
+def arc_runner_env_errors(env: Any) -> list[str]:
+    """Return what is wrong with github_runner_arc_runner_env: a mapping of variable names to strings, none of them a variable the role sets on the runner container itself.
+
+    Args:
+        env: github_runner_arc_runner_env as the role resolves it.
+
+    Returns:
+        One message per problem; empty when env is valid.
+    """
+    where = "github_runner_arc_runner_env"
+    if not isinstance(env, Mapping):
+        return [f"{where} must be a mapping of variable name to value"]
+    errors: list[str] = []
+    for name, value in env.items():
+        if not isinstance(name, str) or not _ENV_NAME.match(name):
+            errors.append(f"{where}: {name!r} is not a variable name (letters, digits and '_', not starting with a digit)")
+        elif name in _RUNNER_ENV_RESERVED:
+            errors.append(f"{where}.{name} is set by the role itself on the runner container, so it may not be set here")
+        # A string, as Kubernetes requires of an env value, so a YAML number or boolean is quoted rather than refused by the API server at install time.
+        if not isinstance(value, str):
+            errors.append(f"{where}.{name} must be a string (quote a number or a boolean)")
+    return errors
+
+
+def arc_runner_env(values: Mapping[str, Any], env: Mapping[str, str]) -> dict[str, Any]:
+    """Add the role's default environment to a scale set's runner container.
+
+    Each variable is appended to the runner container's env unless the container already sets that name, so a values file's own entry wins over the role's default, as do the variables the capabilities, the registry cache and the dind wiring add (this runs after them). Nothing is ever set twice: Kubernetes merges a container's env by name under server-side apply. The runner passes its own environment to every step, where a workflow's job or step env overrides it.
+
+    Args:
+        values: the release's rendered Helm values, after every other change the role makes. env: github_runner_arc_runner_env, already checked by arc_runner_env_errors.
+
+    Returns:
+        A dict with ``errors`` (empty when the values can carry the variables) and ``values`` (with the variables added, or as given when env is empty or there are errors).
+    """
+    if not env:
+        return {"errors": [], "values": values}
+    result = copy.deepcopy(dict(values))
+    runner = _runner_container(result.setdefault("template", {}).setdefault("spec", {}))
+    if runner is None:
+        return {"errors": ["github_runner_arc_runner_env needs the values to define the runner container (template.spec.containers[] named runner), as the role's own values template does; set it to {} for values that leave the runner container to the chart"], "values": values}
+    runner["env"] = _append_missing(list(runner.get("env") or []), [{"name": name, "value": value} for name, value in env.items()])
+    return {"errors": [], "values": result}
+
+
 def arc_image_ref(image: str) -> dict[str, str]:
     """Split a container image reference into registry, repository and tag or digest.
 
@@ -2212,4 +2261,6 @@ class FilterModule:
             "arc_registry_cache_configmap": arc_registry_cache_configmap,
             "arc_registry_cache_secret_problems": arc_registry_cache_secret_problems,
             "arc_work_volume": arc_work_volume,
+            "arc_runner_env": arc_runner_env,
+            "arc_runner_env_errors": arc_runner_env_errors,
         }
