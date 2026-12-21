@@ -1,0 +1,49 @@
+name: Cluster DNS
+
+# Runs the cluster role's cluster DNS tasks on a real two-node k3s in Docker (tests/cluster_dns/run.sh): k3s's own packaged CoreDNS, placed and configured by the role, then names resolved from a pod, with the role's AAAA filter for external names on and then off. Only on changes that can affect it. Publishes nothing.
+#
+# GitHub-hosted ubuntu-latest has Docker and kubectl already.
+
+on:
+  pull_request:
+    paths:
+      - roles/github_runner_cluster/defaults/main.yml
+      - roles/github_runner_cluster/tasks/cluster_dns*.yml
+      - plugins/filter/cluster_dns.py
+      - tests/cluster_dns/**
+      - .github/workflows/cluster-dns.yml
+  workflow_dispatch:
+
+concurrency:
+  group: cluster-dns-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  cluster-dns:
+    name: Cluster DNS on k3s
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Ansible
+        run: |
+          set -euo pipefail
+          if ! python3 -m venv "${RUNNER_TEMP}/venv" 2>/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq python3-venv
+            python3 -m venv "${RUNNER_TEMP}/venv"
+          fi
+          # The kubernetes Python client is what kubernetes.core's modules use; the role installs it on a fleet host itself (github_runner_k8s_client).
+          "${RUNNER_TEMP}/venv/bin/pip" install --quiet --prefer-binary ansible-core kubernetes
+          # --no-cache: as in mesh-integration.yml, a Galaxy response cache entry left empty by a retried request fails the install.
+          "${RUNNER_TEMP}/venv/bin/ansible-galaxy" collection install --no-cache -r ansible/requirements.yml -p "${RUNNER_TEMP}/collections"
+          echo "${RUNNER_TEMP}/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Run the cluster DNS test
+        env:
+          ANSIBLE_COLLECTIONS_PATH: ${{ runner.temp }}/collections
+        run: tests/cluster_dns/run.sh
