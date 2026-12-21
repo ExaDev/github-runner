@@ -518,8 +518,11 @@
                     value: "{{ github_runner_arc_autoscaler_dry_run | string | lower }}"
                   - name: AUTOSCALER_POLL_SECONDS
                     value: "{{ github_runner_arc_autoscaler_poll_seconds | string }}"
+                  # An upper bound on the memory budget the autoscaler works out from the nodes each poll; empty leaves it unbounded.
                   - name: AUTOSCALER_USABLE_BUDGET_GI
-                    value: "{{ github_runner_arc_autoscaler_usable_budget_gi | string }}"
+                    value: "{{ github_runner_arc_autoscaler_usable_budget_gi | default('', true) | string }}"
+                  - name: AUTOSCALER_NODE_MEMORY_RESERVE_MI
+                    value: "{{ github_runner_arc_autoscaler_node_memory_reserve_mi | string }}"
                   # An upper bound on the ceiling the autoscaler works out from the nodes each poll (scripts/autoscaler-ceiling.jq); empty leaves it unbounded.
                   - name: AUTOSCALER_MAX_CEILING
                     value: >-

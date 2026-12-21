@@ -821,6 +821,53 @@ class AutoscalerTest(unittest.TestCase):
     def test_a_bound_above_the_worked_out_ceiling_changes_nothing(self) -> None:
         self.assertIn("ceiling=5 measured_ceiling=true ceiling_bound=40", self.ceiling_poll(ceiling=40).stdout)
 
+    # Two Ready nodes runner pods may use with 10Gi allocatable each, one that is not Ready, and a large one outside the selector. A runner pod requests little memory here, so the ceiling is far above the pool and only the budget decides.
+    BUDGET_NODES = [
+        {"name": "e1", "labels": [ELIGIBLE], "mem": "20%", "allocatable": {"cpu": "64", "memory": "10Gi", "pods": "110"}},
+        {"name": "e2", "labels": [ELIGIBLE], "mem": "20%", "allocatable": {"cpu": "64", "memory": "10Gi", "pods": "110"}},
+        {"name": "down", "labels": [ELIGIBLE], "mem": "<unknown>", "ready": "False", "allocatable": {"cpu": "64", "memory": "10Gi", "pods": "110"}},
+        {"name": "other", "labels": [], "mem": "20%", "allocatable": {"cpu": "64", "memory": "64Gi", "pods": "110"}},
+    ]
+    SMALL_REQUEST_TEMPLATE = {"containers": [{"name": "runner", "resources": {"requests": {"cpu": "1", "memory": "1Gi"}, "limits": {"cpu": "2", "memory": "7Gi"}}}], "nodeSelector": ELIGIBLE_SELECTOR}
+
+    def budget_poll(self, bound: str = "", **kwargs: object) -> subprocess.CompletedProcess[str]:
+        """One poll over BUDGET_NODES with no bound on the ceiling, and the given bound on the budget ("" for none)."""
+        env = {"AUTOSCALER_USABLE_BUDGET_GI": bound, **kwargs.pop("extra_env", {})}  # type: ignore[dict-item]
+        options: dict[str, object] = {"ceiling": None, "node_selector": self.ELIGIBLE, "template": self.SMALL_REQUEST_TEMPLATE, "nodes": self.BUDGET_NODES, "extra_env": env, **kwargs}
+        return self.poll(options.pop("pods", self.FULL_POOL), **options)  # type: ignore[arg-type]
+
+    def test_the_budget_is_the_ready_eligible_nodes_allocatable_memory_less_a_reserve_each(self) -> None:
+        result = self.budget_poll()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # (10240 - 1536) MiB on each of e1 and e2; the node that is not Ready and the one outside the selector add nothing.
+        self.assertIn("budget=17408MiB derived_budget=17408MiB budget_bound=none", result.stdout)
+        status = json.loads(self.stored("status.json") or "{}")
+        self.assertEqual((status["budget_mib"], status["derived_budget_mib"], status["budget_bound_gi"]), (17408, 17408, None))
+
+    def test_the_reserve_per_node_is_a_setting(self) -> None:
+        result = self.budget_poll(extra_env={"AUTOSCALER_NODE_MEMORY_RESERVE_MI": "0"})
+        self.assertIn("budget=20480MiB derived_budget=20480MiB", result.stdout)
+
+    def test_a_bound_below_the_nodes_caps_the_budget(self) -> None:
+        self.assertIn("budget=10240MiB derived_budget=17408MiB budget_bound=10Gi", self.budget_poll("10").stdout)
+
+    # As in the fleet in December 2026: a hand-set 72Gi worked out when more nodes were labelled, against 45Gi on the nodes labelled now. The nodes decide, so the pool is lowered when the usage leaves less than a pod's room on them.
+    def test_a_bound_above_the_nodes_does_not_raise_the_budget(self) -> None:
+        result = self.budget_poll("72", top={"ns-a": {"busy": 12000}})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("budget=17408MiB derived_budget=17408MiB budget_bound=72Gi", result.stdout)
+        self.assertIn("lower: headroom=5408MiB < Wh=7168MiB", result.stdout)
+
+    # Counting nothing for it only ever lowers the pool, and the same figure stops the ceiling being worked out, which holds raises.
+    def test_a_node_whose_memory_is_not_a_quantity_counts_nothing_and_is_named(self) -> None:
+        nodes = [{**self.BUDGET_NODES[0], "allocatable": {"cpu": "64", "memory": "lots", "pods": "110"}}, self.BUDGET_NODES[1]]
+        result = self.budget_poll(nodes=nodes, configmap={"raise-confirm-count": "1"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("FAIL-SAFE", result.stderr)
+        self.assertIn("WARN: counting no memory for e1 in the budget", result.stderr)
+        self.assertIn("budget=8704MiB derived_budget=8704MiB", result.stdout)
+        self.assertNotIn("raise:", result.stdout)
+
     def test_a_node_runner_pods_cannot_be_placed_on_now_is_not_counted(self) -> None:
         cases = {
             "not ready": {"ready": "False"},

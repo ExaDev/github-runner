@@ -159,6 +159,15 @@ class FleetOrgsTest(unittest.TestCase):
         "github_runner_arc_autoscaler_floor": 3,
     }
 
+    def test_an_autoscaled_pool_needs_no_memory_budget_since_the_autoscaler_works_it_out(self) -> None:
+        unset = {key: value for key, value in self.AUTOSCALED.items() if key != "github_runner_arc_autoscaler_usable_budget_gi"}
+        result, _, _ = run(unset, LOCALHOST_INVENTORY)
+        self.assertEqual(result.returncode, 0, result.stdout[-3000:])
+
+    def test_a_bound_on_the_memory_budget_must_be_a_whole_number(self) -> None:
+        result, _, _ = run(self.AUTOSCALED | {"github_runner_arc_autoscaler_usable_budget_gi": "lots"}, LOCALHOST_INVENTORY)
+        self.assertIn("pool settings are missing or inconsistent", result.stdout)
+
     def test_an_autoscaled_pool_needs_no_ceiling_since_the_autoscaler_works_it_out(self) -> None:
         for unset in ({}, {"github_runner_arc_autoscaler_max_ceiling": None}, {"github_runner_arc_autoscaler_max_ceiling": ""}):
             with self.subTest(unset):

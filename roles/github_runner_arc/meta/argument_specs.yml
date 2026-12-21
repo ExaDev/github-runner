@@ -509,7 +509,10 @@ argument_specs:
         description: The per-address connect attempt timeout, in milliseconds, that the Node preload sets with net.setDefaultAutoSelectFamilyAttemptTimeout, from 10 to 2147483647. Default 2000.
       github_runner_arc_autoscaler_usable_budget_gi:
         type: int
-        description: Memory runner pods may use across every node. Required for an autoscaled profile.
+        description: An upper bound, in GiB, on the memory budget the autoscaler works out from the nodes each poll (each Ready eligible node's allocatable memory less github_runner_arc_autoscaler_node_memory_reserve_mi). Unset leaves the budget unbounded.
+      github_runner_arc_autoscaler_node_memory_reserve_mi:
+        type: int
+        description: The memory, in MiB, the autoscaler keeps back on each node from the budget it works out, for what runs outside the node's pods.
       github_runner_arc_autoscaler_max_ceiling:
         type: int
         description: An upper bound on the ceiling the autoscaler works out from the nodes each poll, unless the autoscaled profile sets sizing, which gives the bound instead. Unset leaves the ceiling unbounded.
