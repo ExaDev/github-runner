@@ -1,0 +1,17 @@
+# Managed by the exadev.github_runner collection's github_runner_cluster role (node mode native). Do not edit by hand: run the role again.
+# Switches off the binfmt_misc handlers that would run this node's own architecture's programs under qemu; see tasks/native/binfmt.yml.
+[Unit]
+Description=Run this k3s node's own architecture's programs natively, not under qemu
+Documentation=https://github.com/ExaDev/github-runner/tree/main/roles/github_runner_cluster
+After=systemd-binfmt.service
+PartOf=systemd-binfmt.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+{% for handler in github_runner_cluster_own_arch_binfmt_handlers[ansible_facts['architecture']] %}
+ExecStart=/bin/sh -c 'test ! -e {{ github_runner_cluster_binfmt_misc_dir }}/{{ handler }} || echo 0 > {{ github_runner_cluster_binfmt_misc_dir }}/{{ handler }}'
+{% endfor %}
+
+[Install]
+WantedBy=multi-user.target
