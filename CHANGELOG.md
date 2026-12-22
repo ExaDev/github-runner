@@ -1,3 +1,19 @@
+## [4.0.0](https://github.com/ExaDev/github-runner/compare/v3.22.4...v4.0.0) (2026-12-22)
+
+### ⚠ BREAKING CHANGES
+
+* **cluster:** github_runner_cluster_tailscale_api_token, the
+1Password field tailscale-api-token and bootstrap.sh's
+TAILSCALE_API_TOKEN are no longer read. Set
+github_runner_cluster_tailscale_oauth_client_secret (1Password field
+tailscale-oauth-client-secret, bootstrap.sh TAILSCALE_OAUTH_CLIENT_SECRET)
+to the secret of an OAuth client with the policy_file and auth_keys
+scopes that owns github_runner_cluster_mesh_tag.
+
+### Features
+
+* **cluster:** mint the Tailscale API token from an OAuth client ([4ca484c](https://github.com/ExaDev/github-runner/commit/4ca484c70eec2b6a17fcba1c925cf9c490ae1e6b)), closes [#316](https://github.com/ExaDev/github-runner/issues/316)
+
 ## [3.22.4](https://github.com/ExaDev/github-runner/compare/v3.22.3...v3.22.4) (2026-12-22)
 
 ### Bug Fixes
