@@ -76,7 +76,7 @@
     - github_runner_cluster_effective_runtime.kind == 'colima'
     - github_runner_cluster_runtime_autostart | bool
   block:
-    - name: Deal with a profile Colima lists as running while its runtime does not answer
+    - name: Deal with a profile whose VM runs while its runtime does not answer
       # A start would find such a profile running and do nothing. See runtime_wedged.yml for what is required before the VM is stopped.
       ansible.builtin.include_tasks: runtime_wedged.yml
       when: not github_runner_cluster_runtime_up | bool

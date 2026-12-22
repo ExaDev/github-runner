@@ -111,9 +111,11 @@ class ColimaVmTest(RoleFixture):
     def test_the_vm_of_the_hosts_profile_is_the_one_prepared(self) -> None:
         self.state("runtime-up")
         self.run_role(context="colima-example", github_runner_cluster_runtime_autostart=False)
-        ssh_calls = [call for call in self.calls() if " colima ssh " in call]
-        self.assertTrue(ssh_calls)
-        self.assertTrue(all(call.startswith("colima-example colima ssh --profile example -- ") for call in ssh_calls), ssh_calls)
+        # Through the Docker daemon of the host's context, which is the profile's VM; never through colima ssh, which hangs while the VM's Lima host agent does not answer.
+        guest_calls = [call for call in self.calls() if " nsenter " in call]
+        self.assertTrue(guest_calls)
+        self.assertTrue(all(call.startswith("colima-example docker run --rm --interactive --privileged --pid=host busybox:1.37 nsenter -t 1 -m -u -n -i -- ") for call in guest_calls), guest_calls)
+        self.assertEqual([call for call in self.calls() if " colima ssh " in call], [])
 
     def test_the_vm_is_prepared_with_the_agent_installed_as_well(self) -> None:
         self.state("session")
@@ -135,7 +137,7 @@ class ColimaVmTest(RoleFixture):
         self.state("session")
         result = self.run_role("--check")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual([call for call in self.calls() if " colima ssh " in call], [])
+        self.assertEqual([call for call in self.calls() if " nsenter " in call or " colima ssh " in call], [])
 
     def test_a_runtime_that_is_not_colima_leaves_the_kernel_alone(self) -> None:
         self.state("runtime-up")

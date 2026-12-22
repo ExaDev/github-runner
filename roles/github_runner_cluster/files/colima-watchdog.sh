@@ -1,15 +1,15 @@
 #!/bin/bash
 # Restarts a Colima VM whose container runtime has stopped answering. One launchd tick runs it once (templates/colima-watchdog-launchd.plist.j2), and a tick that finds the runtime healthy does nothing and prints nothing.
 #
-# A VZ-backed VM can stop with no crash report while `colima list` still says Running: the Docker socket then never answers and the node's containers die with it. tasks/runtime_wedged.yml deals with that, but only when the playbook runs, so a VM that wedges between runs stays down. This script applies the same evidence continuously: it acts only when every one of these holds, so a loaded host, a restarting daemon and a VM that is still booting are left alone.
+# A VZ-backed VM can stop with no crash report while its process still runs, so Colima still counts it as running: the Docker socket then never answers and the node's containers die with it. tasks/runtime_wedged.yml deals with that, but only when the playbook runs, so a VM that wedges between runs stays down. This script applies the same evidence continuously: it acts only when every one of these holds, so a loaded host, a restarting daemon and a VM that is still booting are left alone.
 #
 # 1. `docker info` failed on WATCHDOG_FAILURES consecutive runs (the count is kept in the state directory, and any answer resets it);
-# 2. Colima lists the profile as Running and all of these hold: a command in the guest (`colima ssh -- true`) fails within WATCHDOG_PROBE_TIMEOUT seconds; the VM's host agent (limactl hostagent, named by the pid file in the profile's Lima directory) has been running for more than WATCHDOG_BOOT_GRACE seconds, so a VM that was just restarted is never restarted again at once; and the Docker context the probe used points at this profile's socket, so a failing probe of another runtime never restarts this VM;
+# 2. the profile's VM is running, read by colima_vm.pl (beside this script) from its Lima instance files, never through `colima list`, which hangs while the VM's Lima host agent does not answer although the VM runs; and all of these hold: a command in the guest (`colima ssh -- true`) fails within WATCHDOG_PROBE_TIMEOUT seconds; the VM's host agent (limactl hostagent, named by the pid file in the profile's Lima directory) has been running for more than WATCHDOG_BOOT_GRACE seconds, so a VM that was just restarted is never restarted again at once; and the Docker context the probe used points at this profile's socket, so a failing probe of another runtime never restarts this VM;
 # 3. the restart log allows it: at most WATCHDOG_MAX_RESTARTS in the last hour, and the gap since the previous one is at least WATCHDOG_MIN_GAP seconds doubled for every further restart in that hour.
 #
-# A profile Colima lists as Stopped is left alone: the launchd job that starts it at boot or login owns that case, and a stop that the role's own resize or an operator made on purpose must not be undone from here. A restart is `colima stop` (then `colima stop --force` when that fails or times out) and `colima start --activate=false`, each bounded by run_bounded.pl, which sits beside this script. A restart stops every container on the host, which then come back with the VM (restart: unless-stopped). Every decision that is not "healthy" is one line on standard output, which launchd writes to the job's log.
+# A profile whose VM is stopped is left alone: the launchd job that starts it at boot or login owns that case, and a stop that the role's own resize or an operator made on purpose must not be undone from here. A restart is `colima stop` (then `colima stop --force` when that fails or times out) and `colima start --activate=false`, each bounded by run_bounded.pl, which sits beside this script; those, and the guest probe, are the only colima calls, since they need the host agent and a reading does not. A restart stops every container on the host, which then come back with the VM (restart: unless-stopped). Every decision that is not "healthy" is one line on standard output, which launchd writes to the job's log.
 #
-# Settings come from the environment: WATCHDOG_PROFILE and WATCHDOG_STATE_DIR (required), COLIMA_HOME, DOCKER_CONTEXT, and the WATCHDOG_* numbers below, each with the default shown. Exit status: 0 healthy or nothing to do yet, 1 a restart was needed and refused or failed, 2 misuse or a supervisor that could not run.
+# Settings come from the environment: WATCHDOG_PROFILE and WATCHDOG_STATE_DIR (required), COLIMA_HOME, DOCKER_CONTEXT, and the WATCHDOG_* numbers below, each with the default shown. Exit status: 0 healthy or nothing to do yet, 1 a restart was needed and refused or failed, 2 misuse, a supervisor that could not run or instance files that could not be read.
 set -u
 
 : "${WATCHDOG_PROFILE:?WATCHDOG_PROFILE is required}"
@@ -26,6 +26,7 @@ WINDOW=3600
 
 here="$(cd "$(dirname "$0")" && pwd)"
 bounded="$here/run_bounded.pl"
+vm_reader="$here/colima_vm.pl"
 failures_file="$WATCHDOG_STATE_DIR/failures"
 restarts_file="$WATCHDOG_STATE_DIR/restarts"
 
@@ -71,10 +72,14 @@ if [ "$count" -lt "$FAILURES" ]; then
   exit 0
 fi
 
-# What Colima says about the profile (one JSON object per line): Running, Stopped, or another word.
-status="$(bounded_run "$PROBE_TIMEOUT" colima list --json 2>/dev/null | grep -F "\"name\":\"$WATCHDOG_PROFILE\"" | sed -n 's/.*"status":"\([^"]*\)".*/\1/p' | head -n 1)"
-
+# The profile's VM, Running or Stopped, from its Lima instance files (one JSON line, none when the profile has no instance).
 colima_home="${COLIMA_HOME:-$HOME/.colima}"
+if ! vm="$(COLIMA_HOME="$colima_home" perl "$vm_reader" "$WATCHDOG_PROFILE" 2>&1)"; then
+  log "colima_vm.pl could not read the profile's Lima instance ($vm); this says nothing about the VM"
+  exit 2
+fi
+status="$(printf '%s\n' "$vm" | sed -n 's/.*"status":"\([^"]*\)".*/\1/p')"
+
 case "$status" in
   Running)
     bounded_run "$PROBE_TIMEOUT" colima ssh --profile "$WATCHDOG_PROFILE" -- true >/dev/null 2>&1
@@ -132,7 +137,11 @@ EOF
     report="docker info failed on $count consecutive runs, the guest does not answer and the VM's host agent has run for $age seconds"
     ;;
   *)
-    log "docker info failed on $count consecutive runs and Colima lists the profile as '${status:-not listed}'; only a profile listed as Running is restarted"
+    if [ -z "$status" ]; then
+      log "docker info failed on $count consecutive runs and the profile has no Lima instance under $colima_home; only a running VM is restarted"
+    else
+      log "docker info failed on $count consecutive runs and the profile's VM is '$status'; only a running VM is restarted"
+    fi
     exit 0
     ;;
 esac

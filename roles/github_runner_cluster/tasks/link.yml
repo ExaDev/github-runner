@@ -7,7 +7,7 @@
   # <COLIMA_HOME>/<profile>/colima.yaml, the file colima start reads; the Colima home tasks/runtime.yml worked out is empty for Colima's own default, ~/.colima.
   ansible.builtin.slurp:
     src: >-
-      {{ github_runner_cluster_runtime_colima_home or (ansible_facts['env']['HOME'] ~ '/.colima') }}/{{ github_runner_cluster_effective_runtime.colima_profile }}/colima.yaml
+      {{ github_runner_cluster_runtime_colima_dir }}/{{ github_runner_cluster_effective_runtime.colima_profile }}/colima.yaml
   register: github_runner_cluster_link_colima_config
   check_mode: false
   when:

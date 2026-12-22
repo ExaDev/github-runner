@@ -34,11 +34,17 @@ I386_ENTRY = "/proc/sys/fs/binfmt_misc/qemu-i386"
 I386_OFF = f"test ! -e {I386_ENTRY} || echo 0 | sudo tee {I386_ENTRY} > /dev/null"
 
 
+# How a command run in the Colima VM appears in calls.log: from a throwaway container, through the Docker daemon in the VM (github_runner_cluster_colima_vm_command), never through colima ssh.
+GUEST = r"\S+ docker run --rm --interactive --privileged --pid=host busybox:1\.37 nsenter -t 1 -m -u -n -i -- "
+# The calls that only read: what a second run with nothing to change may make.
+READS = r"\S+ (docker (info|ps|context inspect)|launchctl print|docker run .* nsenter -t 1 -m -u -n -i -- (cat|test|uname|sysctl -n|systemctl is-active|dpkg-query) )"
+
+
 def ansible_env() -> dict[str, str]:
     return {**os.environ, "ANSIBLE_COLLECTIONS_PATH": str(ROOT / "playbooks" / "collections"), "ANSIBLE_LOCALHOST_WARNING": "false", "ANSIBLE_INVENTORY_UNPARSED_WARNING": "false", "ANSIBLE_RETRY_FILES_ENABLED": "false"}
 
 
-# Stands in for docker, colima, launchctl, plutil and sudo, which are all this one script under five names. State is files in $RUNTIME_STUB: runtime-up (the Docker daemon answers), session (the user has a login session), loaded (the agent is loaded in it), daemon-loaded (the daemon is loaded into the system domain, which only root can change; the watchdog's and the VM priority daemon's flags carry a watchdog- or vm-priority- prefix), <container>.state (what docker ps prints), colima-start-fails; every call is appended to calls.log with the Docker context it ran with. The Colima VM is the directory vm in $RUNTIME_STUB: its files are under vm/files, /proc/sys/net/bridge exists under vm/files only while br_netfilter is loaded, and a sysctl is the file vm/sysctl/<key> (a bridge key reads 1 once the module is loaded, as the kernel's default, unless the file says otherwise).
+# Stands in for docker, colima, launchctl, plutil and sudo, which are all this one script under five names. State is files in $RUNTIME_STUB: runtime-up (the Docker daemon answers), colima-listed-running (the profile's VM runs, mirrored to its Lima instance under the Colima home, $COLIMA_HOME or $RUNTIME_HOME/.colima: vz.pid naming the live process $RUNTIME_VM_PID while it runs, and a lima.yaml), session (the user has a login session), loaded (the agent is loaded in it), daemon-loaded (the daemon is loaded into the system domain, which only root can change; the watchdog's and the VM priority daemon's flags carry a watchdog- or vm-priority- prefix), <container>.state (what docker ps prints), colima-start-fails; every call is appended to calls.log with the Docker context it ran with. `colima list` and `colima status` hang, and so does `colima ssh` for anything but the probe `true`, as they do while the VM's Lima host agent does not answer: the role reads the profile from its instance files and runs commands in the VM through `docker run ... nsenter ... --`, which reaches the VM while its Docker daemon answers. The Colima VM is the directory vm in $RUNTIME_STUB: its files are under vm/files, /proc/sys/net/bridge exists under vm/files only while br_netfilter is loaded, and a sysctl is the file vm/sysctl/<key> (a bridge key reads 1 once the module is loaded, as the kernel's default, unless the file says otherwise).
 STUB = """#!{python}
 import os, sys
 stub = os.environ["RUNTIME_STUB"]
@@ -69,47 +75,25 @@ def hang():
     time.sleep(300)
 def touch(file):
     open(os.path.join(stub, file), "w").close()
+def vm_running(running):
+    # The flag, and the profile's Lima instance as colima_vm.pl reads it.
+    profile = os.environ.get("RUNTIME_PROFILE", "default")
+    home = os.environ.get("COLIMA_HOME") or os.path.join(os.environ["RUNTIME_HOME"], ".colima")
+    instance = os.path.join(home, "_lima", "colima" if profile == "default" else "colima-" + profile)
+    os.makedirs(instance, exist_ok=True)
+    open(os.path.join(instance, "lima.yaml"), "w").write("vmType: vz\\ncpus: 4\\nmemory: 8GiB\\n")
+    pid = os.path.join(instance, "vz.pid")
+    if running:
+        touch("colima-listed-running")
+        open(pid, "w").write(os.environ["RUNTIME_VM_PID"] + "\\n")
+    else:
+        for file in (os.path.join(stub, "colima-listed-running"), pid):
+            if os.path.exists(file):
+                os.remove(file)
 def need_root():
     if os.environ.get("RUNTIME_ROOT") != "1":
         sys.exit("launchctl: Operation not permitted while changing the system domain as a user")
-if name == "docker" and args[:2] == ["context", "inspect"]:
-    # Read from the context file alone, so it answers with the daemon down. An empty context name or an unknown one is an error, as docker's is.
-    if args[-1] == "" or exists("context-unknown"):
-        sys.exit("context " + repr(args[-1]) + ": context not found")
-    if not exists("context-host"):
-        sys.exit("context inspect: no context-host file")
-    print(open(os.path.join(stub, "context-host")).read(), end="")
-elif name == "docker":
-    if args[:1] == ["info"] and exists("docker-hangs"):
-        hang()
-    if args[:1] == ["info"] and exists("docker-exit"):
-        sys.exit(int(open(os.path.join(stub, "docker-exit")).read()))
-    if not exists("runtime-up") and args[:1] == ["info"] and exists("docker-answers-after"):
-        # A daemon that fails its first tries and then answers, as one that is restarting or a loaded host does.
-        counter = os.path.join(stub, "docker-info-failures")
-        seen = int(open(counter).read()) if os.path.exists(counter) else 0
-        if seen >= int(open(os.path.join(stub, "docker-answers-after")).read()):
-            touch("runtime-up")
-        else:
-            open(counter, "w").write(str(seen + 1))
-    if not exists("runtime-up"):
-        sys.exit("Cannot connect to the Docker daemon")
-    if args[0] == "info":
-        print("27.0.0")
-    elif args[0] == "ps":
-        container = args[args.index("--filter") + 1].removeprefix("name=^/").removesuffix("$")
-        if exists(container + ".state"):
-            print(open(os.path.join(stub, container + ".state")).read(), end="")
-    else:
-        sys.exit("unexpected docker call: " + " ".join(args))
-elif name == "colima" and args[0] == "ssh":
-    if exists("guest-hangs") and args[args.index("--") + 1:] == ["true"]:
-        hang()
-    if exists("guest-answers") and args[args.index("--") + 1:] == ["true"]:
-        sys.exit(0)
-    if not exists("runtime-up"):
-        sys.exit("colima: the VM is not running")
-    command = args[args.index("--") + 1:]
+def in_vm(command):
     sudo = command[0] == "sudo"
     if sudo:
         command = command[1:]
@@ -172,12 +156,59 @@ elif name == "colima" and args[0] == "ssh":
         open(vm_file(command[1]), "w").write(content)
         print(content, end="")
     else:
-        sys.exit("unexpected colima ssh call: " + " ".join(command))
-elif name == "colima" and args[0] == "list":
-    # One JSON object per profile, whatever profile is asked for: this host has the profile the test names and another one beside it, which is always running.
-    profile = os.environ.get("RUNTIME_PROFILE", "default")
-    print('{{"name":"other","status":"Running","runtime":"docker"}}')
-    print('{{"name":"' + profile + '","status":"' + ("Running" if exists("colima-listed-running") else "Stopped") + '","runtime":"docker"}}')
+        sys.exit("unexpected command in the VM: " + " ".join(command))
+if name == "docker" and args[:2] == ["context", "inspect"]:
+    # Read from the context file alone, so it answers with the daemon down. An empty context name or an unknown one is an error, as docker's is.
+    if args[-1] == "" or exists("context-unknown"):
+        sys.exit("context " + repr(args[-1]) + ": context not found")
+    if not exists("context-host"):
+        sys.exit("context inspect: no context-host file")
+    print(open(os.path.join(stub, "context-host")).read(), end="")
+elif name == "docker":
+    if args[:1] == ["info"] and exists("docker-hangs"):
+        hang()
+    if args[:1] == ["info"] and exists("docker-exit"):
+        sys.exit(int(open(os.path.join(stub, "docker-exit")).read()))
+    if not exists("runtime-up") and args[:1] == ["info"] and exists("docker-answers-after"):
+        # A daemon that fails its first tries and then answers, as one that is restarting or a loaded host does.
+        counter = os.path.join(stub, "docker-info-failures")
+        seen = int(open(counter).read()) if os.path.exists(counter) else 0
+        if seen >= int(open(os.path.join(stub, "docker-answers-after")).read()):
+            touch("runtime-up")
+        else:
+            open(counter, "w").write(str(seen + 1))
+    if not exists("runtime-up"):
+        sys.exit("Cannot connect to the Docker daemon")
+    if args[0] == "info":
+        print("27.0.0")
+    elif args[0] == "run" and "nsenter" in args:
+        # A command in the VM, from a throwaway container; without --interactive docker passes no standard input on.
+        guest = args[args.index("--") + 1:]
+        if "--interactive" not in args[:args.index("nsenter")]:
+            sys.stdin = open(os.devnull)
+        in_vm(guest)
+    elif args[0] == "ps":
+        container = args[args.index("--filter") + 1].removeprefix("name=^/").removesuffix("$")
+        if exists(container + ".state"):
+            print(open(os.path.join(stub, container + ".state")).read(), end="")
+    else:
+        sys.exit("unexpected docker call: " + " ".join(args))
+elif name == "colima" and args[0] == "ssh":
+    # Only the wedge probe still runs through colima ssh; anything else would hang with the host agent.
+    if args[args.index("--") + 1:] != ["true"]:
+        import time
+        time.sleep(30)
+        sys.exit("colima: ha.sock did not answer")
+    if exists("guest-hangs"):
+        hang()
+    if exists("guest-answers"):
+        sys.exit(0)
+    if not exists("runtime-up"):
+        sys.exit("colima: the VM is not running")
+elif name == "colima" and args[0] in ("list", "status"):
+    import time
+    time.sleep(30)
+    sys.exit("colima: ha.sock did not answer")
 elif name == "colima" and args[0] == "stop":
     if args[:3] != ["stop", "--profile", os.environ.get("RUNTIME_PROFILE", "default")] or args[3:] not in ([], ["--force"]):
         sys.exit("unexpected colima stop call: " + " ".join(args))
@@ -185,7 +216,8 @@ elif name == "colima" and args[0] == "stop":
         hang()
     if args[3:] == [] and exists("clean-stop-fails"):
         sys.exit("colima: the VM does not stop")
-    for file in ("colima-listed-running", "runtime-up", "docker-hangs", "guest-hangs", "docker-exit"):
+    vm_running(False)
+    for file in ("runtime-up", "docker-hangs", "guest-hangs", "docker-exit"):
         if exists(file):
             os.remove(os.path.join(stub, file))
 elif name == "colima":
@@ -195,7 +227,7 @@ elif name == "colima":
         sys.exit("colima: the VM did not start")
     # Starting a profile Colima already lists as running does nothing, so a wedged VM stays wedged.
     if not exists("colima-listed-running"):
-        touch("colima-listed-running")
+        vm_running(True)
         touch("runtime-up")
         # A VM that is started again answers.
         for file in ("docker-hangs", "guest-hangs", "docker-exit"):
@@ -258,6 +290,8 @@ class RoleFixture(unittest.TestCase):
         self.home.mkdir()
         self.bin = self.work / "bin"
         self.bin.mkdir()
+        # A Colima home a host names with github_runner_cluster_colima_home, away from the one its Docker context points at; writable, since the stand-in keeps the profile's Lima instance there.
+        self.elsewhere = str(self.work / "elsewhere")
         for name in ("docker", "colima", "launchctl", "plutil", "sudo", "ps"):
             tool = self.bin / name
             tool.write_text(STUB.format(python=sys.executable))
@@ -303,7 +337,8 @@ class RoleFixture(unittest.TestCase):
         inventory = self.work / "inventory.yml"
         inventory.write_text(yaml.safe_dump({"all": {"hosts": {"node1": host}}}))
         # The stand-ins come first on the playbook's own PATH as well as the tasks', so a tool a task runs without the role's PATH still cannot reach this machine's real launchd, Colima or Docker.
-        env = ansible_env() | {"RUNTIME_STUB": str(self.stub), "RUNTIME_PROFILE": profile, "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}"}
+        # RUNTIME_VM_PID is the VM's process while the profile runs: the test's own, which lives as long as the test does.
+        env = ansible_env() | {"RUNTIME_STUB": str(self.stub), "RUNTIME_PROFILE": profile, "RUNTIME_HOME": str(self.home), "RUNTIME_VM_PID": str(os.getpid()), "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}"}
         return subprocess.run([ANSIBLE_PLAYBOOK, "-i", str(inventory), str(RUN), *extra], capture_output=True, text=True, check=False, env=env, cwd=self.work)
 
     def calls(self) -> list[str]:
@@ -329,7 +364,7 @@ class RoleFixture(unittest.TestCase):
         return [command for command in self.vm_calls() if not self.is_route_guard(command)]
 
     def vm_calls(self) -> list[str]:
-        return [match.group(1) for call in self.calls() if (match := re.match(r"\S+ colima ssh --profile \S+ -- (sudo .*)", call))]
+        return [match.group(1) for call in self.calls() if (match := re.match(GUEST + r"(sudo .*)", call))]
 
     @staticmethod
     def is_route_guard(command: str) -> bool:
@@ -359,6 +394,7 @@ class RoleFixture(unittest.TestCase):
             elif entry.name not in ("context-host", "github-runner-k3s.state"):
                 entry.unlink()
         shutil.rmtree(self.home / ".colima", ignore_errors=True)
+        shutil.rmtree(self.elsewhere, ignore_errors=True)
 
     def stops(self) -> list[str]:
         return [call for call in self.calls() if re.match(r"\S+ colima stop", call)]
@@ -376,9 +412,18 @@ class RoleFixture(unittest.TestCase):
         minutes, secs = divmod(rest, 60)
         return (f"{days}-" if days else "") + (f"{hours:02d}:" if days or hours else "") + f"{minutes:02d}:{secs:02d}"
 
+    def vm_running(self, home: Path | None = None) -> None:
+        """The profile's VM runs: the stand-in's flag, and its Lima instance under `home` (the default Colima home unless given) with vz.pid naming a live process, as colima_vm.pl reads it."""
+        self.state("colima-listed-running")
+        instance = (home or self.home / ".colima") / "_lima" / "colima"
+        instance.mkdir(parents=True, exist_ok=True)
+        (instance / "lima.yaml").write_text("vmType: vz\ncpus: 4\nmemory: 8GiB\n")
+        (instance / "vz.pid").write_text(f"{os.getpid()}\n")
+
     def listed_running(self, agent_age: int | None = 7200, command: str | None = None, stale_file: bool = False) -> None:
-        """A VM Colima lists as running whose Docker daemon is silent, with a live host agent that has run for `agent_age` seconds (None for no pid file at all). `stale_file` leaves a pid file that is old but names no running process, as one from before a reboot does; `command` is what the process runs."""
-        self.state("session", "colima-listed-running")
+        """A VM that runs whose Docker daemon is silent, with a live host agent that has run for `agent_age` seconds (None for no pid file at all). `stale_file` leaves a pid file that is old but names no running process, as one from before a reboot does; `command` is what the process runs."""
+        self.state("session")
+        self.vm_running()
         if agent_age is None:
             return
         pid = self.home / ".colima" / "_lima" / "colima" / "ha.pid"
@@ -453,7 +498,7 @@ class RoleFixture(unittest.TestCase):
         result = self.run_role(context=context, context_host=context_host)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.recap(result)["changed"], 0, result.stdout)
-        self.assertEqual([call for call in self.calls()[len(before) :] if not re.match(r"\S+ (docker (info|ps|context inspect)|launchctl print|colima ssh --profile \S+ -- (cat|test|uname|sysctl -n|systemctl is-active|dpkg-query) )", call)], [])
+        self.assertEqual([call for call in self.calls()[len(before) :] if not re.match(READS, call)], [])
         self.assertNotIn("bootstrap", " ".join(self.calls()[len(before) :]))
 
     def i386_writes(self) -> list[str]:

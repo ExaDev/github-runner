@@ -7,7 +7,7 @@ import plistlib
 import re
 import unittest
 
-from runtime_autostart_support import UID, RoleFixture, failed_task
+from runtime_autostart_support import READS, UID, RoleFixture, failed_task
 
 
 class LaunchdJobTest(RoleFixture):
@@ -83,7 +83,7 @@ class LaunchdJobTest(RoleFixture):
         result = self.run_node()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.recap(result)["changed"], 0, result.stdout)
-        self.assertEqual([call for call in self.calls()[len(before):] if not re.match(r"\S+ (docker (info|ps|context inspect)|launchctl print |colima ssh --profile \S+ -- (cat|test|uname|sysctl -n|systemctl is-active|dpkg-query) )", call)], [])
+        self.assertEqual([call for call in self.calls()[len(before):] if not re.match(READS, call)], [])
         # The template runs as root to compare ownership; it is the only thing that does, and it changes nothing.
         self.assertEqual(self.system_calls(), [call for call in before if "launchctl bootstrap system" in call])
         self.assertTrue((self.stub / "sudo.log").read_text().startswith(sudo_before))
@@ -173,9 +173,9 @@ class LaunchdJobTest(RoleFixture):
     def test_the_variable_wins_over_the_context_and_the_context_is_not_read(self) -> None:
         # A profile that is stopped never reaches the stop's own read of the context, so the home comes from the variable alone.
         self.state("session")
-        result = self.run_role(context="colima-node", github_runner_cluster_colima_home="/elsewhere")
+        result = self.run_role(context="colima-node", github_runner_cluster_colima_home=self.elsewhere)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assert_colima_ran_in("/elsewhere")
+        self.assert_colima_ran_in(self.elsewhere)
         self.assertFalse([call for call in self.calls() if " docker context " in call])
 
     def test_a_profile_in_the_default_home_runs_with_no_variable(self) -> None:
