@@ -1,3 +1,9 @@
+## [4.0.2](https://github.com/ExaDev/github-runner/compare/v4.0.1...v4.0.2) (2026-12-22)
+
+### Bug Fixes
+
+* **runner-image:** carry xz like GitHub's ubuntu image ([91cb9b1](https://github.com/ExaDev/github-runner/commit/91cb9b1d3ba7ba474d9a69e1b4df62049694a691))
+
 ## [4.0.1](https://github.com/ExaDev/github-runner/compare/v4.0.0...v4.0.1) (2026-12-22)
 
 ### Bug Fixes
