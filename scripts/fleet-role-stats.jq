@@ -12,6 +12,9 @@ def tail_percentile: 99;
 # The fewest samples that give the tail percentile a sample of its own: with this many, the nearest-rank percentile is the second largest, so one outlier in the window never decides alone. 100 / (100 - 99) is exact in floating point, which 1 / (1 - 0.99) is not.
 def window_samples: 100 / (100 - tail_percentile);
 
+# A probe report older than this many samples counts as no report, as the autoscaler treats a node pressure report older than three of its polls.
+def stale_after_samples: 3;
+
 # The nearest-rank percentile of an array of numbers: the smallest value that at least $p percent of the array is at or below. Null for an empty array.
 def nearest_rank($p): if length == 0 then null else sort | .[((length * $p / 100) | ceil) - 1] end;
 

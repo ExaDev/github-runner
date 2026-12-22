@@ -5,8 +5,8 @@ RUN apk add --no-cache bash curl jq kubectl fio
 
 COPY fleet-role/loop.sh /app/loop.sh
 COPY scripts/fleet-role.sh scripts/fleet-role-probe.sh /app/scripts/
-# The jq programs the scripts run from their own directory, and the module they share.
-COPY scripts/fleet-role.jq scripts/fleet-role-swap.jq scripts/fleet-role-stats.jq /app/scripts/
+# The jq programs the scripts run from their own directory, and the modules they share.
+COPY scripts/fleet-role.jq scripts/fleet-role-swap.jq scripts/fleet-role-vote-only.jq scripts/fleet-role-stats.jq /app/scripts/
 COPY roles/github_runner_cluster/files/regrade/fleet-regrade-core.sh /app/fleet-regrade-core.sh
 COPY roles/github_runner_cluster/files/node-link.sh /app/node-link.sh
 RUN chmod +x /app/loop.sh /app/scripts/fleet-role.sh /app/scripts/fleet-role-probe.sh

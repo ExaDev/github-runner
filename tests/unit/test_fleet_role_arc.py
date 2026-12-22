@@ -173,6 +173,7 @@ class ManifestTest(unittest.TestCase):
             {k: v for k, v in env.items() if k.startswith("FLEET_ROLE_") and k not in ("FLEET_ROLE_STATE_NAMESPACE",)},
             {
                 "FLEET_ROLE_DRY_RUN": "true",
+                "FLEET_ROLE_VOTE_ONLY": "true",
                 "FLEET_ROLE_VOTERS": "3",
                 "FLEET_ROLE_MAX_SERVERS": "5",
                 "FLEET_ROLE_ELECTION_TIMEOUT_MS": "1000",
@@ -194,6 +195,21 @@ class ManifestTest(unittest.TestCase):
     def test_the_dry_run_is_off_only_when_the_owner_says_so(self) -> None:
         self.assertEqual(env_of(of_kind(render(github_runner_arc_role_controller_dry_run=False), "Deployment")[0])["FLEET_ROLE_DRY_RUN"], "false")
         self.assertEqual(env_of(of_kind(render(github_runner_arc_role_controller_dry_run=True), "Deployment")[0])["FLEET_ROLE_DRY_RUN"], "true")
+
+    def test_the_vote_only_state_is_on_unless_the_owner_turns_it_off(self) -> None:
+        self.assertEqual(env_of(of_kind(render(github_runner_arc_role_controller_vote_only=False), "Deployment")[0])["FLEET_ROLE_VOTE_ONLY"], "false")
+
+    def test_the_taint_the_role_lifts_with_the_controller_is_the_one_the_controller_sets(self) -> None:
+        constants = yaml.safe_load((ROLE / "vars" / "main.yml").read_text())
+        program = 'include "fleet-role-vote-only"; vote_only_taint_key, vote_only_annotation'
+        defined = subprocess.run(["jq", "-nr", "-L", str(ROOT / "scripts"), program], capture_output=True, text=True, check=True).stdout.split()
+        self.assertEqual(defined, [constants["github_runner_arc_role_controller_vote_only_key"]] * 2)
+        self.assertFalse(defined[0].startswith(constants["github_runner_arc_node_taint_prefix"]), "the taints under that prefix are applied and released on every run, which would lift this one")
+        tasks = yaml.safe_load((ROLE / "tasks" / "install_fleet_role.yml").read_text())
+        names = [task["name"] for task in tasks]
+        lift = names.index("Role controller: lift the vote-only taint it had set")
+        self.assertGreater(lift, names.index("Role controller: remove the controller, the probe and their ConfigMaps"))
+        self.assertEqual(tasks[lift]["when"], "not (github_runner_arc_role_controller_enabled | bool)")
 
     def test_the_cluster_roles_own_waits_reach_the_controller_when_they_are_defined(self) -> None:
         env = env_of(of_kind(render(
@@ -337,12 +353,12 @@ class ManifestTest(unittest.TestCase):
 
     def test_every_jq_module_the_scripts_include_is_copied_beside_them(self) -> None:
         dockerfile = (ROOT / "fleet-role" / "Dockerfile").read_text()
-        for program in ("fleet-role.jq", "fleet-role-swap.jq", "fleet-role-stats.jq"):
+        for program in ("fleet-role.jq", "fleet-role-swap.jq", "fleet-role-vote-only.jq", "fleet-role-stats.jq"):
             for module in re.findall(r'^include "([A-Za-z0-9._-]+)";', (ROOT / "scripts" / program).read_text(), re.MULTILINE):
                 with self.subTest(program=program, module=module):
                     self.assertTrue((ROOT / "scripts" / f"{module}.jq").is_file())
                     self.assertRegex(dockerfile, rf"COPY [^\n]*scripts/{re.escape(module)}\.jq[^\n]* /app/scripts/")
-        for program in ("fleet-role.jq", "fleet-role-swap.jq", "fleet-role-stats.jq"):
+        for program in ("fleet-role.jq", "fleet-role-swap.jq", "fleet-role-vote-only.jq", "fleet-role-stats.jq"):
             self.assertRegex(dockerfile, rf"COPY [^\n]*scripts/{re.escape(program)}[^\n]* /app/scripts/")
 
     def test_the_probe_reads_the_link_reader_the_image_carries(self) -> None:

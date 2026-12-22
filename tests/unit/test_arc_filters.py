@@ -452,14 +452,16 @@ class MeasuredMaxRunnersTest(unittest.TestCase):
         nodes = [
             node("unreachable", taints=[{"key": "node.kubernetes.io/unreachable", "effect": "NoSchedule"}, {"key": "node.kubernetes.io/unreachable", "effect": "NoExecute"}]),
             node("cordoned", unschedulable=True, taints=[{"key": "node.kubernetes.io/unschedulable", "effect": "NoSchedule"}]),
+            node("voting", taints=[{"key": "github-runner.exadev.com/vote-only", "value": "fleet-role", "effect": "NoSchedule"}]),
         ]
         result = arc.arc_measured_max_runners(MEASURED, nodes, [])
         self.assertEqual(result["skipped_nodes"], [])
         self.assertEqual({entry["name"]: entry["condition"] for entry in result["nodes"]}, {
             "cordoned": "is cordoned, has the taint node.kubernetes.io/unschedulable:NoSchedule",
             "unreachable": "has the taint node.kubernetes.io/unreachable:NoSchedule, has the taint node.kubernetes.io/unreachable:NoExecute",
+            "voting": "has the taint github-runner.exadev.com/vote-only:NoSchedule",
         })
-        self.assertEqual(result["max_runners"], 8)
+        self.assertEqual(result["max_runners"], 12)
 
     def test_runner_pods_and_finished_pods_are_not_counted(self) -> None:
         pods = [pod("a", "2", "4Gi", namespace="arc-runners-example"), pod("a", "2", "4Gi", phase="Succeeded"), pod("a", "2", "4Gi", phase="Failed"), pod("a", "1", "2Gi")]

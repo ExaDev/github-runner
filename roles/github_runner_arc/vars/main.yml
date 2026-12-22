@@ -16,6 +16,9 @@ github_runner_arc_node_recovery_annotation: github-runner.exadev/out-of-service-
 # The key prefix of the taints the role owns (github_runner_arc_node_taints). The role removes a taint only when its key starts with this, so node recovery's, the role controller's, Kubernetes' own and an operator's taints are never touched. It is outside node.kubernetes.io/, which measured sizing reads as a passing condition.
 github_runner_arc_node_taint_prefix: node-taint.github-runner.exadev.com/
 
+# The key of the taint the role controller keeps on a server whose host is overloaded, whose path is slow or which keeps dropping out, and of the Node annotation that says when and why (scripts/fleet-role-vote-only.jq). The controller alone sets and lifts it; the role removes it only when it removes the controller, since nothing would lift it then.
+github_runner_arc_role_controller_vote_only_key: github-runner.exadev.com/vote-only
+
 # The Lease that serialises voter swaps and regrading steps (the cluster role's fleet-regrade-core.sh, LEASE_NAMESPACE and LEASE_NAME), and the annotation on it that lists the nodes a swap is moving through, which the role controller writes: the node recovery watcher reads them to leave those nodes alone, and its Role grants get on that one name.
 github_runner_arc_node_recovery_lease_namespace: kube-system
 github_runner_arc_node_recovery_lease_name: fleet-regrade

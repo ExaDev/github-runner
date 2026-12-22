@@ -77,6 +77,8 @@ _GIB = Decimal(1024) ** 3
 _TERMINAL_POD_PHASES = frozenset({"Succeeded", "Failed"})
 # Taint effects that keep a pod without a matching toleration off a node. Runner pods are taken to tolerate none.
 _REPELLING_TAINT_EFFECTS = frozenset({"NoSchedule", "NoExecute"})
+# The taint the role controller keeps on a server while its host is overloaded, its path is slow or it keeps dropping out (vote_only_taint_key in scripts/fleet-role-vote-only.jq), a passing condition as Kubernetes' own below are: the controller lifts it once the host has been well for long enough.
+_VOTE_ONLY_TAINT_KEY = "github-runner.exadev.com/vote-only"
 # The prefix of the taints Kubernetes itself puts on a node for a passing condition (not ready, unreachable, under pressure, cordoned). The ceiling outlasts the moment it is measured, so a node in such a state still counts, as it will when it recovers; only a node's labels and deliberately added taints decide whether it is eligible.
 _CONDITION_TAINT_PREFIX = "node.kubernetes.io/"
 # The label k3s puts, with the value true, on every node that runs an etcd member (a voter).
@@ -326,7 +328,8 @@ def _node_eligibility(node: Mapping[str, Any], node_selector: Mapping[str, Any],
         if taint.get("effect") not in _REPELLING_TAINT_EFFECTS or _tolerates(tolerations, taint):
             continue
         description = f"has the taint {taint.get('key')}:{taint.get('effect')}"
-        if not str(taint.get("key", "")).startswith(_CONDITION_TAINT_PREFIX):
+        key = str(taint.get("key", ""))
+        if key != _VOTE_ONLY_TAINT_KEY and not key.startswith(_CONDITION_TAINT_PREFIX):
             return description, ""
         conditions.append(description)
     return "", ", ".join(conditions)

@@ -93,3 +93,28 @@
   until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
   retries: "{{ github_runner_arc_api_retries }}"
   delay: "{{ github_runner_arc_api_delay }}"
+
+# After the controller and its permissions have gone, so that no pass still under way sets the taint again: with no controller, nothing would ever lift it.
+- name: "Role controller: lift the vote-only taint it had set"
+  ansible.builtin.include_tasks: taint_nodes.yml
+  vars:
+    github_runner_arc_node_taints: {}
+    github_runner_arc_node_taint_prefix: "{{ github_runner_arc_role_controller_vote_only_key }}"
+    github_runner_arc_node_taint_phase: release
+  when: not (github_runner_arc_role_controller_enabled | bool)
+
+- name: "Role controller: remove the vote-only state's note from the nodes that carried it"
+  kubernetes.core.k8s:
+    state: patched
+    api_version: v1
+    kind: Node
+    name: "{{ item }}"
+    definition:
+      metadata:
+        annotations: "{{ {github_runner_arc_role_controller_vote_only_key: none} }}"
+  loop: "{{ github_runner_arc_node_taint_nodes.resources | selectattr('metadata.annotations', 'defined') | selectattr('metadata.annotations', 'contains', github_runner_arc_role_controller_vote_only_key) | map(attribute='metadata.name') | list }}"
+  when: not (github_runner_arc_role_controller_enabled | bool)
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
