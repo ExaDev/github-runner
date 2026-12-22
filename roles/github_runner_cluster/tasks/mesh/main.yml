@@ -14,7 +14,7 @@
   ansible.builtin.include_tasks: "mesh/{{ github_runner_cluster_mesh }}.yml"
 
 - name: Remove the Headscale static pod from the bootstrap server's k3s data volume, where no provider but headscale_in_cluster runs it
-  # kubelet runs every manifest in its static pod directory, so one the in-cluster provider left there would keep its Headscale server running after a move to another provider. files/node-volume.sh remove changes nothing when there is no such file or volume.
+  # kubelet runs every manifest in its static pod directory, so one the in-cluster provider left there would keep its Headscale server running after a move to another provider. files/node-volume.sh remove changes nothing when there is no such file or volume. Not on a native node, which has no Docker and whose k3s data is on the host's own disk.
   ansible.builtin.script:
     cmd: >-
       node-volume.sh {{ ((['--check'] if ansible_check_mode else [])
@@ -26,6 +26,7 @@
   changed_when: github_runner_cluster_headscale_manifest_removed.stdout | trim | length > 0
   check_mode: false
   when:
+    - github_runner_cluster_node_mode != 'native'
     - github_runner_cluster_mesh != 'headscale_in_cluster'
     - github_runner_cluster_effective_bootstrap | default(false) | bool
 
