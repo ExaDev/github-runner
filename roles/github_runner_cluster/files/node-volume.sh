@@ -6,7 +6,7 @@
 # Commands, PATH relative to the volume's root, each of which, when it changes something, prints one line per change ("write PATH", "remove PATH"), and under --check prints the same lines and changes nothing:
 #
 # - read PATH prints the file, with exit status 3 when there is no such file.
-# - put PATH MODE VALUE makes the file hold VALUE and a newline, with MODE.
+# - put PATH MODE makes the file hold the value of the environment variable NODE_VOLUME_VALUE and a newline, with MODE. The value is not an argument because Ansible's script module, which runs this script, replaces every occurrence of the script's name in its arguments with the path it uploaded it to.
 # - copy SOURCE PATH MODE makes the file hold what the host file SOURCE holds, with MODE.
 # - sync DIRECTORY PATH DIR_MODE makes the directory PATH (created with DIR_MODE) hold exactly the regular files of the host directory DIRECTORY, each with its content and mode.
 # - remove PATH removes the file.
@@ -58,11 +58,15 @@ host_mode() {
 # Prints the SHA-1 and the octal mode of the file PATH in the volume, or nothing when it has none.
 volume_sum() {
   volume_exists || return 0
-  in_volume '[ -f "/v/$1" ] || exit 0; set -- "/v/$1"; printf "%s %s\n" "$(sha1sum < "$1" | cut -d " " -f 1)" "$(stat -c %a "$1")"' "$1" < /dev/null
+  in_volume 'set -eu; [ -f "/v/$1" ] || exit 0; sum=$(sha1sum < "/v/$1"); mode=$(stat -c %a "/v/$1"); echo "${sum%% *} ${mode}"' "$1" < /dev/null
 }
 
+# Assigned before they are printed, so that set -e fails the script on a failure of either rather than printing an empty field.
 host_sum() {
-  printf '%s %s\n' "$(host_sha1 "$1")" "$(host_mode "$1")"
+  local sum mode
+  sum=$(host_sha1 "$1")
+  mode=$(host_mode "$1")
+  echo "${sum} ${mode}"
 }
 
 # Writes standard input to the file $1 (mode $2, its directory created with mode $3 when missing) through a file beside it and a rename.
@@ -88,10 +92,11 @@ case "$command" in
     in_volume '[ -f "/v/$1" ] || exit 3; cat "/v/$1"' "$1"
     ;;
   put)
-    [ $# -eq 3 ] || { echo "usage: node-volume.sh IMAGE PROJECT VOLUME_KEY put PATH MODE VALUE" >&2; exit 2; }
+    [ $# -eq 2 ] || { echo "usage: NODE_VOLUME_VALUE=VALUE node-volume.sh IMAGE PROJECT VOLUME_KEY put PATH MODE" >&2; exit 2; }
+    [ -n "${NODE_VOLUME_VALUE+set}" ] || { echo "node-volume.sh: put takes the file's content from NODE_VOLUME_VALUE, which is not set" >&2; exit 2; }
     staged=$(mktemp)
     trap 'rm -f "$staged"' EXIT
-    printf '%s\n' "$3" > "$staged"
+    printf '%s\n' "$NODE_VOLUME_VALUE" > "$staged"
     chmod "$2" "$staged"
     wanted=$(host_sum "$staged")
     write_if_changed "$1" "$2" 0755 "$wanted" < "$staged"

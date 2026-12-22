@@ -6,9 +6,9 @@
     cmd: >-
       node-volume.sh {{ ((['--check'] if ansible_check_mode else [])
                         + [github_runner_cluster_volume_helper_image, github_runner_cluster_compose_project, github_runner_cluster_node_files_volume_key,
-                           'put', 'node-entrypoint.sh', '0755', lookup('ansible.builtin.file', 'k3s/node-entrypoint.sh')]) | map('quote') | join(' ') }}
+                           'put', 'node-entrypoint.sh', '0755']) | map('quote') | join(' ') }}
     executable: bash
-  environment: "{{ github_runner_cluster_docker_cli_environment }}"
+  environment: "{{ github_runner_cluster_docker_cli_environment | combine({'NODE_VOLUME_VALUE': lookup('ansible.builtin.file', 'k3s/node-entrypoint.sh')}) }}"
   register: github_runner_cluster_node_files_written
   changed_when: github_runner_cluster_node_files_written.stdout | trim | length > 0
   check_mode: false

@@ -6,9 +6,9 @@
     cmd: >-
       node-volume.sh {{ ((['--check'] if ansible_check_mode else [])
                         + [github_runner_cluster_volume_helper_image, github_runner_cluster_compose_project, github_runner_cluster_fleet_role_volume_key,
-                           'put', github_runner_cluster_docker_role_file, '0644', github_runner_cluster_docker_role]) | map('quote') | join(' ') }}
+                           'put', github_runner_cluster_docker_role_file, '0644']) | map('quote') | join(' ') }}
     executable: bash
-  environment: "{{ github_runner_cluster_docker_cli_environment }}"
+  environment: "{{ github_runner_cluster_docker_cli_environment | combine({'NODE_VOLUME_VALUE': github_runner_cluster_docker_role}) }}"
   register: github_runner_cluster_docker_role_record
   changed_when: github_runner_cluster_docker_role_record.stdout | trim | length > 0
   check_mode: false
