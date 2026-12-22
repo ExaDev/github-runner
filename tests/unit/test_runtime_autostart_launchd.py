@@ -329,6 +329,7 @@ class RunningVmTest(RoleFixture):
         bridges.mkdir()
         (bridges / "vmnet-node.pid").write_text("4242\n")
         (self.stub / "processes").write_text(f"4242 /opt/colima/bin/socket_vmnet --pidfile {bridges}/vmnet-node.pid {self.node_home}/node/daemon/vmnet.sock\n")
+        (self.stub / "taskinfo-4242").write_text("\treq apptype: TASK_APPTYPE_DAEMON_INTERACTIVE\n\teff darwin BG: NO\n")
         sudo = self.stub / "sudo.log"
         before, sudo_before = len(self.calls()), len(sudo.read_text().splitlines())
         result = self.run_node()
@@ -343,6 +344,70 @@ class RunningVmTest(RoleFixture):
         self.assertEqual(ran.returncode, 0, ran.stderr)
         self.assertEqual([call for call in self.calls()[before:] if " ps " not in call], ["- colima start --profile node --activate=false"])
         self.assertEqual([call for call in sudo.read_text().splitlines()[sudo_before:] if "pkill" in call], [])
+
+
+class VmnetTierTest(RoleFixture):
+    """The network bridge of the node's profile (socket_vmnet) inherits the tier of the launchd job that started the profile, and the role fails while it is in the background tier without restarting anything."""
+
+    BRIDGE = "/opt/colima/bin/socket_vmnet --vmnet-mode bridged --socket-group staff --vmnet-interface en0 --pidfile /opt/colima/run/vmnet-node.pid"
+
+    def bridge(self, apptype: str, darwin_bg: str, *, profile: str = "node") -> None:
+        """A running bridge for a profile, started through sudo, with the policy taskinfo reports for it."""
+        socket = f"{self.node_home}/{profile}/daemon/vmnet.sock"
+        (self.stub / "processes").write_text(f"  4241 sudo {self.BRIDGE} {socket}\n  4242 {self.BRIDGE} {socket}\n    1 /sbin/launchd\n")
+        (self.stub / "taskinfo-4242").write_text(f'process: "socket_vmnet" [4242]\nrequested policy\n\treq apptype: {apptype}\n\treq darwin BG: {darwin_bg}\neffective policy\n\teff darwin BG: {darwin_bg}\n')
+
+    def taskinfo_calls(self) -> list[str]:
+        return [call for call in self.calls() if " taskinfo " in call]
+
+    def test_a_bridge_in_the_background_tier_fails_the_run_naming_the_restart_and_restarts_nothing(self) -> None:
+        self.state("runtime-up", "daemon-loaded")
+        self.bridge("TASK_APPTYPE_DAEMON_BACKGROUND", "YES")
+        result = self.run_node()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(failed_task(result.stdout), "Fail while the profile's network bridge runs in the background tier")
+        self.assertIn("failed: [node1] (item=4242)", result.stdout)
+        message = " ".join(result.stdout.split())
+        for words in ("socket_vmnet (pid 4242)", "TASK_APPTYPE_DAEMON_BACKGROUND, darwin BG YES", "colima stop --profile node", f"sudo launchctl kickstart system/{self.LABEL}"):
+            self.assertIn(words, message)
+        self.assertEqual([change for change in self.changes() if " colima " in f" {change} "], [])
+        self.assertEqual(self.taskinfo_calls(), [call for call in self.taskinfo_calls() if call.endswith(" taskinfo 4242")])
+
+    def test_upgrading_over_a_vm_the_background_job_started_replaces_the_job_then_fails_and_stops_nothing(self) -> None:
+        self.state("runtime-up")
+        self.assertEqual(self.run_node().returncode, 0)
+        old = plistlib.loads(self.node_daemon.read_bytes())
+        old["ProcessType"] = "Background"
+        self.node_daemon.write_bytes(plistlib.dumps(old))
+        self.bridge("TASK_APPTYPE_DAEMON_BACKGROUND", "YES")
+        before = len(self.calls())
+        for _ in range(2):
+            result = self.run_node()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(failed_task(result.stdout), "Fail while the profile's network bridge runs in the background tier")
+        self.assertEqual(plistlib.loads(self.node_daemon.read_bytes())["ProcessType"], "Interactive")
+        self.assertEqual([call for call in self.calls()[before:] if " colima " in f" {call.split(' ', 1)[1]} "], [])
+        self.assertIn("DOCKER_CONFIG=/var/empty colima stop --profile node", " ".join(result.stdout.split()))
+
+    def test_a_bridge_the_interactive_job_started_passes(self) -> None:
+        self.state("runtime-up", "daemon-loaded")
+        self.bridge("TASK_APPTYPE_DAEMON_INTERACTIVE", "NO")
+        result = self.run_node()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(len(self.taskinfo_calls()), 1)
+
+    def test_another_profiles_bridge_is_not_read(self) -> None:
+        self.state("runtime-up", "daemon-loaded")
+        self.bridge("TASK_APPTYPE_DAEMON_BACKGROUND", "YES", profile="default")
+        result = self.run_node()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.taskinfo_calls(), [])
+
+    def test_a_profile_with_no_bridge_running_passes_without_reading_one(self) -> None:
+        self.state("runtime-up", "daemon-loaded")
+        result = self.run_node()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.taskinfo_calls(), [])
 
 
 if __name__ == "__main__":
