@@ -1,4 +1,4 @@
-# Runs the cluster role's tasks/colima_storage.yml through the role itself, as tasks/main.yml includes it, for tests/unit/test_cluster_colima_trim.py, on the hosts of an inventory the test writes (all on a local connection). The topology is the one the role's own filter makes of that inventory; the docker, df and du the tasks call are the test's stand-ins on PATH.
+# Runs the cluster role's tasks/colima_storage.yml through the role itself, as tasks/main.yml includes it, for tests/unit/test_cluster_colima_trim.py, on the hosts of an inventory the test writes (all on a local connection). The host is a fresh one unless the test says otherwise: storage_home is its home directory, the runtime's Colima home is empty, as tasks/runtime.yml publishes it for Colima's own default, and storage_profile is the profile. The topology is the one the role's own filter makes of that inventory; the docker, df and du the tasks call are the test's stand-ins on PATH.
 - name: Run the cluster role's Colima storage tasks
   hosts: all
   connection: local
@@ -7,7 +7,7 @@
     - name: Stand in for the host's facts, its runtime and the role's topology
       ansible.builtin.set_fact:
         ansible_facts: "{{ {'system': 'Darwin', 'env': {'HOME': storage_home}} }}"
-        github_runner_cluster_effective_runtime: {kind: colima, colima_profile: default}
+        github_runner_cluster_effective_runtime: {kind: colima, colima_profile: "{{ storage_profile | default('default') }}"}
         github_runner_cluster_runtime_up: true
         github_runner_cluster_effective_node_name: "{{ inventory_hostname }}"
         github_runner_cluster_topology: "{{ groups['all'] | exadev.github_runner.cluster_topology(hostvars, 5, 6443) }}"

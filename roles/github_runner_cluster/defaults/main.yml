@@ -433,7 +433,7 @@ github_runner_cluster_colima_disk_reserve_gib: >-
      | round(0, 'ceil') | int }}
 # Derived, never set directly: the sparse file Lima keeps the Colima profile's data disk in, where Colima creates it (`limactl disk create <profile ID>` with LIMA_HOME at <COLIMA_HOME>/_lima, abiosoft/colima environment/vm/lima/limautil/disk.go), the profile ID being colima for the default profile and colima-<name> for any other (config/profile.go).
 github_runner_cluster_colima_datadisk: >-
-  {{ github_runner_cluster_runtime_colima_home }}/_lima/_disks/{{ 'colima' if github_runner_cluster_effective_runtime.colima_profile in ['default', 'colima']
+  {{ github_runner_cluster_runtime_colima_dir }}/_lima/_disks/{{ 'colima' if github_runner_cluster_effective_runtime.colima_profile in ['default', 'colima']
      else 'colima-' ~ (github_runner_cluster_effective_runtime.colima_profile | regex_replace('^colima-', '')) }}/datadisk
 # Derived, never set directly: published by tasks/colima_storage.yml on a Colima host, the ceiling its node's storage is bounded to (None when the host backs the whole guest filesystem) and the figures of the kubelet drop-in that holds it there. Nothing on any other host.
 github_runner_cluster_colima_storage:

@@ -211,6 +211,8 @@ vm = os.path.join(stub, "vm")
 GIB = 1024 ** 3
 def path(file):
     return os.path.join(vm, file.lstrip("/"))
+if name in ("du", "df") and not os.path.exists(args[-1]):
+    sys.exit(name + ": " + args[-1] + ": No such file or directory")
 if name == "du":
     # The file's size in GiB at each reading in turn, the last one from then on.
     sizes_file = os.path.join(stub, "file-gib")
@@ -218,6 +220,8 @@ if name == "du":
     open(sizes_file, "w").write(" ".join(sizes[1:] or sizes))
     with open(os.path.join(stub, "du.log"), "a") as log:
         log.write(sizes[0] + "\\n")
+    with open(os.path.join(stub, "du-paths.log"), "a") as log:
+        log.write(args[-1] + "\\n")
     print("%d\\t%s" % (int(sizes[0]) * GIB // 1024, args[-1]))
 elif name == "df":
     print("Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/disk3 900000000 1 %d 98%% /" % (500 * GIB // 1024))
@@ -278,8 +282,16 @@ class TrimRoleTest(unittest.TestCase):
         (self.work / "discard").write_text("4294966784")
         (self.work / "file-gib").write_text("64")
         (self.work / "dry-run").write_text(COVERED)
+        self.make_disk(".colima", "colima")
         self.inventory = self.work / "inventory.yml"
         self.inventory.write_text(yaml.safe_dump({"all": {"hosts": {"first": None, "second": None, "third": None}}}))
+
+    def make_disk(self, colima_home: str, profile_id: str) -> Path:
+        """The data disk's file where Colima creates it, in a Colima home under the host's home directory."""
+        disk = self.work / colima_home / "_lima" / "_disks" / profile_id / "datadisk"
+        disk.parent.mkdir(parents=True)
+        disk.touch()
+        return disk
 
     def run_role(self, *args: str, host: str = "second", **variables: Any) -> subprocess.CompletedProcess[str]:
         env = {
@@ -293,7 +305,7 @@ class TrimRoleTest(unittest.TestCase):
         extra = {
             "storage_home": str(self.work),
             "github_runner_cluster_runtime_environment": {},
-            "github_runner_cluster_runtime_colima_home": str(self.work / "colima"),
+            "github_runner_cluster_runtime_colima_home": "",
             "github_runner_cluster_dir": str(self.work / "node"),
             "ansible_python_interpreter": sys.executable,
             **variables,
@@ -373,13 +385,29 @@ class TrimRoleTest(unittest.TestCase):
         result = self.run_role()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_the_ceiling_the_node_runs_with_is_read_back(self) -> None:
+    def test_the_file_measured_is_the_profiles_own_wherever_its_colima_home_is(self) -> None:
+        # An empty home is Colima's own default, ~/.colima, which is what most hosts have.
+        for home, profile, profile_id in (("", "default", "colima"), ("", "node", "colima-node"), (".colima-node", "default", "colima")):
+            with self.subTest(home=home, profile=profile):
+                disk = self.work / (home or ".colima") / "_lima" / "_disks" / profile_id / "datadisk"
+                if not disk.exists():
+                    self.make_disk(home or ".colima", profile_id)
+                (self.work / "du-paths.log").unlink(missing_ok=True)
+                result = self.run_role("--check", storage_profile=profile, github_runner_cluster_runtime_colima_home=str(self.work / home) if home else "")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual((self.work / "du-paths.log").read_text().split(), [str(disk)])
+
+    def test_the_ceiling_the_node_runs_with_is_read_back_from_whatever_env_the_host_has(self) -> None:
         node = self.work / "node"
         node.mkdir()
-        (node / ".env").write_text("K3S_NODE_NAME=second\nK3S_STORAGE_CEILING_GIB=108\n")
-        result = self.run_role("-v")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("second may hold 108 GiB (kept from", re.sub(r"\s+", " ", result.stdout))
+        # The host backs the whole filesystem, so without an applied ceiling there is none.
+        none, kept = "second may hold its whole guest filesystem (derived from", "second may hold 108 GiB (kept from"
+        for name, text, said in (("without the line", "K3S_NODE_NAME=second\n", none), ("empty", "", none), ("with the line", "K3S_NODE_NAME=second\nK3S_STORAGE_CEILING_GIB=108\nK3S_ROLE=server\n", kept)):
+            with self.subTest(env=name):
+                (node / ".env").write_text(text)
+                result = self.run_role("--check", "-v")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(said, re.sub(r"\s+", " ", result.stdout))
 
     def test_a_check_run_before_the_timer_is_there_reports_it_and_passes(self) -> None:
         result = self.run_role("--check")
