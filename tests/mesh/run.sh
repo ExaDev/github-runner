@@ -1530,7 +1530,8 @@ scenario_role_controller() {
   wait_for "${paused_name} to be Ready again" 300 node_is 1 "$paused" Ready
   wait_for "${paused_name} to carry the vote-only taint" 120 vote_only_taint_is "$paused_name" fleet-role:NoSchedule
   kubectl_on 1 get node "$paused_name" -o json | jq -e '(.metadata.annotations["github-runner.exadev.com/vote-only"] | fromjson | .by == "fleet-role" and (.reasons | length > 0)) and ((.spec.unschedulable // false) | not)' >/dev/null || fail "${paused_name} does not say who holds it and why, or is cordoned"
-  role_status | jq -e --arg node "$paused_name" '.vote_only[$node].held' >/dev/null || fail "the status does not say ${paused_name} is held: $(role_status | jq -c .vote_only)"
+  # A pass taints the node before it publishes its status, so the status is waited for rather than read once.
+  wait_for "the status to say ${paused_name} is held" 120 role_status_is ".vote_only[\"${paused_name}\"].held"
 
   log "Turned off, the controller lifts the taint and its note"
   kubectl_on 1 --namespace "$platform_namespace" set env deployment/fleet-role FLEET_ROLE_VOTE_ONLY=false >/dev/null
