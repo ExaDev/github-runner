@@ -14,6 +14,11 @@ from runtime_autostart_support import UID, RoleFixture
 
 
 class WedgedRuntimeTest(RoleFixture):
+    @property
+    def hold(self) -> Path:
+        """The file that holds the watchdog off the default profile."""
+        return self.home / ".local" / "share" / "exadev-github-runner" / "colima-watchdog-default" / "state" / "stopped-until"
+
     def test_a_stopped_colima_is_started_and_the_agent_installed_and_loaded(self) -> None:
         self.state("session")
         result = self.run_role()
@@ -66,6 +71,29 @@ class WedgedRuntimeTest(RoleFixture):
         result = self.run_role(**self.FAST)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(read_contexts(self.docker_config), ("colima", ["colima", "desktop-linux"]))
+
+    def test_the_watchdog_is_told_of_the_stop_until_the_start_is_over_also_when_the_start_fails(self) -> None:
+        for flags in ((), ("clean-stop-fails",), ("colima-start-fails",)):
+            with self.subTest(flags=flags):
+                self.forget()
+                self.listed_running()
+                self.state(*flags)
+                before = int(time.time())
+                result = self.run_role(**self.FAST)
+                self.assertEqual(result.returncode != 0, "colima-start-fails" in flags, result.stdout + result.stderr)
+                holds = [line.split() for line in (self.stub / "holds").read_text().splitlines()]
+                self.assertEqual({action for action, _ in holds}, {"stop", "start"})
+                for action, until in holds:
+                    self.assertNotEqual(until, "none", action)
+                    self.assertGreaterEqual(int(until), before + 60)
+                self.assertFalse(self.hold.exists())
+
+    def test_a_profile_that_is_only_started_leaves_a_persons_hold_in_place(self) -> None:
+        self.state("runtime-up")
+        self.hold.parent.mkdir(parents=True)
+        self.hold.write_text("99999999999\n")
+        self.assertEqual(self.run_role().returncode, 0)
+        self.assertTrue(self.hold.exists())
 
     def test_only_the_hosts_own_profile_is_stopped_while_another_listed_profile_runs(self) -> None:
         self.listed_running()

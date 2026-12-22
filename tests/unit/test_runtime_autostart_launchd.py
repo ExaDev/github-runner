@@ -394,5 +394,36 @@ class RunningVmTest(RoleFixture):
         self.assertEqual([call for call in sudo.read_text().splitlines()[sudo_before:] if "pkill" in call], [])
 
 
+class MissingAddressTest(RoleFixture):
+    """A Colima profile set to have a network address whose VM was started without the interface that carries it, which Colima does with a warning only when the profile's network bridge fails. The role fails at the end of the run, naming the recovery, and restarts nothing."""
+
+    def vm(self, *, attached: bool, address: bool = True) -> None:
+        instance = Path(self.node_home) / "_lima" / "colima-node"
+        instance.mkdir(parents=True, exist_ok=True)
+        (instance / "lima.yaml").write_text("vmType: vz\ncpus: 4\nmemory: 8GiB\nnetworks:\n    - lima: user-v2\n" + ("    - socket: /vmnet.sock\n      interface: col0\n" if attached else ""))
+        profile = Path(self.node_home) / "node"
+        profile.mkdir(parents=True, exist_ok=True)
+        (profile / "colima.yaml").write_text(f"network:\n  address: {str(address).lower()}\n  mode: bridged\n")
+
+    def test_a_vm_without_its_address_fails_the_run_naming_the_recovery_and_restarts_nothing(self) -> None:
+        self.state("runtime-up", "daemon-loaded")
+        self.vm(attached=False)
+        result = self.run_node()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(failed_task(result.stdout), "Fail while the Colima VM runs without the network address its profile is set to have")
+        message = " ".join(result.stdout.split())
+        for words in ("DOCKER_CONFIG=/var/empty colima stop --profile node", f"sudo launchctl kickstart system/{self.LABEL}"):
+            self.assertIn(words, message)
+        self.assertEqual([change for change in self.changes() if " colima " in f" {change} "], [])
+
+    def test_a_vm_with_its_address_or_set_for_none_passes(self) -> None:
+        self.state("runtime-up", "daemon-loaded")
+        for state in ({"attached": True}, {"attached": False, "address": False}):
+            with self.subTest(**state):
+                self.vm(**state)
+                result = self.run_node()
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -54,7 +54,7 @@ class ColimaVmReader(unittest.TestCase):
 
     def test_a_vm_whose_vz_pid_names_a_live_process_is_running_with_the_size_it_started_with(self) -> None:
         self.instance(vz=os.getpid())
-        self.assertEqual(self.vm("default"), {"name": "default", "status": "Running", "cpus": 4, "memory": 8 * GIB})
+        self.assertEqual(self.vm("default"), {"name": "default", "status": "Running", "cpus": 4, "memory": 8 * GIB, "address": None})
 
     def test_a_qemu_vm_counts_as_running_too(self) -> None:
         self.instance("colima-node", qemu=os.getpid())
@@ -72,7 +72,33 @@ class ColimaVmReader(unittest.TestCase):
     def test_a_named_profile_is_read_from_its_own_instance(self) -> None:
         self.instance("colima", "cpus: 8\nmemory: 16GiB\n", vz=os.getpid())
         self.instance("colima-node", "cpus: 2\nmemory: 4GiB\n")
-        self.assertEqual(self.vm("node"), {"name": "node", "status": "Stopped", "cpus": 2, "memory": 4 * GIB})
+        self.assertEqual(self.vm("node"), {"name": "node", "status": "Stopped", "cpus": 2, "memory": 4 * GIB, "address": None})
+
+    def configured(self, network: str, profile: str = "node") -> None:
+        """The profile's own configuration, which `colima start` reads, with this network block."""
+        directory = self.home / profile
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "colima.yaml").write_text(f"cpu: 4\nkubernetes:\n  address: true\nnetwork:\n{network}forwardAgent: false\n")
+
+    def test_a_profile_set_for_an_address_whose_vm_was_started_without_the_interface_that_carries_it_has_none(self) -> None:
+        # What Colima writes when its network bridge did not start: only Lima's user-mode network.
+        self.instance("colima-node", "vmType: vz\ncpus: 4\nmemory: 8GiB\nnetworks:\n    - lima: user-v2\n", vz=os.getpid())
+        self.configured("  # Assign an address.\n  address: true\n  mode: bridged\n  interface: en0\n")
+        self.assertIs(self.vm("node")["address"], False)
+
+    def test_a_vm_with_that_interface_has_its_address(self) -> None:
+        for network in ("socket: /colima/node/daemon/vmnet.sock\n      interface: col0", "vzNAT: true\n      interface: \"col0\""):
+            with self.subTest(network=network):
+                shutil.rmtree(self.home, True)
+                self.instance("colima-node", f"cpus: 4\nmemory: 8GiB\nnetworks:\n    - lima: user-v2\n    - {network}\n      metric: 100\n", vz=os.getpid())
+                self.configured("  address: true\n  mode: bridged\n")
+                self.assertIs(self.vm("node")["address"], True)
+
+    def test_a_profile_set_for_no_address_says_nothing_of_one(self) -> None:
+        # Another block's address, kubernetes' here, is not the network's.
+        self.instance("colima-node", vz=os.getpid())
+        self.configured("  address: false\n  mode: shared\n")
+        self.assertIsNone(self.vm("node")["address"])
 
     def test_a_profile_without_an_instance_prints_nothing(self) -> None:
         self.instance(vz=os.getpid())

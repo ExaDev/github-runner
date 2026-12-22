@@ -38,8 +38,13 @@ case "$1" in
   start) [ "${STUB_START:-0}" = 0 ] || exit "$STUB_START"; "$STUB_PYTHON" "$STUB_CONTEXT_STORE" start colima-node ;;
 esac
 """
+# The host agent for `ps -p`, and every process for `ps -axww`: the lines of the file $STUB_PROCESSES, as "<pid> <command line>".
 PS = """#!/bin/sh
-printf '%s\\n' "$STUB_PS"
+case "$*" in
+  "-axww -o pid=,args=") cat "$STUB_PROCESSES" ;;
+  "-axww -o args=") sed 's/^ *[0-9]* //' "$STUB_PROCESSES" ;;
+  *) printf '%s\\n' "$STUB_PS" ;;
+esac
 """
 
 
@@ -70,6 +75,8 @@ class Watchdog(unittest.TestCase):
         (self.instance / "vz.pid").write_text(f"{os.getpid()}\n")
         self.calls = self.work / "calls"
         self.calls.touch()
+        self.processes = self.work / "processes"
+        self.processes.write_text("1 /sbin/launchd\n")
 
     def run_watchdog(self, **overrides: str) -> subprocess.CompletedProcess[str]:
         env = {
@@ -86,6 +93,7 @@ class Watchdog(unittest.TestCase):
             "STUB_CONTEXT_STORE": str(Path(__file__).resolve().parent / "docker_context_store.py"),
             "DOCKER_CONFIG": str(self.docker_config),
             "STUB_PS": HOST_AGENT,
+            "STUB_PROCESSES": str(self.processes),
             "STUB_ENDPOINT": SOCKET.format(home=self.home),
             **overrides,
         }
@@ -185,15 +193,6 @@ class WhenItLeavesTheVmAlone(Watchdog):
     def test_a_context_that_points_at_another_profiles_socket(self) -> None:
         self.assert_left_alone(self.run_until_acting(STUB_ENDPOINT="unix:///elsewhere/default/docker.sock"), "does not point at the socket")
 
-    def test_a_stopped_profile(self) -> None:
-        # A pid file left from before the VM stopped, naming no live process.
-        (self.instance / "vz.pid").write_text(f"{DEAD_PID}\n")
-        self.assert_left_alone(self.run_until_acting(), "the profile's VM is 'Stopped'")
-
-    def test_a_profile_without_a_pid_file(self) -> None:
-        (self.instance / "vz.pid").unlink()
-        self.assert_left_alone(self.run_until_acting(), "the profile's VM is 'Stopped'")
-
     def test_a_profile_with_no_lima_instance(self) -> None:
         shutil.rmtree(self.instance)
         self.assert_left_alone(self.run_until_acting(), "no Lima instance")
@@ -211,6 +210,136 @@ class WhenItLeavesTheVmAlone(Watchdog):
         result = self.run_until_acting(STUB_PS="2-03:04:05 /opt/homebrew/bin/limactl hostagent --pidfile ha.pid")
         self.assertIn("183845 seconds", result.stdout)
         self.assertEqual(len(self.colima_calls()), 2)
+
+
+class AStoppedProfile(Watchdog):
+    """A VM that was killed stays stopped until something starts it, so the watchdog does, unless the stop was on purpose: whoever stops the profile first writes, in the state directory, the time (seconds since the epoch) until which it is to be left alone."""
+
+    START = "colima start --profile node --activate=false"
+
+    def setUp(self) -> None:
+        super().setUp()
+        # A pid file left from before the VM stopped, naming no live process.
+        (self.instance / "vz.pid").write_text(f"{DEAD_PID}\n")
+
+    def hold(self, text: str) -> None:
+        self.state.mkdir(exist_ok=True)
+        (self.state / "stopped-until").write_text(text)
+
+    def test_a_vm_that_was_killed_is_started_and_not_stopped_first(self) -> None:
+        for pid_file in (True, False):
+            with self.subTest(pid_file=pid_file):
+                shutil.rmtree(self.state, True)
+                self.calls.write_text("")
+                if not pid_file:
+                    (self.instance / "vz.pid").unlink()
+                result = self.run_until_acting()
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(self.colima_calls(), [self.START])
+                self.assertIn("the profile's VM is stopped", result.stdout)
+                self.assertEqual(len(self.restarts()), 1)
+
+    def test_a_context_that_a_stop_removed_does_not_keep_it_down(self) -> None:
+        self.run_until_acting(STUB_ENDPOINT="")
+        self.assertEqual(self.colima_calls(), [self.START])
+
+    def test_the_cap_and_the_gap_hold_for_a_start_too(self) -> None:
+        self.state.mkdir(exist_ok=True)
+        (self.state / "restarts").write_text(f"{int(time.time()) - 100}\n")
+        self.assertIn("not restarting yet", self.run_until_acting().stdout)
+        self.assertEqual(self.colima_calls(), [])
+
+    def test_a_vm_stopped_on_purpose_is_left_alone_however_long_docker_fails(self) -> None:
+        self.hold(f"{int(time.time()) + 600}\n")
+        for _ in range(5):
+            result = self.run_watchdog()
+            self.assertEqual(result.returncode, 0)
+            self.assertIn("stopped on purpose", result.stdout)
+        self.assertEqual(self.colima_calls(), [])
+        # The failures while it was held say nothing of the VM afterwards.
+        (self.state / "stopped-until").unlink()
+        self.assertIn("1 of 3", self.run_watchdog().stdout)
+
+    def test_a_held_profile_whose_vm_still_runs_is_left_alone_too(self) -> None:
+        # The role writes the time before it stops the VM.
+        (self.instance / "vz.pid").write_text(f"{os.getpid()}\n")
+        self.hold(f"{int(time.time()) + 600}\n")
+        self.run_until_acting()
+        self.assertEqual(self.calls.read_text(), "")
+
+    def test_a_hold_that_has_run_out_no_longer_counts(self) -> None:
+        self.hold(f"{int(time.time()) - 1}\n")
+        self.run_until_acting()
+        self.assertEqual(self.colima_calls(), [self.START])
+
+    def test_a_hold_that_gives_no_time_does_not_count_and_is_reported(self) -> None:
+        for text in ("", "tomorrow\n"):
+            with self.subTest(text=text):
+                shutil.rmtree(self.state, True)
+                self.calls.write_text("")
+                self.hold(text)
+                self.assertIn("does not give a time", self.run_until_acting().stdout)
+                self.assertEqual(self.colima_calls(), [self.START])
+
+    def test_a_hold_written_while_the_guest_was_being_probed_counts(self) -> None:
+        (self.instance / "vz.pid").write_text(f"{os.getpid()}\n")
+        colima = self.bin / "colima"
+        colima.write_text(COLIMA.replace('  ssh)', '  ssh) echo 99999999999 > "$WATCHDOG_STATE_DIR/stopped-until";'))
+        self.assertIn("stopped on purpose", self.run_until_acting().stdout)
+        self.assertEqual(self.colima_calls(), [])
+
+    def test_a_profile_that_something_else_is_starting_is_left_to_it(self) -> None:
+        for command in ("colima start --profile node --activate=false", "/opt/homebrew/bin/colima start node --memory 8", "colima -p node --verbose start", "colima restart --profile=node"):
+            with self.subTest(command=command):
+                shutil.rmtree(self.state, True)
+                self.processes.write_text(f"77 {command}\n")
+                self.assertIn("already being started", self.run_until_acting().stdout)
+                self.assertEqual(self.colima_calls(), [])
+
+    def test_another_profiles_start_or_colimas_own_daemon_does_not_count_as_one(self) -> None:
+        for command in ("colima start --profile other", "colima start", "colima daemon start node --vmnet", "vim colima start --profile node"):
+            with self.subTest(command=command):
+                shutil.rmtree(self.state, True)
+                self.calls.write_text("")
+                self.processes.write_text(f"77 {command}\n")
+                self.run_until_acting()
+                self.assertEqual(self.colima_calls(), [self.START])
+
+
+class TheNetworkBridge(Watchdog):
+    """The bridge of a profile with an address (socket_vmnet) runs as root and outlives a VM and a Colima daemon that were killed. It keeps its pid file locked, so the bridge of the next start exits, and Colima then starts the VM without the address and only warns."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.socket = f"{self.home}/node/daemon/vmnet.sock"
+        (self.home / "node").mkdir()
+        (self.home / "node" / "colima.yaml").write_text("network:\n  address: true\n  mode: bridged\n")
+        self.attached(True)
+
+    def attached(self, attached: bool) -> None:
+        (self.instance / "lima.yaml").write_text("vmType: vz\nnetworks:\n    - lima: user-v2\n" + (f"    - socket: {self.socket}\n      interface: col0\n" if attached else ""))
+
+    def test_a_vm_that_comes_up_without_its_address_is_reported(self) -> None:
+        (self.instance / "vz.pid").write_text(f"{DEAD_PID}\n")
+        self.attached(False)
+        colima = self.bin / "colima"
+        colima.write_text(COLIMA.replace("  start) ", f"  start) echo {os.getpid()} > '{self.instance}/vz.pid'; "))
+        result = self.run_until_acting()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("without the network address", result.stdout)
+
+    def test_a_healthy_runtime_without_its_address_is_reported_once_until_it_has_it_again(self) -> None:
+        self.attached(False)
+        first = self.run_watchdog(STUB_DOCKER_INFO="0")
+        self.assertEqual(first.returncode, 0)
+        self.assertIn("without the network address", first.stdout)
+        self.assertIn("socket_vmnet", first.stdout)
+        self.assertEqual(self.run_watchdog(STUB_DOCKER_INFO="0").stdout, "")
+        self.attached(True)
+        self.assertEqual(self.run_watchdog(STUB_DOCKER_INFO="0").stdout, "")
+        self.attached(False)
+        self.assertIn("without the network address", self.run_watchdog(STUB_DOCKER_INFO="0").stdout)
+        self.assertEqual(self.colima_calls(), [])
 
 
 class TheRestartCapAndBackoff(Watchdog):

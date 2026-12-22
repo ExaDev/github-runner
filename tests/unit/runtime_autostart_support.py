@@ -94,6 +94,11 @@ def vm_running(running):
         for file in (os.path.join(stub, "colima-listed-running"), pid):
             if os.path.exists(file):
                 os.remove(file)
+def record_hold(action):
+    # What the watchdog would read while colima runs this: the time until which the role holds the profile, or nothing.
+    hold = os.path.join(os.environ["RUNTIME_HOME"], ".local/share/exadev-github-runner/colima-watchdog-" + os.environ["RUNTIME_PROFILE"], "state", "stopped-until")
+    with open(os.path.join(stub, "holds"), "a") as holds:
+        holds.write(action + " " + (open(hold).read().strip() if os.path.exists(hold) else "none") + "\\n")
 def need_root():
     if os.environ.get("RUNTIME_ROOT") != "1":
         sys.exit("launchctl: Operation not permitted while changing the system domain as a user")
@@ -222,6 +227,7 @@ elif name == "colima" and args[0] in ("list", "status"):
     sys.exit("colima: ha.sock did not answer")
 elif name == "colima" and args[0] == "stop":
     docker_context_store.colima("stop", CONTEXT)
+    record_hold("stop")
     if args[:3] != ["stop", "--profile", os.environ.get("RUNTIME_PROFILE", "default")] or args[3:] not in ([], ["--force"]):
         sys.exit("unexpected colima stop call: " + " ".join(args))
     if args[3:] == [] and exists("clean-stop-hangs"):
@@ -235,6 +241,7 @@ elif name == "colima" and args[0] == "stop":
 elif name == "colima":
     if args[0] != "start" or args[-1] != "--activate=false":
         sys.exit("unexpected colima call: " + " ".join(args))
+    record_hold("start")
     if exists("colima-start-fails"):
         sys.exit("colima: the VM did not start")
     docker_context_store.colima("start", CONTEXT)
