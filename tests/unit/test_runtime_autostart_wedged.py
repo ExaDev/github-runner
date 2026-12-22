@@ -9,6 +9,7 @@ import time
 import unittest
 from pathlib import Path
 
+from docker_context_store import read_contexts, write_contexts
 from runtime_autostart_support import UID, RoleFixture
 
 
@@ -40,6 +41,31 @@ class WedgedRuntimeTest(RoleFixture):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.stops(), ["colima colima stop --profile default", "colima colima stop --profile default --force"])
         self.assertEqual(len(self.starts()), 1)
+
+    def test_the_users_current_docker_context_is_the_same_after_a_stop_and_start(self) -> None:
+        # colima stop removes the profile's context, which makes `default` current, and a start with --activate=false leaves `default` current.
+        for current in ("colima", "desktop-linux"):
+            for stop in ("clean", "clean-stop-fails"):
+                with self.subTest(current=current, stop=stop):
+                    self.forget()
+                    write_contexts(self.docker_config, current, "colima", "desktop-linux")
+                    self.listed_running()
+                    if stop != "clean":
+                        self.state(stop)
+                    result = self.run_role(**self.FAST)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertTrue(self.stops())
+                    self.assertEqual(read_contexts(self.docker_config), (current, ["colima", "desktop-linux"]))
+
+    def test_the_current_docker_context_survives_a_start_that_fails_and_is_retried_by_the_next_run(self) -> None:
+        self.listed_running()
+        self.state("colima-start-fails")
+        self.assertNotEqual(self.run_role(**self.FAST).returncode, 0)
+        self.assertEqual(read_contexts(self.docker_config), ("colima", ["colima", "desktop-linux"]))
+        (self.stub / "colima-start-fails").unlink()
+        result = self.run_role(**self.FAST)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(read_contexts(self.docker_config), ("colima", ["colima", "desktop-linux"]))
 
     def test_only_the_hosts_own_profile_is_stopped_while_another_listed_profile_runs(self) -> None:
         self.listed_running()

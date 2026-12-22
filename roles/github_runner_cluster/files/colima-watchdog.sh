@@ -161,7 +161,7 @@ done <"$restarts_file"
 mv "$kept" "$restarts_file"
 
 if [ "$recent" -ge "$MAX_RESTARTS" ]; then
-  log "$report; not restarting, because $recent restarts already ran in the last hour (the cap is $MAX_RESTARTS). Recover by hand: colima stop --profile $WATCHDOG_PROFILE --force && colima start --profile $WATCHDOG_PROFILE"
+  log "$report; not restarting, because $recent restarts already ran in the last hour (the cap is $MAX_RESTARTS). Recover by hand: DOCKER_CONFIG=/var/empty colima stop --profile $WATCHDOG_PROFILE --force && colima start --profile $WATCHDOG_PROFILE --activate=false"
   exit 1
 fi
 if [ "$recent" -gt 0 ]; then
@@ -177,7 +177,8 @@ printf '%s\n' "$now" >>"$restarts_file"
 rm -f "$failures_file"
 
 log "$report; restarting: colima stop, then start"
-bounded_run "$CLEAN_STOP_TIMEOUT" colima stop --profile "$WATCHDOG_PROFILE" >/dev/null 2>&1
+# colima stop removes the profile's Docker context, through the docker CLI and only when the CLI finds it, which would make `default` the user's current context when it was the current one, and the start below does not make it current again. /var/empty is a directory macOS keeps empty: with it as the CLI's configuration the stop finds no context, and the user's stays as it is, whether or not the start succeeds.
+DOCKER_CONFIG=/var/empty bounded_run "$CLEAN_STOP_TIMEOUT" colima stop --profile "$WATCHDOG_PROFILE" >/dev/null 2>&1
 stop=$?
 if supervisor_failed "$stop"; then
   log "run_bounded.pl could not run colima stop (exit $stop)"
@@ -185,7 +186,7 @@ if supervisor_failed "$stop"; then
 fi
 if [ "$stop" -ne 0 ]; then
   log "colima stop exited $stop; stopping without a graceful shutdown"
-  colima stop --profile "$WATCHDOG_PROFILE" --force >/dev/null 2>&1
+  DOCKER_CONFIG=/var/empty colima stop --profile "$WATCHDOG_PROFILE" --force >/dev/null 2>&1
 fi
 
 bounded_run "$START_TIMEOUT" colima start --profile "$WATCHDOG_PROFILE" --activate=false >/dev/null 2>&1
