@@ -7,7 +7,7 @@
 # 2. the profile's VM is running, read by colima_vm.pl (beside this script) from its Lima instance files, never through `colima list`, which hangs while the VM's Lima host agent does not answer although the VM runs; and all of these hold: a command in the guest (`colima ssh -- true`) fails within WATCHDOG_PROBE_TIMEOUT seconds; the VM's host agent (limactl hostagent, named by the pid file in the profile's Lima directory) has been running for more than WATCHDOG_BOOT_GRACE seconds, so a VM that was just restarted is never restarted again at once; and the Docker context the probe used points at this profile's socket, so a failing probe of another runtime never restarts this VM;
 # 3. the restart log allows it: at most WATCHDOG_MAX_RESTARTS in the last hour, and the gap since the previous one is at least WATCHDOG_MIN_GAP seconds doubled for every further restart in that hour.
 #
-# A profile whose VM is stopped is left alone: the launchd job that starts it at boot or login owns that case, and a stop that the role's own resize or an operator made on purpose must not be undone from here. A restart is `colima stop` (then `colima stop --force` when that fails or times out) and `colima start --activate=false`, each bounded by run_bounded.pl, which sits beside this script; those, and the guest probe, are the only colima calls, since they need the host agent and a reading does not. A restart stops every container on the host, which then come back with the VM (restart: unless-stopped). Every decision that is not "healthy" is one line on standard output, which launchd writes to the job's log.
+# A profile whose VM is stopped is left alone: the launchd job that starts it at boot or login owns that case, and a stop that the role's own resize or an operator made on purpose must not be undone from here. A restart is `colima stop` (then `colima stop --force` when that fails or times out) and colima-start.sh, which runs `colima start --activate=false` after ending a network bridge the stopped VM left behind, each bounded by run_bounded.pl; both scripts sit beside this one; those, and the guest probe, are the only colima calls, since they need the host agent and a reading does not. A restart stops every container on the host, which then come back with the VM (restart: unless-stopped). Every decision that is not "healthy" is one line on standard output, which launchd writes to the job's log.
 #
 # Settings come from the environment: WATCHDOG_PROFILE and WATCHDOG_STATE_DIR (required), COLIMA_HOME, DOCKER_CONTEXT, and the WATCHDOG_* numbers below, each with the default shown. Exit status: 0 healthy or nothing to do yet, 1 a restart was needed and refused or failed, 2 misuse, a supervisor that could not run or instance files that could not be read.
 set -u
@@ -189,7 +189,7 @@ if [ "$stop" -ne 0 ]; then
   DOCKER_CONFIG=/var/empty colima stop --profile "$WATCHDOG_PROFILE" --force >/dev/null 2>&1
 fi
 
-bounded_run "$START_TIMEOUT" colima start --profile "$WATCHDOG_PROFILE" --activate=false >/dev/null 2>&1
+bounded_run "$START_TIMEOUT" bash "$here/colima-start.sh" "$WATCHDOG_PROFILE" >/dev/null 2>&1
 start=$?
 if [ "$start" -ne 0 ]; then
   log "colima start exited $start; the next run decides again, within the restart cap"

@@ -116,6 +116,10 @@
         github_runner_cluster_restart_guard_runners: true
       when: github_runner_cluster_colima_size_live | bool
 
+    - name: Install the script that starts the profile
+      # Before the stop, so that a failure here leaves the VM running. A host with github_runner_cluster_runtime_autostart off has no copy from runtime.yml.
+      ansible.builtin.include_tasks: colima_start_script.yml
+
     - name: Stop the Colima profile
       # With the stop environment, which keeps the stop from removing the profile's Docker context (github_runner_cluster_runtime_stop_environment in defaults/main.yml).
       ansible.builtin.command:
@@ -135,8 +139,7 @@
       # --memory and --cpus take effect only on a start of a stopped profile, and are written to the profile's configuration, so later starts keep them (PreRunE and prepareConfig in abiosoft/colima cmd/start.go).
       ansible.builtin.command:
         argv: >-
-          {{ ['colima', 'start', '--profile', github_runner_cluster_effective_runtime.colima_profile, '--activate=false']
-             + github_runner_cluster_colima_size_plan.arguments }}
+          {{ github_runner_cluster_runtime_start_command + github_runner_cluster_colima_size_plan.arguments }}
       environment: "{{ github_runner_cluster_runtime_environment }}"
       changed_when: true
       timeout: "{{ github_runner_cluster_native_ready_timeout | int }}"
