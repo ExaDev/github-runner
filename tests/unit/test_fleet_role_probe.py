@@ -471,6 +471,17 @@ class EtcdReadingTest(ProbeCase):
             self.pass_with(url)
         self.assertEqual(self.newest()["etcd"]["known_members"], TARGET)
 
+    def test_a_removed_member_whose_stream_etcd_still_counts_is_not_a_connected_peer(self) -> None:
+        # etcd clears a peer's active_peers gauge only when a stream to it fails (peerStatus.deactivate in rafthttp/peer_status.go); removing the member stops its streams without that (Transport.removePeer), so the gauge for a member removed while connected stays at 1 beside its known_peers 0.
+        removed = 'etcd_network_known_peers{Local="d5811b26ae265d01",Remote="6c86a033d0032400"} 0'
+        before = page("before")
+        self.assertIn(removed, before)
+        stale = before.replace(removed, f'{removed}\netcd_network_active_peers{{Local="d5811b26ae265d01",Remote="6c86a033d0032400"}} 1')
+        with metrics_server([stale]) as url:
+            self.pass_with(url)
+        etcd = self.newest()["etcd"]
+        self.assertEqual((etcd["active_peers"], etcd["known_members"]), (TARGET - 1, TARGET))
+
     def test_a_voter_whose_metrics_cannot_be_read_still_records_the_rest_and_keeps_its_baseline(self) -> None:
         with metrics_server([page("before")]) as url:
             self.pass_with(url)

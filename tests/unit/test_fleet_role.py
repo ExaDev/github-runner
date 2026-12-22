@@ -556,6 +556,11 @@ class GateTest(ControllerCase):
         status = self.refused(b={"etcd": {"active_peers": TARGET - 2}})
         self.assertIn(f"voter b is connected to {TARGET - 2} of its {TARGET - 1} peers", status["decision"]["because"])
 
+    def test_no_swap_while_a_voter_is_connected_to_more_peers_than_there_are_other_voters(self) -> None:
+        # The probe counts only peers etcd lists as members, so this is a member no voter accounts for; the gate holds it whatever the member count says.
+        status = self.refused(b={"etcd": {"active_peers": TARGET}})
+        self.assertIn(f"voter b is connected to {TARGET} of its {TARGET - 1} peers", status["decision"]["because"])
+
     def test_no_swap_while_a_voter_knows_a_member_that_is_not_a_voter(self) -> None:
         # A learner joining, or a member added and not yet started, is a member etcd knows and no Node is labelled for.
         status = self.refused(b={"etcd": {"known_members": TARGET + 1}})
