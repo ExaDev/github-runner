@@ -1,0 +1,70 @@
+---
+# Keeps a native node from running programs of its own architecture family under qemu (github_runner_cluster_own_arch_binfmt_handlers in defaults/main.yml): a binfmt_misc handler takes precedence over the kernel's own loader, and Wine's 32-bit side never finishes creating a prefix under emulation. A systemd unit switches the entries off after every boot, and again whenever systemd-binfmt is restarted, which re-registers what the packages configure; entries already on, however they were registered, are switched off now. Handlers for foreign architectures and the qemu packages are left alone. Under --check each change is reported and none is made.
+
+- name: Write the unit that switches the node's own-architecture binfmt_misc handlers off
+  become: true
+  ansible.builtin.template:
+    src: native/own-arch-binfmt.service.j2
+    dest: "{{ github_runner_cluster_native_unit_dir }}/github-runner-own-arch-binfmt.service"
+    mode: "0644"
+  register: github_runner_cluster_native_binfmt_unit
+
+- name: Reload systemd when the unit changed
+  become: true
+  ansible.builtin.command:
+    argv: [systemctl, daemon-reload]
+  changed_when: true
+  when:
+    - github_runner_cluster_native_binfmt_unit is changed
+    - not ansible_check_mode
+
+- name: Read whether the unit is enabled and running
+  ansible.builtin.command:
+    argv: [systemctl, "{{ item }}", github-runner-own-arch-binfmt]
+  loop: [is-enabled, is-active]
+  register: github_runner_cluster_native_binfmt_service
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Enable and start the unit
+  become: true
+  ansible.builtin.command:
+    argv: [systemctl, enable, --now, github-runner-own-arch-binfmt]
+  changed_when: true
+  when: github_runner_cluster_native_binfmt_service.results | map(attribute='rc') | max != 0
+
+- name: Read which handlers for the node's own architecture are on
+  # A node with no such entry fails the read, which reads as neither enabled nor disabled.
+  ansible.builtin.command:
+    argv: [cat, "{{ github_runner_cluster_binfmt_misc_dir }}/{{ item }}"]
+  loop: "{{ github_runner_cluster_own_arch_binfmt_handlers[ansible_facts['architecture']] }}"
+  register: github_runner_cluster_native_binfmt_state
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Switch the handlers off
+  # The unit is already active on a later run, so an entry registered since the boot is switched off here.
+  become: true
+  ansible.builtin.command:
+    argv: [tee, "{{ github_runner_cluster_binfmt_misc_dir }}/{{ item.item }}"]
+    stdin: "0"
+  loop: "{{ github_runner_cluster_native_binfmt_state.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  changed_when: true
+  when:
+    - item.stdout_lines[:1] == ['enabled']
+    - not ansible_check_mode
+
+- name: Report the handlers a real run would switch off
+  ansible.builtin.debug:
+    msg: "echo 0 > {{ github_runner_cluster_binfmt_misc_dir }}/{{ item.item }}"
+  loop: "{{ github_runner_cluster_native_binfmt_state.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  changed_when: true
+  when:
+    - item.stdout_lines[:1] == ['enabled']
+    - ansible_check_mode

@@ -232,6 +232,20 @@ class ColimaVmTest(RoleFixture):
         self.assertEqual(self.vm_file(I386_ENTRY).read_text().splitlines()[0], "enabled")
         self.assertEqual(config.read_text(), written)
 
+    def test_no_vm_keeps_an_enabled_handler_for_its_own_architecture_family(self) -> None:
+        names = ("qemu-i386", "qemu-x86_64", "qemu-aarch64", "qemu-arm")
+        for arch, own in (("x86_64", {"qemu-i386", "qemu-x86_64"}), ("aarch64", {"qemu-aarch64"})):
+            with self.subTest(arch=arch):
+                shutil.rmtree(self.stub / "vm", ignore_errors=True)
+                self.x86_vm()
+                (self.stub / "vm" / "arch").write_text(f"{arch}\n")
+                for name in names:
+                    self.vm_file(f"/proc/sys/fs/binfmt_misc/{name}").write_text("enabled\n")
+                result = self.run_role(github_runner_cluster_runtime_autostart=False)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                states = {name: self.vm_file(f"/proc/sys/fs/binfmt_misc/{name}").read_text().strip() for name in names}
+                self.assertEqual(states, {name: "0" if name in own else "enabled" for name in names})
+
     def test_an_aarch64_vm_keeps_its_i386_handler_and_its_profile(self) -> None:
         self.state("runtime-up")
         result = self.run_role(github_runner_cluster_runtime_autostart=False)
