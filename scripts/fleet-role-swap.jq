@@ -106,17 +106,18 @@ def identity($s):
         end
     end;
 
-# What the decision program must be told about the swap in progress: the voters to expect (one more than the target while the new voter and the outgoing one both vote) and the voter the swap is taking out, which the gates do not hold to its own health.
+# What the decision program must be told about the swap in progress: the voters to expect (one more than the target while the new voter and the outgoing one both vote), the voter the swap is taking out once the gates need not hold it to its own health, and that voter whatever its state (`outgoing`), which the decision program leaves out of the gates while its peers find it cut off.
 def context($s):
   by_name($s) as $nodes
   | identity($s) as $id
   | $s.config.target as $target
-  | if $id == null then {swap: null, expected_voters: $target, ignored_voters: []}
+  | if $id == null then {swap: null, expected_voters: $target, ignored_voters: [], outgoing: null}
     else ($nodes[$id.out]) as $out | ($nodes[$id.in]) as $in
       | (($in != null and $in.voter) and ($out != null) and ($out.removed | not)) as $both
       | {swap: $id,
          expected_voters: (if $both then $target + 1 else $target end),
-         ignored_voters: (if $both and (($out.ready | not) or $out.level != null or $out.desired == "agent") then [$id.out] else [] end)}
+         ignored_voters: (if $both and (($out.ready | not) or $out.level != null or $out.desired == "agent") then [$id.out] else [] end),
+         outgoing: $id.out}
     end;
 
 # The reasons a swap of $out for $in may not start, as {status, reasons}: status 2 for a name that is no node, a node that is not marked eligible or not the voter or standby it is taken for (the request is wrong), 1 for a cluster that is not ready for it (every gate), 0 for none. Fitness and the cooldown are not among them: a request is carried out whatever the verdicts say.

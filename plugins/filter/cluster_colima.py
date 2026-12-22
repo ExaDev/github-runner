@@ -19,6 +19,8 @@ HOST_RESERVE_VARIABLE = "github_runner_cluster_colima_memory_host_reserve_gib"
 BASELINE_VARIABLE = "github_runner_cluster_colima_guest_baseline_gib"
 RUNNER_VARIABLE = "github_runner_cluster_colima_runner_memory_limit_gib"
 HOST_MEMORY_FACT = "ansible_facts['memtotal_mb']"
+HOST_CPUS_FACT = "ansible_facts['processor_vcpus']"
+TART_PREFIX = "github_runner_macos_tart_runner_"
 # ansible_facts['memtotal_mb'] is in MiB (the hardware facts divide the bytes macOS's hw.memsize reports by 2^20), so a GiB is 2^10 of them.
 MIB_PER_GIB = 1024
 AMOUNT = re.compile(r"^[0-9]+(\.[0-9]+)?$")
@@ -66,31 +68,59 @@ def _number(amount: Decimal) -> int | float:
     return int(amount) if amount == amount.to_integral_value() else float(amount)
 
 
-def cluster_colima_memory(memory_gib: Any, host_memory_mb: Any, reserved_gib: Any, host_reserve_gib: Any, guest_baseline_gib: Any, runner_limit_gib: Any) -> dict[str, Any]:
-    """Work out the memory a Colima node VM is to have: the value set, within what the host can spare when a reserve is set, or what the host can spare, never less than a node needs to run one runner.
+def cluster_colima_tart(enabled: Any, slots: Any, cpus: Any, memory_mb: Any) -> dict[str, Any]:
+    """What a Tart runner on the same Mac takes from it at most: every slot running its macOS VM at once.
 
-    :param memory_gib: github_runner_cluster_colima_memory_gib: the VM's memory in GiB, which wins when set. :param host_memory_mb: ansible_facts['memtotal_mb'], the host's memory in MiB, needed only when a reserve is set. :param reserved_gib: github_runner_cluster_colima_memory_reserved_gib: the GiB the host's other workloads need; set, it bounds a memory set explicitly and derives one otherwise; empty, it does neither. :param host_reserve_gib: github_runner_cluster_colima_memory_host_reserve_gib: the GiB kept for the host's operating system. :param guest_baseline_gib: github_runner_cluster_colima_guest_baseline_gib: the GiB the node VM uses with no runner pod on it. :param runner_limit_gib: github_runner_cluster_colima_runner_memory_limit_gib: one runner pod's memory limit in GiB.
-    :returns: ``{"memory_gib": int | None, "source": "set" | "derived" | "none", "available_gib": <the host's memory less both reserves, or None without a reserve>, "floor_gib": <the guest baseline and one runner's limit rounded up to a whole GiB, or None>, "clamped": bool}``. A derived memory is the available memory rounded down to a whole GiB, since `colima start --memory` takes whole GiB and rounding up would take memory the reserves keep; below the floor it is the floor, with ``clamped`` true. ``memory_gib`` None keeps the profile's own.
-    :raises AnsibleFilterError: if a value is set and is not a number of the kind its variable takes, a reserve is set without the host's memory, a derivation lacks the runner's limit, or a memory set explicitly is more than the host can spare (the budget is a safety limit, so a workload whose reserve grows can never leave the VM larger than the host affords).
+    :param enabled: github_runner_macos_tart_runner_enabled for this host. :param slots: github_runner_macos_tart_runner_slots, the VMs it runs at once. :param cpus: github_runner_macos_tart_runner_cpu, each VM's CPUs. :param memory_mb: github_runner_macos_tart_runner_memory_mb, each VM's memory in MiB. The three sizes are read only when the runner is enabled.
+    :returns: ``{"present": bool, "cpus": int, "memory_gib": int | float}``, the CPUs and GiB of every slot together, zero without a runner.
+    :raises AnsibleFilterError: if the runner is enabled and a size is not a positive whole number.
+    """
+    if not (enabled is True or str(enabled).lower() == "true"):
+        return {"present": False, "cpus": 0, "memory_gib": 0}
+    count = _size(TART_PREFIX + "slots", slots)
+    each_cpus = _size(TART_PREFIX + "cpu", cpus)
+    each_mib = _size(TART_PREFIX + "memory_mb", memory_mb)
+    if count is None or each_cpus is None or each_mib is None:
+        raise AnsibleFilterError(f"An enabled Tart runner needs {TART_PREFIX}slots, {TART_PREFIX}cpu and {TART_PREFIX}memory_mb, to size the Colima VM beside it.")
+    return {"present": True, "cpus": count * each_cpus, "memory_gib": _number(Decimal(count * each_mib) / MIB_PER_GIB)}
+
+
+def _host_memory_gib(host_memory_mb: Any, why: str) -> Decimal:
+    if isinstance(host_memory_mb, bool) or not isinstance(host_memory_mb, (int, str)) or not WHOLE_NUMBER.match(str(host_memory_mb)):
+        raise AnsibleFilterError(f"{HOST_MEMORY_FACT} must give the host's memory in MiB to size the Colima VM {why}, not {host_memory_mb!r}.")
+    return Decimal(int(host_memory_mb)) / MIB_PER_GIB
+
+
+def _budget_terms(host: Decimal, reserved: Decimal, tart_gib: Decimal, host_reserve: Decimal) -> str:
+    tart = f", {_number(tart_gib)} GiB for the Tart runner's macOS VMs ({TART_PREFIX}slots times {TART_PREFIX}memory_mb)" if tart_gib > 0 else ""
+    return f"its {_number(host)} GiB less {_number(reserved)} GiB for its other workloads ({RESERVED_VARIABLE}){tart} and {_number(host_reserve)} GiB for its operating system ({HOST_RESERVE_VARIABLE})"
+
+
+def cluster_colima_memory(memory_gib: Any, host_memory_mb: Any, reserved_gib: Any, host_reserve_gib: Any, guest_baseline_gib: Any, runner_limit_gib: Any, tart: Any) -> dict[str, Any]:
+    """Work out the memory a Colima node VM is to have: the value set, within what the host can spare when a reserve is set or a Tart runner shares the host, or what the host can spare, never less than a node needs to run one runner.
+
+    :param memory_gib: github_runner_cluster_colima_memory_gib: the VM's memory in GiB, which wins when set. :param host_memory_mb: ansible_facts['memtotal_mb'], the host's memory in MiB, needed only when a reserve is set or a Tart runner shares the host. :param reserved_gib: github_runner_cluster_colima_memory_reserved_gib: the GiB the host's other workloads need, a Tart runner's VMs apart; set, it bounds a memory set explicitly and derives one otherwise; empty, it does neither unless a Tart runner shares the host, when it counts as zero for the bound. :param host_reserve_gib: github_runner_cluster_colima_memory_host_reserve_gib: the GiB kept for the host's operating system. :param guest_baseline_gib: github_runner_cluster_colima_guest_baseline_gib: the GiB the node VM uses with no runner pod on it. :param runner_limit_gib: github_runner_cluster_colima_runner_memory_limit_gib: one runner pod's memory limit in GiB. :param tart: what cluster_colima_tart gave for this host: a Tart runner's VMs are a workload of their own, taken from the host before the node VM is sized, since both are VMs the host cannot page out from under each other without starving one.
+    :returns: ``{"memory_gib": int | None, "source": "set" | "derived" | "none", "available_gib": <the host's memory less both reserves and the Tart runner's VMs, or None with neither a reserve nor a Tart runner>, "floor_gib": <the guest baseline and one runner's limit rounded up to a whole GiB, or None>, "clamped": bool}``. A derived memory is the available memory rounded down to a whole GiB, since `colima start --memory` takes whole GiB and rounding up would take memory the reserves keep; below the floor it is the floor, with ``clamped`` true. ``memory_gib`` None keeps the profile's own, which cluster_colima_budget then holds to ``available_gib`` when a Tart runner shares the host.
+    :raises AnsibleFilterError: if a value is set and is not a number of the kind its variable takes, the host's memory is needed and not given, a derivation lacks the runner's limit, or a memory set explicitly is more than the host can spare (the budget is a safety limit, so a workload whose reserve grows can never leave the VM larger than the host affords).
     """
     explicit = _size(MEMORY_VARIABLE, memory_gib)
     reserved = _amount(RESERVED_VARIABLE, reserved_gib)
-    if reserved is None:
+    tart_gib = Decimal(str(tart["memory_gib"]))
+    if reserved is None and tart_gib == 0:
         source = "none" if explicit is None else "set"
         return {"memory_gib": explicit, "source": source, "available_gib": None, "floor_gib": None, "clamped": False}
     host_reserve = _needed(HOST_RESERVE_VARIABLE, host_reserve_gib)
-    if isinstance(host_memory_mb, bool) or not isinstance(host_memory_mb, (int, str)) or not WHOLE_NUMBER.match(str(host_memory_mb)):
-        raise AnsibleFilterError(f"{HOST_MEMORY_FACT} must give the host's memory in MiB to size the Colima VM within {RESERVED_VARIABLE}, not {host_memory_mb!r}.")
-    host = Decimal(int(host_memory_mb)) / MIB_PER_GIB
-    available = host - reserved - host_reserve
+    host = _host_memory_gib(host_memory_mb, f"within {RESERVED_VARIABLE} and beside a Tart runner")
+    available = host - (reserved or Decimal(0)) - tart_gib - host_reserve
     if explicit is not None:
         if explicit > available:
             raise AnsibleFilterError(
-                f"{MEMORY_VARIABLE} {explicit} is more than the {_number(available)} GiB this host can spare: its {_number(host)} GiB less "
-                f"{_number(reserved)} GiB for its other workloads ({RESERVED_VARIABLE}) and {_number(host_reserve)} GiB for its operating system "
-                f"({HOST_RESERVE_VARIABLE}). Lower the memory, or the reserve if the workloads need less."
+                f"{MEMORY_VARIABLE} {explicit} is more than the {_number(available)} GiB this host can spare: "
+                f"{_budget_terms(host, reserved or Decimal(0), tart_gib, host_reserve)}. Lower the memory, or a reserve if what it keeps needs less."
             )
         return {"memory_gib": explicit, "source": "set", "available_gib": _number(available), "floor_gib": None, "clamped": False}
+    if reserved is None:
+        return {"memory_gib": None, "source": "none", "available_gib": _number(available), "floor_gib": None, "clamped": False}
     baseline = _needed(BASELINE_VARIABLE, guest_baseline_gib)
     runner = _needed(RUNNER_VARIABLE, runner_limit_gib)
     if runner == 0:
@@ -98,6 +128,49 @@ def cluster_colima_memory(memory_gib: Any, host_memory_mb: Any, reserved_gib: An
     floor = int((baseline + runner).to_integral_value(rounding=ROUND_CEILING))
     derived = int(available.to_integral_value(rounding=ROUND_FLOOR))
     return {"memory_gib": max(derived, floor), "source": "derived", "available_gib": _number(available), "floor_gib": floor, "clamped": derived < floor}
+
+
+def _vm_record(listing: Any, profile: Any) -> dict[str, Any]:
+    try:
+        records = [json.loads(line) for line in str(listing).splitlines() if line.strip()]
+    except ValueError as error:
+        raise AnsibleFilterError(f"The reading of the Colima VM (files/colima_vm.pl) printed something that is not JSON: {error}") from error
+    record = next((item for item in records if isinstance(item, dict) and item.get("name") == profile), None)
+    if record is None:
+        raise AnsibleFilterError(f"Colima has no Lima instance for the profile {profile}, so its size cannot be read (the reading named {', '.join(str(item.get('name')) for item in records if isinstance(item, dict)) or 'none'}).")
+    if not isinstance(record.get("memory"), int) or not isinstance(record.get("cpus"), int):
+        raise AnsibleFilterError(f"The Lima instance of the profile {profile} gives no memory and CPU count in its lima.yaml: {record!r}.")
+    return record
+
+
+def cluster_colima_budget(listing: Any, profile: Any, memory: Any, cpus: Any, host_cpus: Any, tart: Any) -> dict[str, Any]:
+    """Hold the node VM beside a Tart runner to what the host can give both: its memory, as set or as the profile has it, within what cluster_colima_memory found the host can spare, and its CPUs, as set or as the profile has it, with the Tart runner's within the host's own. Two VMs whose CPUs together are more than the host's leave each to be descheduled whenever the other is busy, and a node VM descheduled for longer than etcd's heartbeat loses its peers.
+
+    :param listing: what files/colima_vm.pl printed for the profile, as cluster_colima_resize takes it. :param profile: the Colima profile. :param memory: what cluster_colima_memory gave. :param cpus: github_runner_cluster_colima_cpus, or empty to keep the profile's own. :param host_cpus: ansible_facts['processor_vcpus'], the host's logical CPUs. :param tart: what cluster_colima_tart gave; without a Tart runner nothing is checked.
+    :returns: ``{"memory_gib": <the VM's memory once sized>, "cpus": <its CPUs once sized>, "available_gib": ..., "available_cpus": ...}``, or ``{}`` without a Tart runner.
+    :raises AnsibleFilterError: naming the figures, if the VM would have more memory than the host can spare or more CPUs than the host's less the Tart runner's.
+    """
+    if not tart["present"]:
+        return {}
+    record = _vm_record(listing, profile)
+    wanted_cpus = _size(CPUS_VARIABLE, cpus)
+    if isinstance(host_cpus, bool) or not isinstance(host_cpus, (int, str)) or not WHOLE_NUMBER.match(str(host_cpus)):
+        raise AnsibleFilterError(f"{HOST_CPUS_FACT} must give the host's logical CPUs to size the Colima VM beside a Tart runner, not {host_cpus!r}.")
+    vm_gib = Decimal(memory["memory_gib"]) if memory["memory_gib"] is not None else Decimal(record["memory"]) / BYTES_PER_GIB
+    vm_cpus = wanted_cpus if wanted_cpus is not None else record["cpus"]
+    available_gib = Decimal(str(memory["available_gib"]))
+    available_cpus = int(host_cpus) - tart["cpus"]
+    problems = []
+    if vm_gib > available_gib:
+        problems.append(f"its memory, {_number(vm_gib)} GiB ({'set by ' + MEMORY_VARIABLE if memory['memory_gib'] is not None else 'as the profile has it'}), is more than the {_number(available_gib)} GiB the host can spare beside the Tart runner's {_number(Decimal(str(tart['memory_gib'])))} GiB")
+    if vm_cpus > available_cpus:
+        problems.append(f"its {vm_cpus} CPUs ({'set by ' + CPUS_VARIABLE if wanted_cpus is not None else 'as the profile has them'}) and the Tart runner's {tart['cpus']} ({TART_PREFIX}slots times {TART_PREFIX}cpu) are more than the host's {int(host_cpus)}")
+    if problems:
+        raise AnsibleFilterError(
+            f"The Colima VM of the profile {profile} does not fit beside this host's Tart runner: {'; and '.join(problems)}. "
+            f"Lower {MEMORY_VARIABLE} or {CPUS_VARIABLE}, or the Tart runner's slots or size."
+        )
+    return {"memory_gib": _number(vm_gib), "cpus": vm_cpus, "available_gib": _number(available_gib), "available_cpus": available_cpus}
 
 
 def _gib(memory: int) -> str:
@@ -110,15 +183,7 @@ def cluster_colima_resize(listing: Any, profile: Any, memory_gib: Any, cpus: Any
     :param listing: what files/colima_vm.pl printed for the profile, in the shape `colima list --profile <profile> --json` prints: one JSON document per profile and line, with ``name``, ``cpus`` and ``memory`` (bytes), read from the instance's lima.yaml. It is the VM Lima runs, which a `colima start` given new sizes while the profile runs does not change (it writes them to the profile's configuration and leaves the VM as it is), so a size already written there but not applied still counts as a change. :param profile: the Colima profile. :param memory_gib: github_runner_cluster_colima_memory_gib, as cluster_colima_size takes it. :param cpus: github_runner_cluster_colima_cpus, likewise. :returns: ``{"changes": [...], "arguments": [...]}``: a sentence part for each size that differs, empty when the VM already has every size set, and the `colima start` arguments of cluster_colima_size. :raises AnsibleFilterError: if a size is not valid, the listing is not JSON, it does not name the profile, or it gives no memory and CPU count.
     """
     wanted = cluster_colima_size(memory_gib, cpus)
-    try:
-        records = [json.loads(line) for line in str(listing).splitlines() if line.strip()]
-    except ValueError as error:
-        raise AnsibleFilterError(f"The reading of the Colima VM (files/colima_vm.pl) printed something that is not JSON: {error}") from error
-    record = next((item for item in records if isinstance(item, dict) and item.get("name") == profile), None)
-    if record is None:
-        raise AnsibleFilterError(f"Colima has no Lima instance for the profile {profile}, so its size cannot be read (the reading named {', '.join(str(item.get('name')) for item in records if isinstance(item, dict)) or 'none'}).")
-    if not isinstance(record.get("memory"), int) or not isinstance(record.get("cpus"), int):
-        raise AnsibleFilterError(f"The Lima instance of the profile {profile} gives no memory and CPU count in its lima.yaml: {record!r}.")
+    record = _vm_record(listing, profile)
     changes: list[str] = []
     if wanted["memory_gib"] is not None and record["memory"] != wanted["memory_gib"] * BYTES_PER_GIB:
         changes.append(f"memory from {_gib(record['memory'])} GiB to {wanted['memory_gib']} GiB")
@@ -222,4 +287,4 @@ class FilterModule:
 
     def filters(self) -> dict[str, Any]:
         """Return the filters this plugin provides."""
-        return {"cluster_colima_memory": cluster_colima_memory, "cluster_colima_size": cluster_colima_size, "cluster_colima_resize": cluster_colima_resize, "cluster_colima_storage": cluster_colima_storage}
+        return {"cluster_colima_memory": cluster_colima_memory, "cluster_colima_tart": cluster_colima_tart, "cluster_colima_budget": cluster_colima_budget, "cluster_colima_size": cluster_colima_size, "cluster_colima_resize": cluster_colima_resize, "cluster_colima_storage": cluster_colima_storage}

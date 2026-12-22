@@ -13,6 +13,7 @@ from fleet_role_support import (
     ACTUATOR_CONFIGMAP,
     CONTROLLER_ENV,
     COOLDOWN_SECONDS,
+    ELECTION_TIMEOUT_MS,
     LEASE_SECONDS,
     LEVEL_LABEL,
     NAMESPACE,
@@ -621,6 +622,23 @@ class OutgoingTest(SwapCase):
         self.assertEqual([w for w in self.writes() if w[0] == "drain"], [])
         self.assertEqual(self.annotations(OUT)[STEP_ANNOTATION], "step-down")
         self.assertEqual(self.labels(OUT)[LEVEL_LABEL], "etcd-only")
+
+    def test_an_outgoing_voter_every_other_voter_cannot_reach_is_cordoned_though_it_says_it_is_ready(self) -> None:
+        # Its kubelet's last word was Ready and its probe has gone silent; the others' connects to it all time out, so the gates do not wait on its report.
+        self.at_candidate_uncordoned()
+        self.hosts[2].stale_by = 10 * SAMPLE_SECONDS
+        for host in self.hosts[:2] + self.hosts[3:]:
+            host.tcp = {peer.name: (ELECTION_TIMEOUT_MS if peer.name == OUT else 5.0) for peer in self.hosts if peer.name != host.name}
+        self.ok_pass()
+        self.assertTrue(self.cordoned(OUT))
+        self.assertEqual(self.swap()["step"], "evict")
+
+    def test_an_outgoing_voter_that_is_silent_and_reachable_holds_the_gates(self) -> None:
+        self.at_candidate_uncordoned()
+        self.hosts[2].stale_by = 10 * SAMPLE_SECONDS
+        self.ok_pass()
+        self.assertFalse(self.cordoned(OUT))
+        self.assertEqual(self.changes(), [])
 
     def test_the_removal_is_asked_once_the_actuator_reports_the_step_down_done(self) -> None:
         self.at_step_down_asked()

@@ -648,6 +648,68 @@ class GateTest(ControllerCase):
         self.assertIn(f"2 hosts are eligible, fewer than the target {TARGET}", status["decision"]["because"])
 
 
+class CutOffTest(ControllerCase):
+    """A voter whose host is starved: every other voter's connects to it time out, and its own probe stops reporting, since its calls to the API time out too."""
+
+    def starved(self, voter: str = "a", **changes: dict[str, Any]) -> list[Host]:
+        """The healthy fleet with `voter` cut off: no fresh report of its own, not Ready, and every connect to it from another host taking the election timeout."""
+        names = ["a", "b", "c", "d"]
+        cut = {voter: {"stale_by": STALE_AFTER_SAMPLES * SAMPLE_SECONDS + 30, "ready": False}}
+        for name in names:
+            if name != voter:
+                cut[name] = {"tcp": {peer: (ELECTION_TIMEOUT_MS if peer == voter else 5.0) for peer in names if peer != name}}
+        for name, fields in changes.items():
+            cut[name] = {**cut.get(name, {}), **fields}
+        return healthy(**cut)
+
+    def test_a_voter_every_other_voter_cannot_reach_is_unfit_on_their_readings_and_swapped_out(self) -> None:
+        status = self.pass_(self.starved())
+        self.assertEqual(status["hosts"]["a"]["verdict"], "unfit")
+        self.assertIn("every other voter's connects to it timed out in the tail of a whole window (b, c)", status["hosts"]["a"]["reasons"])
+        self.assertEqual(status["hosts"]["a"]["attributed_to"], ["a"])
+        self.assertEqual(status["decision"]["action"], "swap", status["decision"])
+        self.assertEqual(status["decision"]["swap"], {"out": "a", "in": "d"})
+
+    def test_the_gates_leave_out_only_the_cut_off_voter_that_is_to_go(self) -> None:
+        status = self.pass_(self.starved())
+        self.assertEqual(status["gates"], [])
+        held = self.pass_(self.starved(b={"level": "etcd-only"}))
+        self.assertEqual(held["decision"]["action"], "none")
+        self.assertEqual(held["decision"]["because"], ["voter b is at regrade level etcd-only, below full"])
+
+    def test_one_voter_alone_failing_to_reach_another_does_not_cut_it_off(self) -> None:
+        # b's connects to a time out and c's do not: a slow link between a and b, not a host cut off, and a's silence holds the swap as before.
+        status = self.pass_(self.starved(c={"tcp": 5.0}))
+        self.assertEqual(status["hosts"]["a"]["verdict"], "unknown")
+        self.assertEqual(status["decision"]["action"], "none")
+        self.assertIn(f"voter a has no probe report in the last {STALE_AFTER_SAMPLES * SAMPLE_SECONDS} s", status["blocks"])
+
+    def test_one_timed_out_connect_in_a_window_is_not_a_voter_cut_off(self) -> None:
+        once = [5.0] * (WINDOW_SAMPLES - 1) + [ELECTION_TIMEOUT_MS]
+        status = self.pass_(self.starved(b={"tcp": {"a": once, "c": 5.0, "d": 5.0}}, c={"tcp": {"a": once, "b": 5.0, "d": 5.0}}))
+        self.assertEqual(status["hosts"]["a"]["verdict"], "unknown")
+        self.assertEqual(status["decision"]["action"], "none")
+
+    def test_a_window_of_readings_short_of_full_does_not_cut_a_voter_off(self) -> None:
+        status = self.pass_(self.starved(b={"samples": WINDOW_SAMPLES - 1}))
+        self.assertNotEqual(status["hosts"]["a"]["verdict"], "unfit")
+        self.assertEqual(status["decision"]["action"], "none")
+
+    def test_a_cut_off_voter_that_is_pinned_or_not_eligible_is_not_swapped_and_the_gates_hold_it(self) -> None:
+        for fields in ({"pinned": True}, {"eligible": False}):
+            with self.subTest(fields=fields):
+                status = self.pass_(self.starved(a=fields))
+                self.assertEqual(status["hosts"]["a"]["verdict"], "unfit")
+                self.assertEqual(status["decision"]["action"], "none")
+                self.assertIn("voter a is not Ready", status["blocks"])
+
+    def test_a_cut_off_voter_is_not_swapped_with_no_eligible_standby(self) -> None:
+        status = self.pass_(self.starved(d={"eligible": False}))
+        self.assertEqual(status["hosts"]["a"]["verdict"], "unfit")
+        self.assertEqual(status["decision"]["action"], "none")
+        self.assertIsNone(status["decision"]["swap"])
+
+
 class SizeTest(ControllerCase):
     # The probes' entries together can fill a ConfigMap, a mebibyte, and no one argument to a process may pass 128 KiB on Linux (the stand-in jq of tests/unit/fleet_role_support.py refuses one here).
     CONFIGMAP_LIMIT_BYTES = 1024 * 1024

@@ -150,12 +150,13 @@ read_state() {
   gather_swap_inputs
 }
 
-# The decision program over the Nodes and probes, told how many voters to expect and which voter a swap is taking out.
+# The decision program over the Nodes and probes, told how many voters to expect, which voter a swap need not hold to its own health and which voter a swap is taking out.
 decide() {
-  local expected ignored
+  local expected ignored outgoing
   expected=$(jq -r '.expected_voters' <<< "$swap_json")
   ignored=$(jq -c '.ignored_voters' <<< "$swap_json")
-  decision_config=$(jq -c --argjson expected "$expected" --argjson ignored "$ignored" '. + {expected_voters: $expected, ignored_voters: $ignored}' <<< "$config")
+  outgoing=$(jq -c '.outgoing' <<< "$swap_json")
+  decision_config=$(jq -c --argjson expected "$expected" --argjson ignored "$ignored" --argjson outgoing "$outgoing" '. + {expected_voters: $expected, ignored_voters: $ignored, outgoing_voter: $outgoing}' <<< "$config")
   result="$(jq -n -L "$modules" --argjson config "$decision_config" --slurpfile nodes_file "$work/nodes.json" --slurpfile probes_file "$work/probes.json" --slurpfile previous_file "$work/previous.json" -f "$modules/fleet-role.jq")"
   echo "$result" > "$work/result.json"
 }
