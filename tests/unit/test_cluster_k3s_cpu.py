@@ -1,4 +1,4 @@
-"""Tests for the CPU a Compose server's k3s keeps ahead of the runner pods on its own node: the defaults and their argument specs, the checks in tasks/k3s_cpu.yml (run through the role with tests/cluster_versions/checks.yml), the server's .env, the Compose file, the kubelet argument node-entrypoint.sh passes to k3s, and the cgroup it starts k3s in."""
+"""Tests for the CPU a Compose server's k3s keeps ahead of the runner pods on its own node: the defaults and their argument specs, the checks in tasks/k3s_reserved.yml (run through the role with tests/cluster_versions/checks.yml), the server's .env, the Compose file, the kubelet argument node-entrypoint.sh passes to k3s, and the cgroup it starts k3s in."""
 
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ class RoleTest(unittest.TestCase):
         """Run the k3s CPU checks on one host, with ``variables`` as host variables."""
         inventory = self.work / "inventory.yml"
         inventory.write_text(yaml.safe_dump({"all": {"children": {"github_runner_cluster": {"hosts": {"node1": variables}}}}}))
-        args = [ANSIBLE_PLAYBOOK, "-i", str(inventory), str(ROOT / "tests" / "cluster_versions" / "checks.yml"), "-e", "check_tasks=k3s_cpu"]
+        args = [ANSIBLE_PLAYBOOK, "-i", str(inventory), str(ROOT / "tests" / "cluster_versions" / "checks.yml"), "-e", "check_tasks=k3s_reserved"]
         return subprocess.run(args, capture_output=True, text=True, check=False, env=ansible_env(), cwd=self.work)
 
     def test_the_defaults_pass(self) -> None:

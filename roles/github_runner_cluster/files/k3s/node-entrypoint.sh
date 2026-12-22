@@ -70,11 +70,21 @@ set_api_port_flags() {
 }
 set_api_port_flags
 
-# Sets kube_reserved_flags from K3S_KUBE_RESERVED_CPU (github_runner_cluster_k3s_kube_reserved_cpu), for the server only: --kubelet-arg=kube-reserved=cpu=<millicores>, which keeps that CPU out of the node's allocatable so the scheduler does not promise pods the CPU enter_k3s_cgroup's weight gives k3s first. Empty passes nothing. The kubelet enforces allocatable only on the pods' cgroup (its enforce-node-allocatable default, pods), so this is accounting and the weight is the protection.
+# Sets kube_reserved_flags from K3S_KUBE_RESERVED_CPU, K3S_KUBE_RESERVED_MEMORY and K3S_SYSTEM_RESERVED_MEMORY (github_runner_cluster_k3s_kube_reserved_cpu, github_runner_cluster_k3s_kube_reserved_memory and github_runner_cluster_k3s_system_reserved_memory), for the server only: one --kubelet-arg=kube-reserved=cpu=<millicores>,memory=<quantity> with whichever is set, since the kubelet takes the whole kube-reserved map from the last flag naming it, and --kubelet-arg=system-reserved=memory=<quantity>. Each keeps its amount out of the node's allocatable, so the scheduler admits only the pods that fit beside k3s and what shares the VM. The kubelet enforces allocatable only on the pods' cgroup (its enforce-node-allocatable default, pods): the CPU is then accounting, with enter_k3s_cgroup's weight the protection, while the memory lowers kubepods' memory.max, so the pods together cannot take the reserved memory from k3s. Empty passes nothing.
 set_kube_reserved_flags() {
   kube_reserved_flags=""
+  kube_reserved=""
   if [ -n "${K3S_KUBE_RESERVED_CPU:-}" ]; then
-    kube_reserved_flags="--kubelet-arg=kube-reserved=cpu=$K3S_KUBE_RESERVED_CPU"
+    kube_reserved="cpu=$K3S_KUBE_RESERVED_CPU"
+  fi
+  if [ -n "${K3S_KUBE_RESERVED_MEMORY:-}" ]; then
+    kube_reserved="${kube_reserved:+$kube_reserved,}memory=$K3S_KUBE_RESERVED_MEMORY"
+  fi
+  if [ -n "$kube_reserved" ]; then
+    kube_reserved_flags="--kubelet-arg=kube-reserved=$kube_reserved"
+  fi
+  if [ -n "${K3S_SYSTEM_RESERVED_MEMORY:-}" ]; then
+    kube_reserved_flags="${kube_reserved_flags:+$kube_reserved_flags }--kubelet-arg=system-reserved=memory=$K3S_SYSTEM_RESERVED_MEMORY"
   fi
 }
 set_kube_reserved_flags

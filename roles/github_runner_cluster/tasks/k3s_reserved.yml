@@ -1,5 +1,5 @@
 ---
-# Checks the CPU a Compose server keeps for k3s (github_runner_cluster_k3s_cpu_weight, github_runner_cluster_k3s_kube_reserved_cpu; see their defaults) before the role changes anything on the host. The main entry point's argument specs check their types; these check their ranges, which argument specs cannot express, and run on their own through tests/cluster_versions/checks.yml. A value k3s or the kernel would refuse would otherwise surface only as a server that does not start after its container was recreated.
+# Checks the CPU a Compose server keeps for k3s (github_runner_cluster_k3s_cpu_weight, github_runner_cluster_k3s_kube_reserved_cpu) and the memory a server keeps for k3s and what shares its machine (github_runner_cluster_k3s_kube_reserved_memory, github_runner_cluster_k3s_system_reserved_memory; see their defaults) before the role changes anything on the host. The main entry point's argument specs check their types; these check their ranges, which argument specs cannot express, and run on their own through tests/cluster_versions/checks.yml. A value k3s or the kernel would refuse would otherwise surface only as a server that does not start after its container was recreated.
 
 - name: Fail if the k3s cgroup's CPU weight is outside cgroup v2's range
   ansible.builtin.assert:
@@ -19,3 +19,15 @@
       github_runner_cluster_k3s_kube_reserved_cpu is '{{ github_runner_cluster_k3s_kube_reserved_cpu }}'; it must be a positive whole number of millicores,
       such as 300m, or empty for no reservation. Nothing was changed.
   when: github_runner_cluster_k3s_kube_reserved_cpu | string | length > 0
+
+- name: Fail if a memory the kubelet reserves is not a Kubernetes quantity in Ki, Mi or Gi
+  ansible.builtin.assert:
+    that: (item.value | string) is match('^[1-9][0-9]*(Ki|Mi|Gi)\\Z')
+    quiet: true
+    fail_msg: >-
+      {{ item.key }} is '{{ item.value }}'; it must be a positive whole number of Ki, Mi or Gi, such as 1613Mi,
+      or empty for no reservation. Nothing was changed.
+  loop: "{{ {'github_runner_cluster_k3s_kube_reserved_memory': github_runner_cluster_k3s_kube_reserved_memory, 'github_runner_cluster_k3s_system_reserved_memory': github_runner_cluster_k3s_system_reserved_memory} | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  when: item.value | string | length > 0

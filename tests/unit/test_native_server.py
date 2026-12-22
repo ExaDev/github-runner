@@ -29,6 +29,7 @@ class NativeServerTest(NativeRoleHarness):
             "tls-san": [f"laptop.{DOMAIN}"],
             "etcd-arg": ["heartbeat-interval=500", "election-timeout=5000"],
             "resolv-conf": str(self.paths["github_runner_cluster_native_run_dir"] / "github-runner-k3s-server" / "resolv.conf"),
+            "kubelet-arg": ["kube-reserved=memory=1613Mi"],
         })
         self.assertEqual(yaml.safe_load(self.file(config_dir, "server.yaml.d/10-join.yaml").read_text()), {"cluster-init": True})
         for name in ("server.yaml", "server.yaml.d/10-join.yaml"):
