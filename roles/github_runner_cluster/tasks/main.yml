@@ -235,15 +235,15 @@
       # A host whose recorded role became agent may still run the service it ran as a server.
       ansible.builtin.include_tasks: regrade_service.yml
 
-    - name: Check the runtime and this node's container are up
-      ansible.builtin.include_tasks: end_checks.yml
-      when: ansible_facts['system'] == 'Darwin'
-
     - name: Run the role actuator's service on an eligible agent, which the role controller may promote, or remove it
       ansible.builtin.include_tasks: role_actuator.yml
 
     - name: Remove what earlier versions bind-mounted from the project directory, once no container mounts it
       ansible.builtin.include_tasks: host_share_retire.yml
+
+    - name: Check the runtime and this node's container are up
+      ansible.builtin.include_tasks: end_checks.yml
+      when: ansible_facts['system'] == 'Darwin'
 
     - name: End the role here, since an agent host has no API of its own to wait on
       ansible.builtin.meta: end_role

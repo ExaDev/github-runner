@@ -36,8 +36,9 @@
   <true/>
   <key>AbandonProcessGroup</key>
   <true/>
+  <!-- Everything this job starts keeps its ProcessType for life: the VM, Lima's host agent and the network bridge (socket_vmnet) that carries every frame into the VM, etcd's heartbeats among them. Background confines them to the darwin background tier, which on Apple silicon runs only on the efficiency cores, and Standard still clamps them to the utility quality of service; Interactive applies no resource limits (launchd.plist(5)). A VM already running keeps the tier it started in until it is restarted. -->
   <key>ProcessType</key>
-  <string>Background</string>
+  <string>Interactive</string>
   <key>StandardOutPath</key>
   <string>{{ ansible_facts['env']['HOME'] | e }}/Library/Logs/{{ github_runner_cluster_runtime_launchd_label | e }}.log</string>
   <key>StandardErrorPath</key>

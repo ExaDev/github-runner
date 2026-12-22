@@ -1,4 +1,4 @@
-"""What the tests of the cluster role's runtime tasks share: the paths and values they read, the stand-in for docker, colima, launchctl, plutil, sudo and ps, and the fixture that runs the role against it."""
+"""What the tests of the cluster role's runtime tasks share: the paths and values they read, the stand-in for docker, colima, launchctl, plutil, sudo, ps and taskinfo, and the fixture that runs the role against it."""
 
 from __future__ import annotations
 
@@ -37,14 +37,14 @@ I386_OFF = f"test ! -e {I386_ENTRY} || echo 0 | sudo tee {I386_ENTRY} > /dev/nul
 # How a command run in the Colima VM appears in calls.log: from a throwaway container, through the Docker daemon in the VM (github_runner_cluster_colima_vm_command), never through colima ssh.
 GUEST = r"\S+ docker run --rm --interactive --privileged --pid=host busybox:1\.37 nsenter -t 1 -m -u -n -i -- "
 # The calls that only read: what a second run with nothing to change may make.
-READS = r"\S+ (docker (info|ps|context inspect)|launchctl print|docker run .* nsenter -t 1 -m -u -n -i -- (cat|test|uname|sysctl -n|systemctl is-active|dpkg-query) )"
+READS = r"\S+ (docker (info|ps|context inspect)|launchctl print|ps -axww|taskinfo|docker run .* nsenter -t 1 -m -u -n -i -- (cat|test|uname|sysctl -n|systemctl is-active|dpkg-query) )"
 
 
 def ansible_env() -> dict[str, str]:
     return {**os.environ, "ANSIBLE_COLLECTIONS_PATH": str(ROOT / "playbooks" / "collections"), "ANSIBLE_LOCALHOST_WARNING": "false", "ANSIBLE_INVENTORY_UNPARSED_WARNING": "false", "ANSIBLE_RETRY_FILES_ENABLED": "false"}
 
 
-# Stands in for docker, colima, launchctl, plutil and sudo, which are all this one script under five names. State is files in $RUNTIME_STUB: runtime-up (the Docker daemon answers), colima-listed-running (the profile's VM runs, mirrored to its Lima instance under the Colima home, $COLIMA_HOME or $RUNTIME_HOME/.colima: vz.pid naming the live process $RUNTIME_VM_PID while it runs, and a lima.yaml), session (the user has a login session), loaded (the agent is loaded in it), daemon-loaded (the daemon is loaded into the system domain, which only root can change; the watchdog's and the VM priority daemon's flags carry a watchdog- or vm-priority- prefix), <container>.state (what docker ps prints), colima-start-fails; every call is appended to calls.log with the Docker context it ran with. `colima list` and `colima status` hang, and so does `colima ssh` for anything but the probe `true`, as they do while the VM's Lima host agent does not answer: the role reads the profile from its instance files and runs commands in the VM through `docker run ... nsenter ... --`, which reaches the VM while its Docker daemon answers. The Colima VM is the directory vm in $RUNTIME_STUB: its files are under vm/files, /proc/sys/net/bridge exists under vm/files only while br_netfilter is loaded, and a sysctl is the file vm/sysctl/<key> (a bridge key reads 1 once the module is loaded, as the kernel's default, unless the file says otherwise).
+# Stands in for docker, colima, launchctl, plutil, sudo, ps and taskinfo, which are all this one script under seven names. State is files in $RUNTIME_STUB: runtime-up (the Docker daemon answers), colima-listed-running (the profile's VM runs, mirrored to its Lima instance under the Colima home, $COLIMA_HOME or $RUNTIME_HOME/.colima: vz.pid naming the live process $RUNTIME_VM_PID while it runs, and a lima.yaml), session (the user has a login session), loaded (the agent is loaded in it), daemon-loaded (the daemon is loaded into the system domain, which only root can change; the watchdog's and the VM priority daemon's flags carry a watchdog- or vm-priority- prefix), <container>.state (what docker ps prints), colima-start-fails; every call is appended to calls.log with the Docker context it ran with. `colima list` and `colima status` hang, and so does `colima ssh` for anything but the probe `true`, as they do while the VM's Lima host agent does not answer: the role reads the profile from its instance files and runs commands in the VM through `docker run ... nsenter ... --`, which reaches the VM while its Docker daemon answers. The Colima VM is the directory vm in $RUNTIME_STUB: its files are under vm/files, /proc/sys/net/bridge exists under vm/files only while br_netfilter is loaded, and a sysctl is the file vm/sysctl/<key> (a bridge key reads 1 once the module is loaded, as the kernel's default, unless the file says otherwise).
 STUB = """#!{python}
 import os, sys
 stub = os.environ["RUNTIME_STUB"]
@@ -238,6 +238,12 @@ elif name == "ps" and args[:2] == ["-axww", "-o"]:
     if exists("processes"):
         for line in open(os.path.join(stub, "processes")):
             print(line.strip() if args[2] == "pid=,args=" else line.strip().split(" ", 1)[1])
+elif name == "taskinfo":
+    # A process's policy as taskinfo reports it, from the file taskinfo-<pid>, which only root may read.
+    need_root()
+    if not exists("taskinfo-" + args[0]):
+        sys.exit("pid " + args[0] + " no longer active, skipping")
+    print(open(os.path.join(stub, "taskinfo-" + args[0])).read(), end="")
 elif name == "ps":
     # The host agent as ps shows it, from the file agent-ps ("<elapsed> <command>"); a pid that is not running prints nothing and fails.
     if not exists("agent-ps"):
@@ -271,13 +277,13 @@ else:
 
 
 def failed_task(stdout: str) -> str | None:
-    """Return the name of the task whose header last precedes a "fatal:" line in ansible-playbook's output, or None when nothing failed."""
+    """Return the name of the task whose header last precedes a "fatal:" line, or a "failed:" line (a looped task's failed item), in ansible-playbook's output, or None when nothing failed."""
     task = None
     for line in stdout.splitlines():
         header = re.match(r"TASK \[(?:[^:\]]+ : )?(.*)\] \*+$", line)
         if header:
             task = header.group(1)
-        elif line.startswith("fatal: "):
+        elif line.startswith(("fatal: ", "failed: ")):
             return task
     return None
 
@@ -297,7 +303,7 @@ class RoleFixture(unittest.TestCase):
         self.bin.mkdir()
         # A Colima home a host names with github_runner_cluster_colima_home, away from the one its Docker context points at; writable, since the stand-in keeps the profile's Lima instance there.
         self.elsewhere = str(self.work / "elsewhere")
-        for name in ("docker", "colima", "launchctl", "plutil", "sudo", "ps"):
+        for name in ("docker", "colima", "launchctl", "plutil", "sudo", "ps", "taskinfo"):
             tool = self.bin / name
             tool.write_text(STUB.format(python=sys.executable))
             tool.chmod(0o755)

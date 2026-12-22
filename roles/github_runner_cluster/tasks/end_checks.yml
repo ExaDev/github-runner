@@ -32,3 +32,10 @@
     - github_runner_cluster_runtime_up | bool
     - github_runner_cluster_node_container_state.stdout | trim != 'running'
     - not ansible_check_mode
+
+- name: Fail while the Colima profile's network bridge runs in the background tier
+  # Last, so that the node is configured and its container checked before a bridge only the owner's restart can move fails the run. See tasks/runtime_vmnet_tier.yml.
+  ansible.builtin.include_tasks: runtime_vmnet_tier.yml
+  when:
+    - github_runner_cluster_effective_runtime.kind == 'colima'
+    - github_runner_cluster_runtime_up | bool
