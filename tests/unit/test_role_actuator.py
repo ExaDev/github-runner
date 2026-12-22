@@ -939,6 +939,43 @@ class DockerApiAndSnapshotTest(DockerActuatorHarness):
         self.assertEqual(self.role_file.read_text(), "agent")
         self.assertFalse(any(" kubectl " in call for call in (self.docker / "calls").read_text().splitlines()))
 
+    def removed_and_idling(self) -> None:
+        """A server removed while it was down, after its restart: k3s's tombstone in the datastore, the role file still naming the server, and the container idling with no Tailscale, so this host has no way to the API."""
+        self.running_as("server")
+        (self.data / "server" / "db" / "etcd" / "tombstone").write_text("")
+        self.docker_call("restart", SERVER_CONTAINER)
+        self.assertEqual(self.container_state(SERVER_CONTAINER), "running")
+        self.assertFalse((self.docker / "containers" / SERVER_CONTAINER / "tailscale").exists())
+
+    def test_the_watcher_finishes_a_removed_server_that_has_no_way_to_the_api(self) -> None:
+        self.removed_and_idling()
+        process = subprocess.Popen(["bash", str(self.lib / "fleet-role-actuator.sh"), "watch"], env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        # The watcher looks every 2 s, and the finish takes a few calls of the stand-in docker.
+        deadline = time.monotonic() + 60
+        while self.container_state(AGENT_CONTAINER) != "running" and time.monotonic() < deadline:
+            time.sleep(0.2)
+        self.assertEqual(self.container_state(AGENT_CONTAINER), "running")
+        self.assertEqual(self.role_file.read_text(), "agent")
+        self.assertEqual(self.container_state(SERVER_CONTAINER), "exited")
+        self.assertTrue((self.data / "server" / "db.demoted").is_dir())
+        self.assertFalse((self.data / "server" / "db").exists())
+        self.assert_identity_in("agent")
+
+    def test_the_watcher_leaves_a_server_with_no_tombstone_alone_while_it_has_no_way_to_the_api(self) -> None:
+        self.running_as("server")
+        self.docker_call("stop", SERVER_CONTAINER)
+        process = subprocess.Popen(["bash", str(self.lib / "fleet-role-actuator.sh"), "watch"], env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        # Three of the watcher's looks, 2 s apart.
+        time.sleep(6)
+        self.assertIsNone(process.poll())
+        self.assertEqual(self.role_file.read_text(), "server")
+        self.assertTrue((self.data / "server" / "db").is_dir())
+        self.assertNotEqual(self.container_state(AGENT_CONTAINER), "running")
+
     def test_a_voter_takes_the_snapshot_in_its_server_container(self) -> None:
         self.running_as("server")
         self.hold_lease()
