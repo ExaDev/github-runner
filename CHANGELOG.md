@@ -1,3 +1,17 @@
+## [3.21.0](https://github.com/ExaDev/github-runner/compare/v3.20.2...v3.21.0) (2026-12-22)
+
+### Features
+
+* **cluster:** keep CPU for a Compose server's k3s ahead of its pods ([b9c3a84](https://github.com/ExaDev/github-runner/commit/b9c3a84b8504b43ec8d758203ff78bd58b1e40f3)), closes [#328](https://github.com/ExaDev/github-runner/issues/328)
+
+### Bug Fixes
+
+* **cluster:** start a server without a CPU weight as before ([656ed5b](https://github.com/ExaDev/github-runner/commit/656ed5bf23cfd3fc64263883702d395875f22db3))
+
+### Tests
+
+* **cluster:** let the main argument spec declare the two Compose CPU variables ([17cf5b3](https://github.com/ExaDev/github-runner/commit/17cf5b3bf66d4930866e02cbc452d66a3f549890))
+
 ## [3.20.2](https://github.com/ExaDev/github-runner/compare/v3.20.1...v3.20.2) (2026-12-22)
 
 ### Bug Fixes
