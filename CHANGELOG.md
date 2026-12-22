@@ -1,3 +1,9 @@
+## [3.22.2](https://github.com/ExaDev/github-runner/compare/v3.22.1...v3.22.2) (2026-12-22)
+
+### Bug Fixes
+
+* **cluster:** read Colima VM state without the colima CLI ([4dac815](https://github.com/ExaDev/github-runner/commit/4dac815341a689aa86600449fde380fb9f3b76e1))
+
 ## [3.22.1](https://github.com/ExaDev/github-runner/compare/v3.22.0...v3.22.1) (2026-12-22)
 
 ### Bug Fixes
