@@ -5,7 +5,9 @@ from __future__ import annotations
 import os
 import plistlib
 import re
+import subprocess
 import unittest
+from pathlib import Path
 
 from runtime_autostart_support import READS, UID, RoleFixture, failed_task
 
@@ -96,7 +98,7 @@ class LaunchdJobTest(RoleFixture):
         result = self.run_node()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.changes()[before:], [f"colima-node launchctl bootout system/{self.LABEL}", f"colima-node launchctl bootstrap system {self.node_daemon}"])
-        self.assertIn("<string>start</string>", self.node_daemon.read_text())
+        self.assertEqual(plistlib.loads(self.node_daemon.read_bytes())["ProgramArguments"], ["/bin/bash", f"{self.home}/.local/share/exadev-github-runner/colima-start/colima-start.sh", "node"])
 
     def test_a_daemon_that_is_in_place_but_not_loaded_is_loaded(self) -> None:
         self.state("runtime-up")
@@ -224,7 +226,7 @@ class LaunchdJobTest(RoleFixture):
         result = self.run_role()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.changes()[before:], [f"colima launchctl bootout gui/{UID}/com.exadev.github-runner.colima.default", f"colima launchctl bootstrap gui/{UID} {self.plist}"])
-        self.assertIn("<string>start</string>", self.plist.read_text())
+        self.assertEqual(plistlib.loads(self.plist.read_bytes())["ProgramArguments"], ["/bin/bash", f"{self.home}/.local/share/exadev-github-runner/colima-start/colima-start.sh", "default"])
 
     def test_without_a_login_session_the_agent_is_installed_and_left_for_the_next_login(self) -> None:
         result = self.run_role()
@@ -356,6 +358,40 @@ class VmnetTierTest(RoleFixture):
         result = self.run_node()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.taskinfo_calls(), [])
+
+
+class RunningVmTest(RoleFixture):
+    """Applying the role to a Mac whose VM runs, set up by a release whose start job ran `colima start` itself: the job is replaced and loaded again, and the VM and its network bridge are left as they are."""
+
+    def test_the_new_start_job_replaces_the_old_one_and_neither_the_role_nor_the_job_touches_the_vm(self) -> None:
+        self.state("runtime-up")
+        self.assertEqual(self.run_node().returncode, 0)
+        # The earlier release's definition.
+        old = plistlib.loads(self.node_daemon.read_bytes())
+        new_arguments = old["ProgramArguments"]
+        old["ProgramArguments"] = ["/usr/bin/env", "colima", "start", "--profile", "node", "--activate=false"]
+        self.node_daemon.write_bytes(plistlib.dumps(old))
+        self.vm_running(Path(self.node_home))
+        os.rename(f"{self.node_home}/_lima/colima", f"{self.node_home}/_lima/colima-node")
+        bridges = self.work / "bridge-pids"
+        bridges.mkdir()
+        (bridges / "vmnet-node.pid").write_text("4242\n")
+        (self.stub / "processes").write_text(f"4242 /opt/colima/bin/socket_vmnet --pidfile {bridges}/vmnet-node.pid {self.node_home}/node/daemon/vmnet.sock\n")
+        (self.stub / "taskinfo-4242").write_text("\treq apptype: TASK_APPTYPE_DAEMON_INTERACTIVE\n\teff darwin BG: NO\n")
+        sudo = self.stub / "sudo.log"
+        before, sudo_before = len(self.calls()), len(sudo.read_text().splitlines())
+        result = self.run_node()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(plistlib.loads(self.node_daemon.read_bytes())["ProgramArguments"], new_arguments)
+        self.assertEqual([call for call in self.calls()[before:] if " colima " in f" {call.split(' ', 1)[1]} "], [])
+        # Loading the job runs it (RunAtLoad). With the VM running it goes straight to `colima start`, which does nothing to a running profile.
+        job = plistlib.loads(self.node_daemon.read_bytes())
+        env = {**job["EnvironmentVariables"], "RUNTIME_STUB": str(self.stub), "RUNTIME_PROFILE": "node", "RUNTIME_HOME": str(self.home), "RUNTIME_VM_PID": str(os.getpid()), "COLIMA_BRIDGE_PID_DIR": str(bridges), "DOCKER_CONFIG": str(self.work / "docker-config")}
+        before = len(self.calls())
+        ran = subprocess.run(job["ProgramArguments"], env=env, capture_output=True, text=True, check=False, timeout=60)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual([call for call in self.calls()[before:] if " ps " not in call], ["- colima start --profile node --activate=false"])
+        self.assertEqual([call for call in sudo.read_text().splitlines()[sudo_before:] if "pkill" in call], [])
 
 
 if __name__ == "__main__":

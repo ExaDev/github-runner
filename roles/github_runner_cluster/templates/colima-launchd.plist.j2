@@ -15,12 +15,9 @@
 {% endif %}
   <key>ProgramArguments</key>
   <array>
-    <string>/usr/bin/env</string>
-    <string>colima</string>
-    <string>start</string>
-    <string>--profile</string>
-    <string>{{ github_runner_cluster_effective_runtime.colima_profile | e }}</string>
-    <string>--activate=false</string>
+{% for argument in github_runner_cluster_runtime_start_command %}
+    <string>{{ argument | e }}</string>
+{% endfor %}
   </array>
   <key>EnvironmentVariables</key>
   <dict>
