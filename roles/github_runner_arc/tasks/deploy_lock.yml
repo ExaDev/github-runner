@@ -1,0 +1,32 @@
+---
+# Takes or gives back the deploy lock (files/deploy-lock.sh), with github_runner_arc_deploy_lock_action set to take or release by main.yml. Every run of the role that changes the cluster holds it, whoever started the run: an operator's playbook or the in-cluster reconciler (whose pod reaches the API through its ServiceAccount, as the empty kubeconfig leaves it). A run in check mode changes nothing and takes no lock, so it can run beside an apply.
+
+- name: "Deploy lock: take it"
+  ansible.builtin.script:
+    cmd: >-
+      deploy-lock.sh take {{ github_runner_arc_deploy_lock_namespace | quote }} {{ github_runner_arc_deploy_lock_name | quote }}
+      {{ github_runner_arc_deploy_lock_seconds | int }}
+  environment: "{{ {'KUBECONFIG': github_runner_arc_kubeconfig_path} if github_runner_arc_kubeconfig_path | length > 0 else {} }}"
+  register: github_runner_arc_deploy_lock_taken
+  changed_when: false
+  when:
+    - github_runner_arc_deploy_lock_action == 'take'
+    - not ansible_check_mode
+
+- name: "Deploy lock: record its holder"
+  ansible.builtin.set_fact:
+    github_runner_arc_deploy_lock_holder: "{{ github_runner_arc_deploy_lock_taken.stdout | trim }}"
+  when:
+    - github_runner_arc_deploy_lock_action == 'take'
+    - not ansible_check_mode
+
+- name: "Deploy lock: give it back"
+  ansible.builtin.script:
+    cmd: >-
+      deploy-lock.sh release {{ github_runner_arc_deploy_lock_namespace | quote }} {{ github_runner_arc_deploy_lock_name | quote }}
+      {{ github_runner_arc_deploy_lock_holder | quote }}
+  environment: "{{ {'KUBECONFIG': github_runner_arc_kubeconfig_path} if github_runner_arc_kubeconfig_path | length > 0 else {} }}"
+  changed_when: false
+  when:
+    - github_runner_arc_deploy_lock_action == 'release'
+    - github_runner_arc_deploy_lock_holder is defined

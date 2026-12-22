@@ -140,7 +140,10 @@ class RoleWiringTest(unittest.TestCase):
 
     def test_a_run_the_reconciler_started_never_touches_the_reconciler(self) -> None:
         tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
-        flat = [task for block in tasks for task in block.get("block", [block])]
+        def flatten(found: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            return [leaf for task in found for leaf in ([task] if "block" not in task else flatten(task["block"] + task.get("always", [])))]
+
+        flat = flatten(tasks)
         included = [task for task in flat if task.get("ansible.builtin.include_tasks") == "install_reconciler.yml"]
         self.assertEqual(len(included), 1)
         self.assertEqual(included[0]["when"], "not (github_runner_arc_reconciler_running | bool)")

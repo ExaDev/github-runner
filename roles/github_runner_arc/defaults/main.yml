@@ -247,6 +247,11 @@ github_runner_arc_role_controller_status_configmap: fleet-role-status
 # Where the probe writes its fdatasync reading on a node that is not a voter: a directory on the filesystem k3s keeps its data on, which the pod mounts from the node, created by the kubelet and owned by root.
 github_runner_arc_role_controller_data_dir: /var/lib/rancher/k3s/fleet-role-probe
 
+# The deploy lock (tasks/deploy_lock.yml, files/deploy-lock.sh): the Lease every run of the role holds while it changes the cluster, whoever started it, so an operator's run and the in-cluster reconciler's, or two operators', never apply at once; a run that finds it held fails before changing anything, naming the holder. A run in check mode takes none. A run that dies holding it blocks others until it expires after github_runner_arc_deploy_lock_seconds, which must therefore exceed the longest run (and, with the reconciler enabled, its github_runner_arc_reconciler_deadline_seconds); delete the Lease to free it sooner.
+github_runner_arc_deploy_lock_namespace: kube-system
+github_runner_arc_deploy_lock_name: github-runner-arc-deploy
+github_runner_arc_deploy_lock_seconds: 7200
+
 # The in-cluster reconciler (see docs/reconciler.md, tasks/install_reconciler.yml and scripts/reconcile.sh): a CronJob in the platform namespace that fetches github_runner_arc_reconciler_branch of the fleet's inventory repository, installs the collections its requirements file pins and runs its playbook as the inventory host github_runner_arc_reconciler_limit, through a ServiceAccount bound to cluster-admin, whenever the commit changes or github_runner_arc_reconciler_resync_seconds has passed, so a merge deploys without an operator's machine. Its ServiceAccount is bound to cluster-admin because the playbook installs CRDs, ClusterRoles, PriorityClasses and node labels, so whoever can merge to that branch can change the cluster. A run inside the reconciler never installs or removes the reconciler itself (github_runner_arc_reconciler_running), so its image and settings change only through an operator's run of the playbook. Off by default; false removes the CronJob, its ServiceAccount, binding and status ConfigMap.
 github_runner_arc_reconciler_enabled: false
 # Image the CronJob runs. Pulled without a pull Secret, so it must be public.
