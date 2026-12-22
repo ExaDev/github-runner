@@ -230,7 +230,7 @@ class EnvRenderTest(unittest.TestCase):
         self.assertIn("docker-compose.kubelet-config.yml", files)
         # The task reads the ceiling back from the .env it rendered with this expression's pattern.
         task = (ROLE / "tasks" / "colima_storage.yml").read_text()
-        pattern = re.search(r"regex_search\('([^']+)'", task)
+        pattern = re.search(r"regex_findall\('([^']+)'", task)
         assert pattern is not None
         match = re.search(pattern.group(1), "\n".join(lines))
         self.assertIsNotNone(match)
