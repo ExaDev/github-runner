@@ -129,7 +129,7 @@
     github_runner_arc_scale_set_values: "{{ github_runner_arc_runner_env_render['values'] }}"
 
 # The scope's label and the anti-affinity term that keeps the scope's runner pods apart on the nodes, across all of its scale sets (plugins/filter/arc.py's arc_runner_spread). Added to whatever affinity the values file and the placement set, so it may come after them in any order; last, beside the other additions. With github_runner_arc_runner_spread none the values are left exactly as rendered above.
-- name: Keep a scope's runner pods apart on the nodes for {{ profile.scope }} {{ profile.label }}
+- name: Keep a scope's runner pods apart on the nodes for {{ profile.label }}
   ansible.builtin.set_fact:
     github_runner_arc_runner_spread_render: >-
       {{
