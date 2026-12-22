@@ -111,7 +111,8 @@ FAKE_KUBECTL = textwrap.dedent(
             items.append({
                 "metadata": {"name": node["name"], "labels": dict(label.split("=", 1) for label in node["labels"])},
                 "spec": {"unschedulable": node.get("unschedulable", False), "taints": node.get("taints", [])},
-                "status": {"allocatable": node.get("allocatable", state["allocatable"]), "conditions": [{"type": "Ready", "status": node.get("ready", "True")}]},
+                # Capacity equals allocatable unless a node says otherwise, as on a kubelet that reserves nothing.
+                "status": {"allocatable": node.get("allocatable", state["allocatable"]), "capacity": node.get("capacity", node.get("allocatable", state["allocatable"])), "conditions": [{"type": "Ready", "status": node.get("ready", "True")}]},
             })
         sys.stdout.write(json.dumps({"items": items}))
         sys.exit(0)
@@ -918,6 +919,14 @@ class AutoscalerTest(unittest.TestCase):
         result = self.budget_poll(extra_env={"AUTOSCALER_NODE_MEMORY_RESERVE_MI": "0"})
         self.assertIn("budget=20480MiB derived_budget=20480MiB", result.stdout)
 
+    def test_memory_the_kubelet_already_reserves_is_not_reserved_again(self) -> None:
+        # e1's kubelet reserves 2Gi for k3s and the system, more than the 1536MiB reserve, so its 10Gi allocatable counts whole; e2's reserves nothing, so it counts 8704MiB.
+        reserved = {**self.BUDGET_NODES[0], "capacity": {"cpu": "64", "memory": "12Gi", "pods": "110"}}
+        self.assertIn("budget=18944MiB derived_budget=18944MiB", self.budget_poll(nodes=[reserved, *self.BUDGET_NODES[1:]]).stdout)
+        # Reserving 1Gi leaves 512MiB of the reserve to take from its allocatable.
+        partly = {**self.BUDGET_NODES[0], "capacity": {"cpu": "64", "memory": "11Gi", "pods": "110"}}
+        self.assertIn("budget=18432MiB derived_budget=18432MiB", self.budget_poll(nodes=[partly, *self.BUDGET_NODES[1:]]).stdout)
+
     def test_a_bound_below_the_nodes_caps_the_budget(self) -> None:
         self.assertIn("budget=10240MiB derived_budget=17408MiB budget_bound=10Gi", self.budget_poll("10").stdout)
 
@@ -968,12 +977,22 @@ class AutoscalerTest(unittest.TestCase):
         self.assertIn("ceiling=4 ", self.ceiling_poll(nodes=[self.LARGE, voter]).stdout)
         tolerant = {**self.ELIGIBLE_TEMPLATE, "tolerations": [{"key": owned["key"], "operator": "Exists", "effect": "NoSchedule"}]}
         self.assertIn("ceiling=5 ", self.ceiling_poll(nodes=[self.LARGE, voter], template=tolerant).stdout)
-        # Every pooled scale set must tolerate it, as validation requires them to share their tolerations.
-        self.assertIn("ceiling=4 ", self.ceiling_poll(nodes=[self.LARGE, voter], template=tolerant, templates={"ns-b": self.ELIGIBLE_TEMPLATE}).stdout)
+        # One pooled scale set tolerating it is enough for the node to count: the sets that may not use it (privileged ones kept off a voter) take their slots on the other nodes.
+        self.assertIn("ceiling=5 ", self.ceiling_poll(nodes=[self.LARGE, voter], template=tolerant, templates={"ns-b": self.ELIGIBLE_TEMPLATE}).stdout)
 
-    def test_every_pooled_template_must_be_placeable_on_a_counted_node(self) -> None:
+    def test_a_node_counts_when_any_pooled_template_is_placeable_on_it(self) -> None:
         pinned = {**self.ELIGIBLE_TEMPLATE, "nodeSelector": {**self.ELIGIBLE_SELECTOR, "kubernetes.io/hostname": "a"}}
-        self.assertIn("ceiling=4 ", self.ceiling_poll(templates={"ns-b": pinned}).stdout)
+        self.assertIn("ceiling=5 ", self.ceiling_poll(templates={"ns-b": pinned}).stdout)
+        nowhere = {**self.ELIGIBLE_TEMPLATE, "nodeSelector": {**self.ELIGIBLE_SELECTOR, "kubernetes.io/hostname": "z"}}
+        result = self.ceiling_poll(nodes=[self.LARGE, self.SMALL], templates={"ns-b": nowhere}, template=nowhere)
+        self.assertIn("ceiling=0 ", result.stdout)
+
+    def test_a_node_is_sized_by_the_largest_request_among_the_templates_placeable_on_it(self) -> None:
+        # The larger set cannot use the voter, so the voter is sized by the smaller pod alone (one there by memory) and the large node by the larger (one there by memory), where sizing every node by the larger would leave the voter room for none.
+        owned = {"key": "node-taint.github-runner.exadev.com/pooled-only", "value": "true", "effect": "NoSchedule"}
+        tolerant = {**self.ELIGIBLE_TEMPLATE, "tolerations": [{"key": owned["key"], "operator": "Exists", "effect": "NoSchedule"}]}
+        larger = {**self.ELIGIBLE_TEMPLATE, "containers": [{"name": "runner", "resources": {"requests": {"cpu": "2", "memory": "30Gi"}}}]}
+        self.assertIn("ceiling=2 ", self.ceiling_poll(nodes=[self.LARGE, {**self.SMALL, "taints": [owned]}], template=tolerant, templates={"ns-b": larger}).stdout)
 
     def test_the_largest_pooled_request_is_the_runner_pod_counted(self) -> None:
         larger = {**self.ELIGIBLE_TEMPLATE, "containers": [{"name": "runner", "resources": {"requests": {"cpu": "4", "memory": "7Gi"}}}]}

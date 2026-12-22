@@ -758,14 +758,24 @@ class ProfilesOnDifferentNodesTest(unittest.TestCase):
         general, pinned = self.profiles({**self.GENERAL, "tolerations": [SLOW_DISK_TOLERATION]}, self.PINNED)
         self.assertEqual(arc.arc_measured_overlap_errors([general, pinned], self.NODES, {"example.com/other": "true"}), [])
 
-    def test_autoscaled_profiles_must_share_their_node_selector_and_tolerations(self) -> None:
+    def test_autoscaled_profiles_must_share_their_node_selector(self) -> None:
         pooled = {"values_file": "v.yaml", "autoscale": True}
-        same = arc.arc_profiles([org(profiles=[{**pooled, "suffix": "-a", "tolerations": [SLOW_DISK_TOLERATION]}, {**pooled, "suffix": "-b", "tolerations": [dict(reversed(list(SLOW_DISK_TOLERATION.items())))]}])])
+        same = arc.arc_profiles([org(profiles=[{**pooled, "suffix": "-a", "node_selector": SLOW_DISK_LABEL}, {**pooled, "suffix": "-b", "node_selector": dict(SLOW_DISK_LABEL)}])])
         self.assertEqual(same["errors"], [])
-        for differing in ({"node_selector": SLOW_DISK_LABEL}, {"tolerations": [SLOW_DISK_TOLERATION]}):
-            with self.subTest(differing=differing):
-                result = arc.arc_profiles([org(profiles=[{**pooled, "suffix": "-a"}, {**pooled, "suffix": "-b", **differing}])])
-                self.assertEqual(result["errors"], ["Autoscaled scale-set profiles share one pool whose ceiling counts only the nodes every one of them can use, so they must set the same node_selector and tolerations; Example-a, Example-b do not"])
+        result = arc.arc_profiles([org(profiles=[{**pooled, "suffix": "-a"}, {**pooled, "suffix": "-b", "node_selector": SLOW_DISK_LABEL}])])
+        self.assertEqual(result["errors"], ["Autoscaled scale-set profiles share one pool, so they must set the same node_selector; Example-a, Example-b do not"])
+
+    def test_autoscaled_profiles_may_tolerate_different_taints(self) -> None:
+        # A pool may hold sets that a tainted node should not take (privileged Docker-in-Docker ones on an etcd voter, say): the ceiling counts each node for the sets that can use it (scripts/autoscaler-ceiling.jq).
+        pooled = {"values_file": "v.yaml", "autoscale": True}
+        result = arc.arc_profiles([org(profiles=[{**pooled, "suffix": "-a", "tolerations": [SLOW_DISK_TOLERATION]}, {**pooled, "suffix": "-b"}])])
+        self.assertEqual(result["errors"], [])
+
+    def test_autoscaled_profiles_must_share_their_tolerations_when_one_sets_sizing(self) -> None:
+        # The sized profile's measurement bounds the whole pool's ceiling, and it counts only the nodes its own tolerations allow.
+        pooled = {"values_file": "v.yaml", "autoscale": True}
+        result = arc.arc_profiles([org(profiles=[{**pooled, "suffix": "-a", "sizing": MEASURED}, {**pooled, "suffix": "-b", "tolerations": [SLOW_DISK_TOLERATION]}])])
+        self.assertEqual(result["errors"], ["Autoscaled scale-set profiles whose pool has a sized profile must set the same tolerations, since its measurement bounds the pool's ceiling from the nodes it alone can use; Example-a, Example-b do not"])
 
     def test_the_role_refuses_an_overlap_before_it_installs_anything(self) -> None:
         import yaml
@@ -1115,6 +1125,69 @@ class ScaleSetRemovalsTest(unittest.TestCase):
             arc.arc_scale_set_removals([GONE], [], [[]], SCALE_SET_CHART, False)
         with self.assertRaises(ValueError):
             arc.arc_scale_set_removals([GONE], [[]], [], SCALE_SET_CHART, False)
+
+
+
+
+ETCD_VOTER_LABEL = {"node-role.kubernetes.io/etcd": "true"}
+VOTER_TAINT = {"key": "node-taint.github-runner.exadev.com/pooled-only", "value": "true", "effect": "NoSchedule"}
+VOTER_TOLERATION = {"key": "node-taint.github-runner.exadev.com/pooled-only", "operator": "Exists", "effect": "NoSchedule"}
+PRIVILEGED_SIDECAR = {"name": "dind", "image": "docker:dind", "restartPolicy": "Always", "securityContext": {"privileged": True}}
+
+
+class PrivilegedPodTest(unittest.TestCase):
+    """arc_privileged_pod: whether a profile's rendered Helm values run a privileged container, as Docker-in-Docker and image builds do."""
+
+    def test_the_charts_dind_container_mode_is_privileged(self) -> None:
+        self.assertTrue(arc.arc_privileged_pod({"containerMode": {"type": "dind"}}))
+
+    def test_a_privileged_container_or_sidecar_written_out_is_privileged(self) -> None:
+        for key in ("containers", "initContainers"):
+            with self.subTest(key=key):
+                self.assertTrue(arc.arc_privileged_pod({"template": {"spec": {key: [{"name": "runner"}, PRIVILEGED_SIDECAR]}}}))
+
+    def test_an_unprivileged_pod_is_not(self) -> None:
+        for values in ({}, {"containerMode": {"type": "kubernetes"}}, {"template": {"spec": {"containers": [{"name": "runner", "securityContext": {"privileged": False}}]}}}):
+            with self.subTest(values=values):
+                self.assertFalse(arc.arc_privileged_pod(values))
+
+
+class VoterTolerationTest(unittest.TestCase):
+    """arc_voter_toleration_errors: a profile whose runner pods are privileged never tolerates a taint an etcd voter carries, since a privileged job can take the node, and its etcd member, down with it."""
+
+    VOTER = node("voter-1", labels={**ELIGIBLE_LABEL, **ETCD_VOTER_LABEL}, taints=[VOTER_TAINT])
+    AGENT = node("agent-1", labels=ELIGIBLE_LABEL, taints=[VOTER_TAINT])
+
+    def profile(self, suffix: str, tolerations: list[dict[str, Any]]) -> dict[str, Any]:
+        [expanded] = arc.arc_profiles([org(profiles=[{"suffix": suffix, "values_file": "v.yaml", "autoscale": True, "tolerations": tolerations}])])["profiles"]
+        return dict(expanded)
+
+    def test_a_privileged_profile_that_tolerates_a_voters_taint_is_refused(self) -> None:
+        errors = arc.arc_voter_toleration_errors([self.profile("-dind", [VOTER_TOLERATION])], ["Example-dind"], [self.VOTER, self.AGENT])
+        self.assertEqual(errors, ["Example-dind runs privileged runner pods (Docker-in-Docker or image builds) and tolerates etcd voter voter-1's taint node-taint.github-runner.exadev.com/pooled-only:NoSchedule; a privileged job can take the node, and its etcd member, down with it, so leave that toleration off this profile"])
+
+    def test_a_toleration_of_every_taint_counts(self) -> None:
+        self.assertEqual(len(arc.arc_voter_toleration_errors([self.profile("-dind", [{"operator": "Exists"}])], ["Example-dind"], [self.VOTER])), 1)
+
+    def test_an_unprivileged_profile_may_tolerate_it(self) -> None:
+        self.assertEqual(arc.arc_voter_toleration_errors([self.profile("", [VOTER_TOLERATION])], [], [self.VOTER]), [])
+
+    def test_a_privileged_profile_may_tolerate_the_same_taint_on_a_node_that_is_not_a_voter(self) -> None:
+        self.assertEqual(arc.arc_voter_toleration_errors([self.profile("-dind", [VOTER_TOLERATION])], ["Example-dind"], [self.AGENT]), [])
+
+    def test_a_privileged_profile_without_the_toleration_passes(self) -> None:
+        self.assertEqual(arc.arc_voter_toleration_errors([self.profile("-dind", [])], ["Example-dind"], [self.VOTER]), [])
+
+    def test_the_role_refuses_it_before_it_taints_or_installs_anything(self) -> None:
+        import yaml
+
+        tasks = Path(PLUGIN).parents[2] / "roles" / "github_runner_arc" / "tasks"
+        [install] = [task for task in yaml.safe_load((tasks / "main.yml").read_text()) if task.get("name") == "Install into the cluster"]
+        included = [task.get("ansible.builtin.include_tasks") for task in install["block"]]
+        self.assertLess(included.index("check_voter_tolerations.yml"), included.index("taint_nodes.yml"))
+        check = (tasks / "check_voter_tolerations.yml").read_text()
+        self.assertIn("arc_privileged_pod", check)
+        self.assertIn("arc_voter_toleration_errors", check)
 
 
 if __name__ == "__main__":

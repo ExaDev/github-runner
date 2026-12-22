@@ -79,6 +79,8 @@ _TERMINAL_POD_PHASES = frozenset({"Succeeded", "Failed"})
 _REPELLING_TAINT_EFFECTS = frozenset({"NoSchedule", "NoExecute"})
 # The prefix of the taints Kubernetes itself puts on a node for a passing condition (not ready, unreachable, under pressure, cordoned). The ceiling outlasts the moment it is measured, so a node in such a state still counts, as it will when it recovers; only a node's labels and deliberately added taints decide whether it is eligible.
 _CONDITION_TAINT_PREFIX = "node.kubernetes.io/"
+# The label k3s puts, with the value true, on every node that runs an etcd member (a voter).
+_ETCD_VOTER_LABEL = "node-role.kubernetes.io/etcd"
 
 # A profile's burst keys (see _burst), and the fields of a Kubernetes toleration (core/v1 Toleration).
 _BURST_KEYS = frozenset({"node_label_key", "node_label_values", "tolerations", "max_runners", "exclusive"})
@@ -755,17 +757,22 @@ def arc_profiles(orgs: Sequence[Any], require_app_id: bool = True) -> dict[str, 
     sized_autoscaled = [profile for profile in autoscaled if profile["sizing"] is not None]
     if len(sized_autoscaled) > 1:
         errors.append(f"At most one autoscaled scale-set profile may set sizing, because it derives the shared pool's ceiling; found {', '.join(profile['label'] for profile in sized_autoscaled)}")
-    # The autoscaler's ceiling (scripts/autoscaler-ceiling.jq) counts only the nodes every pooled scale set's runner pods can be placed on, and the sized profile's measurement counts the nodes its own selector and tolerations allow, so pooled profiles that may use different nodes would leave the ceiling counting a set of nodes some of the pool's pods never use, or never counting nodes they do.
-    if len({_placement_key(profile) for profile in autoscaled}) > 1:
-        errors.append(f"Autoscaled scale-set profiles share one pool whose ceiling counts only the nodes every one of them can use, so they must set the same node_selector and tolerations; {', '.join(profile['label'] for profile in autoscaled)} do not")
+    # The pooled sets share one node_selector, so the nodes the autoscaler reads the pool's memory and pressure from are the nodes every one of them is selected to. Their tolerations may differ: the ceiling (scripts/autoscaler-ceiling.jq) counts a node for the sets whose runner pods can be placed on it, so a tainted node some of them may not use (an etcd voter that takes no privileged pod, say) adds its room for the others, and a slot one of the others cannot use leaves its pod Pending, which the autoscaler lowers the pool on. A sized profile's measurement bounds the whole pool's ceiling from the nodes its own tolerations allow, so with one the pooled sets must tolerate alike, or the bound would leave out nodes the others use.
+    if len({_selector_key(profile) for profile in autoscaled}) > 1:
+        errors.append(f"Autoscaled scale-set profiles share one pool, so they must set the same node_selector; {', '.join(profile['label'] for profile in autoscaled)} do not")
+    elif sized_autoscaled and len({_tolerations_key(profile) for profile in autoscaled}) > 1:
+        errors.append(f"Autoscaled scale-set profiles whose pool has a sized profile must set the same tolerations, since its measurement bounds the pool's ceiling from the nodes it alone can use; {', '.join(profile['label'] for profile in autoscaled)} do not")
     return {"errors": errors, "profiles": profiles, "autoscaled": autoscaled}
 
 
-def _placement_key(profile: Mapping[str, Any]) -> tuple[tuple[tuple[str, str], ...], tuple[str, ...]]:
-    """Return what decides which nodes a profile's runner pods may use, apart from the eligibility label every profile shares, in a form two profiles can be compared by: its node_selector and its tolerations, each in a canonical order."""
-    selector = tuple(sorted((str(key), str(value)) for key, value in profile["node_selector"].items()))
-    tolerations = tuple(sorted(json.dumps(toleration, sort_keys=True, default=str) for toleration in profile["tolerations"]))
-    return selector, tolerations
+def _selector_key(profile: Mapping[str, Any]) -> tuple[tuple[str, str], ...]:
+    """Return a profile's node_selector in a canonical order, so two profiles can be compared by it."""
+    return tuple(sorted((str(key), str(value)) for key, value in profile["node_selector"].items()))
+
+
+def _tolerations_key(profile: Mapping[str, Any]) -> tuple[str, ...]:
+    """Return a profile's tolerations in a canonical order, so two profiles can be compared by them."""
+    return tuple(sorted(json.dumps(toleration, sort_keys=True, default=str) for toleration in profile["tolerations"]))
 
 
 def _measured_by_role(profile: Mapping[str, Any]) -> bool:
@@ -806,6 +813,48 @@ def arc_measured_overlap_errors(profiles: Sequence[Mapping[str, Any]], nodes: Se
                     f"{label} and {other_label} both measure their runner ceiling from node(s) {', '.join(shared)}, so each counts the whole of their room and together they allow more runner pods than fit there. "
                     "Keep their runner pods on disjoint nodes with node_selector and tolerations, or give all but one of them max_runners."
                 )
+    return errors
+
+
+def arc_privileged_pod(values: Mapping[str, Any]) -> bool:
+    """Return whether a profile's rendered Helm values run a privileged container in its runner pods, as Docker-in-Docker and image builds do.
+
+    Args:
+        values: the profile's Helm values, as render_scale_set_values.yml renders them or as its values file holds them.
+
+    Returns:
+        True when containerMode.type is dind (the chart's dind sidecar runs privileged), or when any container or init container of template.spec sets securityContext.privileged true (a dind sidecar written out, or any other privileged container).
+    """
+    if ((values.get("containerMode") or {}).get("type")) == "dind":
+        return True
+    spec = (values.get("template") or {}).get("spec") or {}
+    containers = [*(spec.get("containers") or []), *(spec.get("initContainers") or [])]
+    return any(((container.get("securityContext") or {}).get("privileged")) is True for container in containers)
+
+
+def arc_voter_toleration_errors(profiles: Sequence[Mapping[str, Any]], privileged: Sequence[str], nodes: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Refuse a profile whose runner pods are privileged that tolerates a taint an etcd voter carries.
+
+    A taint on a voter is how a fleet keeps the voter for runner pods it trusts with the node's etcd member. A privileged container can reach the node's kernel, devices and filesystem, so a job in one (a Docker-in-Docker build, an image build) can exhaust or take down the node, and the vote with it. A voter is a node carrying _ETCD_VOTER_LABEL, which k3s sets on every etcd member, read live so that a vote the role controller has moved is followed.
+
+    Args:
+        profiles: expanded profiles (arc_profiles), each with label and tolerations. privileged: the labels of the profiles whose rendered values arc_privileged_pod finds privileged. nodes: Node objects, as kubernetes.core.k8s_info returns them.
+
+    Returns:
+        One message per privileged profile and voter taint it tolerates; empty when there is none.
+    """
+    voters = [node for node in nodes if ((node.get("metadata") or {}).get("labels") or {}).get(_ETCD_VOTER_LABEL) == "true"]
+    errors: list[str] = []
+    for profile in profiles:
+        if profile["label"] not in privileged:
+            continue
+        for voter in voters:
+            for taint in (voter.get("spec") or {}).get("taints") or []:
+                if taint.get("effect") in _REPELLING_TAINT_EFFECTS and _tolerates(profile["tolerations"], taint):
+                    errors.append(
+                        f"{profile['label']} runs privileged runner pods (Docker-in-Docker or image builds) and tolerates etcd voter {voter['metadata']['name']}'s taint {taint.get('key')}:{taint.get('effect')}; "
+                        "a privileged job can take the node, and its etcd member, down with it, so leave that toleration off this profile"
+                    )
     return errors
 
 
@@ -2488,4 +2537,6 @@ class FilterModule:
             "arc_node_autoselection_attempt_timeout_errors": arc_node_autoselection_attempt_timeout_errors,
             "arc_node_taints_errors": arc_node_taints_errors,
             "arc_node_taint_patches": arc_node_taint_patches,
+            "arc_privileged_pod": arc_privileged_pod,
+            "arc_voter_toleration_errors": arc_voter_toleration_errors,
         }

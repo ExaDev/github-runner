@@ -5,7 +5,7 @@
 # - kubectl needs no KUBECONFIG here: running as a pod with a mounted ServiceAccount token, client-go auto-detects in-cluster config.
 # - AUTOSCALER_DRY_RUN: "true" computes and logs only, never patches
 # - AUTOSCALER_USABLE_BUDGET_GI: an optional upper bound, in GiB, on the memory budget for every pooled target's runner pods combined; empty means none. The budget itself is worked out every poll from the nodes (see USABLE_BUDGET_MIB below), and this only lowers it
-# - AUTOSCALER_NODE_MEMORY_RESERVE_MI: the memory, in MiB, kept back on each node from that budget for what runs outside its pods (default 1536)
+# - AUTOSCALER_NODE_MEMORY_RESERVE_MI: the memory, in MiB, kept back on each node from that budget for what runs outside its pods, of which the kubelet's own reservations (capacity less allocatable) count as kept already (default 1536)
 # - AUTOSCALER_MAX_CEILING: an optional upper bound on the pooled maxRunners total; empty means none. The ceiling itself is worked out every poll from the nodes (scripts/autoscaler-ceiling.jq), and this only lowers it
 # - AUTOSCALER_FLOOR: the combined floor every poll reverts the pooled total to under pressure; each Helm upgrade separately reverts its own target's maxRunners to that target's own values-file floor, which need not equal this combined figure divided evenly
 # - AUTOSCALER_RAISE_CONFIRM_POLLS: consecutive polls of confirmed headroom before raising
@@ -428,18 +428,19 @@ NODES_FILE="$WORK/nodes"
 kubectl get nodes -o json > "$NODES_FILE" 2>/dev/null || fail_safe "could not list the nodes"
 READY_NODES="$(jq -r -L "$JQ_MODULES" 'include "autoscaler-node"; .items[] | select(is_ready) | .metadata.name' "$NODES_FILE")" || fail_safe "could not work out which nodes are Ready"
 
-# The memory budget: on each Ready node runner pods may use (AUTOSCALER_NODE_SELECTOR, every node when empty), its allocatable memory less NODE_MEMORY_RESERVE_MI, summed, and never above the bound when one is set. It is worked out from the nodes every poll, not set by hand, because a hand-set figure stays at whatever nodes were labelled when it was set: one counting a retired and an offline node let the pool's usage grow past what the nodes now hold. A node that is cordoned or tainted still counts, because the runner pods already on it use its memory and are in the usage below; whether a new pod can be placed is the ceiling's question. A node that is not Ready counts nothing: it places no pod, and metrics-server reports none of its pods' usage either. A node whose allocatable memory is missing or is not a quantity also counts nothing and is named: a smaller budget only ever lowers the pool, and the same figure stops the ceiling being worked out, which holds raises. The figure comes from the poll's one node list, so it adds no read that can fail.
+# The memory budget: on each Ready node runner pods may use (AUTOSCALER_NODE_SELECTOR, every node when empty), the smaller of its allocatable memory and its capacity less NODE_MEMORY_RESERVE_MI, summed. A kubelet that already reserves memory for k3s and the system (kube-reserved, system-reserved) leaves it out of allocatable, so only the part of the reserve it has not taken is taken again, and a node whose kubelet reserves at least the reserve counts its allocatable memory whole. Never above the bound when one is set. It is worked out from the nodes every poll, not set by hand, because a hand-set figure stays at whatever nodes were labelled when it was set: one counting a retired and an offline node let the pool's usage grow past what the nodes now hold. A node that is cordoned or tainted still counts, because the runner pods already on it use its memory and are in the usage below; whether a new pod can be placed is the ceiling's question. A node that is not Ready counts nothing: it places no pod, and metrics-server reports none of its pods' usage either. A node whose allocatable or capacity memory is missing or is not a quantity also counts nothing and is named: a smaller budget only ever lowers the pool, and the same figure stops the ceiling being worked out, which holds raises. The figure comes from the poll's one node list, so it adds no read that can fail.
 BUDGET_RESULT="$(jq -c -L "$JQ_MODULES" --arg selector "$NODE_SELECTOR" --argjson reserve_mib "$NODE_MEMORY_RESERVE_MI" '
   include "autoscaler-node"; include "autoscaler-quantity";
   ($selector | index("=")) as $at
   | [.items[] | select(is_ready)
      | select($selector == "" or (.metadata.labels // {})[$selector[:$at]] == $selector[$at + 1:])
-     | {name: .metadata.name, mib: (try (.status.allocatable.memory | amount("memory") / 1048576 | floor - $reserve_mib | if . < 0 then 0 else . end) catch null)}]
+     | {name: .metadata.name, mib: (try ((.status.allocatable.memory | amount("memory")) as $allocatable | (.status.capacity.memory | amount("memory")) as $capacity
+         | ([$allocatable, $capacity - $reserve_mib * 1048576] | min) / 1048576 | floor | if . < 0 then 0 else . end) catch null)}]
   | {mib: ([.[].mib // 0] | add // 0), unreadable: [.[] | select(.mib == null) | .name]}' "$NODES_FILE")" \
   || fail_safe "could not work out the memory budget from the nodes"
 DERIVED_BUDGET_MIB="$(jq '.mib' <<< "$BUDGET_RESULT")"
 BUDGET_UNREADABLE_NODES="$(jq -r '.unreadable | join(", ")' <<< "$BUDGET_RESULT")"
-[ -z "$BUDGET_UNREADABLE_NODES" ] || echo "WARN: counting no memory for ${BUDGET_UNREADABLE_NODES} in the budget, since its allocatable memory is missing or is not a Kubernetes quantity" >&2
+[ -z "$BUDGET_UNREADABLE_NODES" ] || echo "WARN: counting no memory for ${BUDGET_UNREADABLE_NODES} in the budget, since its allocatable or capacity memory is missing or is not a Kubernetes quantity" >&2
 USABLE_BUDGET_MIB=$DERIVED_BUDGET_MIB
 if [ -n "$BUDGET_BOUND_GI" ] && [ $(( BUDGET_BOUND_GI * 1024 )) -lt "$USABLE_BUDGET_MIB" ]; then
   USABLE_BUDGET_MIB=$(( BUDGET_BOUND_GI * 1024 ))
