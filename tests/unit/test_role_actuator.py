@@ -1057,11 +1057,11 @@ class DockerRoleSetupTest(unittest.TestCase):
         service = yaml.safe_load(self.render("docker-compose.role-actuator.yml.j2"))["services"]["role-actuator"]
         settings = dict(line.split("=", 1) for line in self.render("role-actuator.env.j2").splitlines() if line and not line.startswith("#"))
         project = self.VALUES["github_runner_cluster_dir"]
-        self.assertEqual(service["volumes"], ["/var/run/docker.sock:/var/run/docker.sock", f"{project}:{project}", f"k3s-data:{settings['K3S_DATA_DIR']}"])
+        self.assertEqual(service["volumes"], ["/var/run/docker.sock:/var/run/docker.sock", f"{project}:{project}", "fleet-role:/etc/github-runner", f"k3s-data:{settings['K3S_DATA_DIR']}"])
         self.assertEqual(service["profiles"], ["role-actuator"])
         self.assertEqual(service["entrypoint"], [f"{settings['STATE_DIR']}/fleet-role-actuator.sh"])
         self.assertEqual(service["environment"], [f"FLEET_ROLE_ACTUATOR_ENV={settings['STATE_DIR']}/fleet-role-actuator.env"])
-        self.assertEqual((settings["FLEET_ROLE_ACTUATOR"], settings["KUBECTL"], settings["ROLE_DIR"]), ("docker", "node_kubectl", f"{project}/fleet-role.d"))
+        self.assertEqual((settings["FLEET_ROLE_ACTUATOR"], settings["KUBECTL"], settings["ROLE_DIR"]), ("docker", "node_kubectl", "/etc/github-runner"))
         self.assertEqual(settings["COMPOSE_FILES"], '"docker-compose.yml docker-compose.fleet-role.yml"')
         # The Compose file the k3s services are run with never names this service, so a host the controller never moves keeps its configuration.
         self.assertNotIn("role-actuator", (FILES / "docker-compose.yml").read_text())
