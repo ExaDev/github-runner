@@ -301,6 +301,8 @@ EOF
     for index in ${inventory_nodes:-$(seq 1 "$node_count")}; do
       echo "        $(node_name "$index"):"
       echo "          github_runner_cluster_dir: ${work}/$(node_name "$index")"
+      # Each node's own, since every host here is this machine: the default would be one ~/.kube/config for them all, and that of whoever runs the test.
+      echo "          github_runner_cluster_kube_config_path: ${work}/$(node_name "$index")/.kube/config"
       echo "          github_runner_cluster_compose_project: $(node_name "$index")"
       echo "          github_runner_cluster_container_name: grtest-node${index}-k3s"
       # Used only by a host the topology makes an agent (the role_controller scenario has one); the role refuses one name for both services.
@@ -632,6 +634,8 @@ write_host_network_inventory() {
     for index in $(seq 1 "$node_count"); do
       echo "        $(node_name "$index"):"
       echo "          github_runner_cluster_dir: ${work}/$(node_name "$index")"
+      # Each node's own, since every host here is this machine: the default would be one ~/.kube/config for them all, and that of whoever runs the test.
+      echo "          github_runner_cluster_kube_config_path: ${work}/$(node_name "$index")/.kube/config"
       echo "          github_runner_cluster_compose_project: $(node_name "$index")"
       echo "          github_runner_cluster_container_name: $(container "$index")"
       echo "          github_runner_cluster_docker_context: $(vm "$index")"
@@ -845,6 +849,7 @@ all:
       hosts:
         ${node}:
           github_runner_cluster_dir: ${work}/${node}
+          github_runner_cluster_kube_config_path: ${work}/${node}/.kube/config
           github_runner_cluster_compose_project: ${node}
 EOF
 }

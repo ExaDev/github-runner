@@ -205,6 +205,9 @@
       # See tasks/start_servers.yml for why, and for what a server's turn checks before Compose may recreate its container.
       ansible.builtin.include_tasks: start_servers.yml
 
+    - name: Point the connecting user's default kubeconfig at the cluster's, unless it is the user's own
+      ansible.builtin.include_tasks: kube_config.yml
+
     - name: Run the regrade service beside this server, or remove it
       ansible.builtin.include_tasks: regrade_service.yml
 
@@ -230,6 +233,9 @@
 
     - name: Start this agent with Docker Compose
       ansible.builtin.include_tasks: start_agent.yml
+
+    - name: Remove the role's own default kubeconfig link, since an agent has no kubeconfig to point it at
+      ansible.builtin.include_tasks: kube_config.yml
 
     - name: Remove the regrade service, which runs beside a server only
       # A host whose recorded role became agent may still run the service it ran as a server.
