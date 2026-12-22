@@ -489,6 +489,18 @@ argument_specs:
         type: str
         default: /var/lib/rancher/k3s/fleet-role-probe
         description: The directory on the node, on the filesystem k3s keeps its data on, where the probe takes its fdatasync reading.
+      github_runner_arc_deploy_lock_namespace:
+        type: str
+        default: kube-system
+        description: The namespace of the deploy lock, the Lease every run of the role holds while it changes the cluster.
+      github_runner_arc_deploy_lock_name:
+        type: str
+        default: github-runner-arc-deploy
+        description: The name of the deploy lock's Lease.
+      github_runner_arc_deploy_lock_seconds:
+        type: int
+        default: 7200
+        description: How long the deploy lock lasts before another run may take it over; it must exceed the longest run, and the reconciler's deadline when the reconciler is enabled.
       github_runner_arc_reconciler_enabled:
         type: bool
         default: false

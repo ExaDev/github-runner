@@ -37,157 +37,170 @@
     - name: Wait for the cluster's API before check_existing_secrets
       ansible.builtin.include_tasks: wait_for_api.yml
 
-    - name: Check the Secrets this host relies on already exist in the cluster
-      ansible.builtin.include_tasks: check_existing_secrets.yml
-      when: not (github_runner_arc_manage_secrets | bool and github_runner_arc_manage_image_pull_secret | bool)
-
-    - name: Wait for the cluster's API before mint_app_pull_token
-      ansible.builtin.include_tasks: wait_for_api.yml
-
-    # Before anything is installed, like the static credential's check above, but inside the block: an App Secret the role does not write is read from the cluster.
-    - name: Mint each org's pull token from its GitHub App and prove it can read the org's image
-      ansible.builtin.include_tasks: mint_app_pull_token.yml
-      loop: "{{ github_runner_arc_orgs }}"
-      loop_control:
-        loop_var: org
-        label: "{{ org | exadev.github_runner.arc_scope }}"
+    # Before anything changes the cluster, and given back whatever happens below, so two runs of the role (an operator's and the in-cluster reconciler's, or two operators') never apply at once. See tasks/deploy_lock.yml.
+    - name: Take the deploy lock
+      ansible.builtin.include_tasks: deploy_lock.yml
       vars:
-        github_runner_arc_org_first_profile: "{{ github_runner_arc_local.profiles | selectattr('scope', 'equalto', org | exadev.github_runner.arc_scope) | first }}"
-      when: github_runner_arc_manage_image_pull_secret | bool and github_runner_arc_image_pull_secret_source == 'app'
+        github_runner_arc_deploy_lock_action: take
 
-    - name: Wait for the cluster's API before checking the voters' tolerations
-      ansible.builtin.include_tasks: wait_for_api.yml
+    - name: Change the cluster while holding the deploy lock
+      block:
+        - name: Check the Secrets this host relies on already exist in the cluster
+          ansible.builtin.include_tasks: check_existing_secrets.yml
+          when: not (github_runner_arc_manage_secrets | bool and github_runner_arc_manage_image_pull_secret | bool)
 
-    # Before the taints, labels and installs, so a profile refused here changes nothing.
-    - name: Refuse a privileged profile that tolerates an etcd voter's taint
-      ansible.builtin.include_tasks: check_voter_tolerations.yml
+        - name: Wait for the cluster's API before mint_app_pull_token
+          ansible.builtin.include_tasks: wait_for_api.yml
 
-    - name: Wait for the cluster's API before applying node taints
-      ansible.builtin.include_tasks: wait_for_api.yml
+        # Before anything is installed, like the static credential's check above, but inside the block: an App Secret the role does not write is read from the cluster.
+        - name: Mint each org's pull token from its GitHub App and prove it can read the org's image
+          ansible.builtin.include_tasks: mint_app_pull_token.yml
+          loop: "{{ github_runner_arc_orgs }}"
+          loop_control:
+            loop_var: org
+            label: "{{ org | exadev.github_runner.arc_scope }}"
+          vars:
+            github_runner_arc_org_first_profile: "{{ github_runner_arc_local.profiles | selectattr('scope', 'equalto', org | exadev.github_runner.arc_scope) | first }}"
+          when: github_runner_arc_manage_image_pull_secret | bool and github_runner_arc_image_pull_secret_source == 'app'
 
-    # Before labelling, so a newly listed node is never eligible and untainted. On every run, mapping empty or not: emptying it is how the role is told to remove every taint it owns.
-    - name: Apply the taints the role owns
-      ansible.builtin.include_tasks: taint_nodes.yml
-      vars:
-        github_runner_arc_node_taint_phase: apply
+        - name: Wait for the cluster's API before checking the voters' tolerations
+          ansible.builtin.include_tasks: wait_for_api.yml
 
-    - name: Wait for the cluster's API before label_nodes
-      ansible.builtin.include_tasks: wait_for_api.yml
+        # Before the taints, labels and installs, so a profile refused here changes nothing.
+        - name: Refuse a privileged profile that tolerates an etcd voter's taint
+          ansible.builtin.include_tasks: check_voter_tolerations.yml
 
-    - name: Label the eligible nodes
-      ansible.builtin.include_tasks: label_nodes.yml
-      when: github_runner_arc_node_label_key | length > 0 and (github_runner_arc_labelled_nodes + github_runner_arc_unlabelled_nodes) | length > 0
+        - name: Wait for the cluster's API before applying node taints
+          ansible.builtin.include_tasks: wait_for_api.yml
 
-    - name: Wait for the cluster's API before releasing node taints
-      ansible.builtin.include_tasks: wait_for_api.yml
+        # Before labelling, so a newly listed node is never eligible and untainted. On every run, mapping empty or not: emptying it is how the role is told to remove every taint it owns.
+        - name: Apply the taints the role owns
+          ansible.builtin.include_tasks: taint_nodes.yml
+          vars:
+            github_runner_arc_node_taint_phase: apply
 
-    # After the labels are removed, so a node leaving both lists is never eligible and untainted.
-    - name: Release the taints the role owns from nodes outside its mapping
-      ansible.builtin.include_tasks: taint_nodes.yml
-      vars:
-        github_runner_arc_node_taint_phase: release
+        - name: Wait for the cluster's API before label_nodes
+          ansible.builtin.include_tasks: wait_for_api.yml
 
-    # After the nodes are labelled and the role's own taints applied and released, since eligibility reads both, and before anything is installed (the platform measures the autoscaled pool's ceiling, and each scale set its own), so that a refused overlap installs nothing. Only with two or more measured profiles in the cluster, since one cannot overlap anything.
-    - name: Refuse two measured profiles that count the same node
-      ansible.builtin.include_tasks: check_measured_overlap.yml
-      when: github_runner_arc_fleet.profiles | selectattr('sizing') | selectattr('sizing.measured') | list | length > 1
+        - name: Label the eligible nodes
+          ansible.builtin.include_tasks: label_nodes.yml
+          when: github_runner_arc_node_label_key | length > 0 and (github_runner_arc_labelled_nodes + github_runner_arc_unlabelled_nodes) | length > 0
 
-    - name: Wait for the cluster's API before install_priority_class
-      ansible.builtin.include_tasks: wait_for_api.yml
+        - name: Wait for the cluster's API before releasing node taints
+          ansible.builtin.include_tasks: wait_for_api.yml
 
-    - name: Create the priority class the platform's own pods run under
-      ansible.builtin.include_tasks: install_priority_class.yml
+        # After the labels are removed, so a node leaving both lists is never eligible and untainted.
+        - name: Release the taints the role owns from nodes outside its mapping
+          ansible.builtin.include_tasks: taint_nodes.yml
+          vars:
+            github_runner_arc_node_taint_phase: release
 
-    - name: Wait for the cluster's API before install_node_recovery
-      ansible.builtin.include_tasks: wait_for_api.yml
+        # After the nodes are labelled and the role's own taints applied and released, since eligibility reads both, and before anything is installed (the platform measures the autoscaled pool's ceiling, and each scale set its own), so that a refused overlap installs nothing. Only with two or more measured profiles in the cluster, since one cannot overlap anything.
+        - name: Refuse two measured profiles that count the same node
+          ansible.builtin.include_tasks: check_measured_overlap.yml
+          when: github_runner_arc_fleet.profiles | selectattr('sizing') | selectattr('sizing.measured') | list | length > 1
 
-    - name: Install the node recovery watcher, or remove it when turned off
-      ansible.builtin.include_tasks: install_node_recovery.yml
+        - name: Wait for the cluster's API before install_priority_class
+          ansible.builtin.include_tasks: wait_for_api.yml
 
-    - name: Wait for the cluster's API before install_fleet_role
-      ansible.builtin.include_tasks: wait_for_api.yml
+        - name: Create the priority class the platform's own pods run under
+          ansible.builtin.include_tasks: install_priority_class.yml
 
-    - name: Install the role controller, or remove it when turned off
-      ansible.builtin.include_tasks: install_fleet_role.yml
+        - name: Wait for the cluster's API before install_node_recovery
+          ansible.builtin.include_tasks: wait_for_api.yml
 
-    - name: Wait for the cluster's API before install_reconciler
-      ansible.builtin.include_tasks: wait_for_api.yml
-      when: not (github_runner_arc_reconciler_running | bool)
+        - name: Install the node recovery watcher, or remove it when turned off
+          ansible.builtin.include_tasks: install_node_recovery.yml
 
-    # Never from a run the reconciler started: that run must leave the reconciler it runs in as it is.
-    - name: Install the in-cluster reconciler, or remove it when turned off
-      ansible.builtin.include_tasks: install_reconciler.yml
-      when: not (github_runner_arc_reconciler_running | bool)
+        - name: Wait for the cluster's API before install_fleet_role
+          ansible.builtin.include_tasks: wait_for_api.yml
 
-    - name: Wait for the cluster's API before install_platform
-      ansible.builtin.include_tasks: wait_for_api.yml
+        - name: Install the role controller, or remove it when turned off
+          ansible.builtin.include_tasks: install_fleet_role.yml
 
-    - name: Ensure the fleet-health platform (heartbeat and autoscaler) is installed
-      ansible.builtin.include_tasks: install_platform.yml
-      when: github_runner_arc_heartbeat_gist_id | length > 0
+        - name: Wait for the cluster's API before install_reconciler
+          ansible.builtin.include_tasks: wait_for_api.yml
+          when: not (github_runner_arc_reconciler_running | bool)
 
-    - name: Wait for the cluster's API before install_crds
-      ansible.builtin.include_tasks: wait_for_api.yml
+        # Never from a run the reconciler started: that run must leave the reconciler it runs in as it is.
+        - name: Install the in-cluster reconciler, or remove it when turned off
+          ansible.builtin.include_tasks: install_reconciler.yml
+          when: not (github_runner_arc_reconciler_running | bool)
 
-    - name: Apply the ARC controller chart's CRDs, which Helm never upgrades
-      ansible.builtin.include_tasks: install_crds.yml
+        - name: Wait for the cluster's API before install_platform
+          ansible.builtin.include_tasks: wait_for_api.yml
 
-    # Helm 4 applies a release server-side and, without forcing, fails an upgrade on any field another manager changed since, so the controller and scale-set releases force conflicts on Helm 4 (see the helm tasks there). Read in check mode too, since the helm tasks' arguments depend on it.
-    - name: Read the Helm client's version
-      ansible.builtin.command:
-        argv: [helm, version, --short]
-      register: github_runner_arc_helm_version
-      changed_when: false
-      check_mode: false
-      when: github_runner_arc_orgs | length > 0
+        - name: Ensure the fleet-health platform (heartbeat and autoscaler) is installed
+          ansible.builtin.include_tasks: install_platform.yml
+          when: github_runner_arc_heartbeat_gist_id | length > 0
 
-    - name: Decide whether the helm releases are applied server-side
-      ansible.builtin.set_fact:
-        github_runner_arc_helm_server_side: "{{ github_runner_arc_helm_version.stdout | exadev.github_runner.arc_helm_server_side }}"
-      when: github_runner_arc_orgs | length > 0
+        - name: Wait for the cluster's API before install_crds
+          ansible.builtin.include_tasks: wait_for_api.yml
 
-    - name: Wait for the cluster's API before install_controller
-      ansible.builtin.include_tasks: wait_for_api.yml
+        - name: Apply the ARC controller chart's CRDs, which Helm never upgrades
+          ansible.builtin.include_tasks: install_crds.yml
 
-    - name: Install/upgrade the ARC controller (shared by every org on this host)
-      ansible.builtin.include_tasks: install_controller.yml
-      when: github_runner_arc_orgs | length > 0
+        # Helm 4 applies a release server-side and, without forcing, fails an upgrade on any field another manager changed since, so the controller and scale-set releases force conflicts on Helm 4 (see the helm tasks there). Read in check mode too, since the helm tasks' arguments depend on it.
+        - name: Read the Helm client's version
+          ansible.builtin.command:
+            argv: [helm, version, --short]
+          register: github_runner_arc_helm_version
+          changed_when: false
+          check_mode: false
+          when: github_runner_arc_orgs | length > 0
 
-    - name: Wait for the cluster's API before install_node_cache_pruner
-      ansible.builtin.include_tasks: wait_for_api.yml
+        - name: Decide whether the helm releases are applied server-side
+          ansible.builtin.set_fact:
+            github_runner_arc_helm_server_side: "{{ github_runner_arc_helm_version.stdout | exadev.github_runner.arc_helm_server_side }}"
+          when: github_runner_arc_orgs | length > 0
 
-    - name: Install the node cache pruner, or remove it when no profile has a node cache
-      ansible.builtin.include_tasks: install_node_cache_pruner.yml
+        - name: Wait for the cluster's API before install_controller
+          ansible.builtin.include_tasks: wait_for_api.yml
 
-    - name: Wait for the cluster's API before install_registry_cache
-      ansible.builtin.include_tasks: wait_for_api.yml
+        - name: Install/upgrade the ARC controller (shared by every org on this host)
+          ansible.builtin.include_tasks: install_controller.yml
+          when: github_runner_arc_orgs | length > 0
 
-    # Before the scale sets, so the cache is serving when their pods first pull; on a host with no scale sets there is nothing for it to serve.
-    - name: Install the registry cache, or remove it when turned off
-      ansible.builtin.include_tasks: install_registry_cache.yml
-      when: github_runner_arc_orgs | length > 0
+        - name: Wait for the cluster's API before install_node_cache_pruner
+          ansible.builtin.include_tasks: wait_for_api.yml
 
-    - name: Wait for the cluster's API before install_org
-      ansible.builtin.include_tasks: wait_for_api.yml
+        - name: Install the node cache pruner, or remove it when no profile has a node cache
+          ansible.builtin.include_tasks: install_node_cache_pruner.yml
 
-    - name: Install/upgrade each org's runner scale sets
-      ansible.builtin.include_tasks: install_org.yml
-      loop: "{{ github_runner_arc_orgs }}"
-      loop_control:
-        loop_var: org
-        label: "{{ org | exadev.github_runner.arc_scope }}"
+        - name: Wait for the cluster's API before install_registry_cache
+          ansible.builtin.include_tasks: wait_for_api.yml
 
-    - name: Wait for the cluster's API before remove_departed_scale_sets
-      ansible.builtin.include_tasks: wait_for_api.yml
+        # Before the scale sets, so the cache is serving when their pods first pull; on a host with no scale sets there is nothing for it to serve.
+        - name: Install the registry cache, or remove it when turned off
+          ansible.builtin.include_tasks: install_registry_cache.yml
+          when: github_runner_arc_orgs | length > 0
 
-    # After every profile is installed, so a profile that moved namespace is serving in its new one before its old one goes. Not tied to this host's own orgs: the cluster's profiles decide what has departed, so a host left with no profile of its own removes its last one as long as it still installs the platform (a host with neither ends the role above).
-    - name: Remove the scale sets whose profiles have left the inventory
-      ansible.builtin.include_tasks: remove_departed_scale_sets.yml
+        - name: Wait for the cluster's API before install_org
+          ansible.builtin.include_tasks: wait_for_api.yml
 
-    - name: Wait for the cluster's API before record_deployed_state
-      ansible.builtin.include_tasks: wait_for_api.yml
+        - name: Install/upgrade each org's runner scale sets
+          ansible.builtin.include_tasks: install_org.yml
+          loop: "{{ github_runner_arc_orgs }}"
+          loop_control:
+            loop_var: org
+            label: "{{ org | exadev.github_runner.arc_scope }}"
 
-    # Last, so the stamp says a run applied everything above, and only when the platform namespace exists. Records what was applied, not what is running: a pod that failed to start still leaves the stamp.
-    - name: Record the collection version this run applied
-      ansible.builtin.include_tasks: record_deployed_state.yml
-      when: github_runner_arc_heartbeat_gist_id | length > 0
+        - name: Wait for the cluster's API before remove_departed_scale_sets
+          ansible.builtin.include_tasks: wait_for_api.yml
+
+        # After every profile is installed, so a profile that moved namespace is serving in its new one before its old one goes. Not tied to this host's own orgs: the cluster's profiles decide what has departed, so a host left with no profile of its own removes its last one as long as it still installs the platform (a host with neither ends the role above).
+        - name: Remove the scale sets whose profiles have left the inventory
+          ansible.builtin.include_tasks: remove_departed_scale_sets.yml
+
+        - name: Wait for the cluster's API before record_deployed_state
+          ansible.builtin.include_tasks: wait_for_api.yml
+
+        # Last, so the stamp says a run applied everything above, and only when the platform namespace exists. Records what was applied, not what is running: a pod that failed to start still leaves the stamp.
+        - name: Record the collection version this run applied
+          ansible.builtin.include_tasks: record_deployed_state.yml
+          when: github_runner_arc_heartbeat_gist_id | length > 0
+      always:
+        - name: Give back the deploy lock
+          ansible.builtin.include_tasks: deploy_lock.yml
+          vars:
+            github_runner_arc_deploy_lock_action: release

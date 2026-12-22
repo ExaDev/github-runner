@@ -195,7 +195,8 @@ class TasksTest(unittest.TestCase):
     def test_taints_are_applied_before_labelling_and_released_after_it_on_every_run(self) -> None:
         # Applied first, so a newly listed node is never labelled and untainted, when the scheduler could place a listener there that NoSchedule would never evict; released last, for the same reason on a node leaving both lists. Neither is gated on the mapping: emptying it is how the role is told to remove every taint it owns.
         [install] = [task for task in MAIN if task.get("name") == "Install into the cluster"]
-        block = install["block"]
+        # The role changes the cluster inside a nested block that holds the deploy lock (tasks/deploy_lock.yml).
+        block = next(task for task in install["block"] if "block" in task)["block"]
         included = [task.get("ansible.builtin.include_tasks") for task in block]
         phases = [(index, task["vars"]["github_runner_arc_node_taint_phase"]) for index, task in enumerate(block) if task.get("ansible.builtin.include_tasks") == "taint_nodes.yml"]
         self.assertEqual([phase for _, phase in phases], ["apply", "release"])

@@ -84,6 +84,10 @@ Scheduled passes are Jobs named `reconciler-` followed by a number the CronJob d
 
 A run the reconciler started sets `github_runner_arc_reconciler_running`, and the role then skips the reconciler's own install, so a pass can never replace its own image or settings with ones that stop it, or remove itself. Its image, schedule, mode and other settings change only through an operator run of `arc.yml`.
 
+## One run at a time
+
+Every run of the ARC role that changes the cluster holds the deploy lock, a Lease (`github_runner_arc_deploy_lock_namespace`/`github_runner_arc_deploy_lock_name`, default `kube-system/github-runner-arc-deploy`), from before its first change until it ends, whether an operator or the reconciler started it. A run that finds the lock held fails before changing anything and names the holder; a reconciler pass that fails this way is simply tried again on its next schedule. Check-mode runs take no lock. `concurrencyPolicy: Forbid` also keeps two passes of the CronJob apart, and `activeDeadlineSeconds` (`github_runner_arc_reconciler_deadline_seconds`) stops a pass that hangs. A run that dies holding the lock blocks others until it expires after `github_runner_arc_deploy_lock_seconds` (default 7200, which must exceed the reconciler's deadline); `kubectl -n kube-system delete lease github-runner-arc-deploy` frees it sooner once that run is known to be dead.
+
 ## When it is broken
 
 A failed pass changes only what it reached; the releases it did not reach stay as they were. Its Job fails, and the status records `"result":"failed"` (or `fetch-failed` when the repository could not be fetched) with the commit. Then:
@@ -93,7 +97,7 @@ A failed pass changes only what it reached; the releases it did not reach stay a
 3. Run `arc.yml` from an operator machine. Any k3s server host holds an admin kubeconfig and can run it, so this does not depend on one particular machine. This run also reinstalls the CronJob from the current settings.
 4. Resume it: `kubectl -n github-runner-platform patch cronjob reconciler -p '{"spec":{"suspend":false}}'`. The role's own apply leaves `suspend` as it found it.
 
-Run `arc.yml` by hand only with the CronJob suspended: `concurrencyPolicy: Forbid` keeps two passes apart, but not a pass and a manual run.
+
 
 ## Placement
 
