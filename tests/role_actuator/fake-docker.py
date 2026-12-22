@@ -3,7 +3,7 @@
 
 containers/<name>/ holds a container: state (running, exited or created), image, mounts (one "<volume> <path>" per line), started-at, and tailscale while its k3s runs with Tailscale up. volumes/<name>/ holds a volume's files and volumes/<name>.labels its labels. log/<container> holds "<time> <text>" lines, of which `docker logs --since` prints those from the time given on.
 
-The node containers are the Compose project FAKE_PROJECT's k3s service (FAKE_SERVER_CONTAINER) and k3s-agent service (FAKE_AGENT_CONTAINER), which `docker compose up` creates with the volumes docker-compose.yml gives them, named as Compose names them, and starts as files/k3s/node-entrypoint.sh does: idling, with no Tailscale, while the role file FAKE_ROLE_FILE names the other role, otherwise with Tailscale up, and for the server at the level LEVEL_FILE records, logging that etcd serves. `docker restart` does the same. `docker exec` runs a command on the local filesystem, save `test -S` of the Tailscale socket, which answers from the tailscale marker, kubectl, which goes to the kubectl on the PATH (tests/role_actuator/fake-kubectl.sh) after reading the kubeconfig the caller gives it on standard input into FAKE_DOCKER/kubeconfigs, and k3s, which goes to the k3s on the PATH (tests/role_actuator/fake-k3s.sh). docker cp moves a real tar stream between processes, so a pipeline that is wired wrongly moves nothing.
+The node containers are the Compose project FAKE_PROJECT's k3s service (FAKE_SERVER_CONTAINER) and k3s-agent service (FAKE_AGENT_CONTAINER), which `docker compose up` creates with the volumes docker-compose.yml gives them, named as Compose names them, and starts as files/k3s/node-entrypoint.sh does: idling, with no Tailscale, while the role file FAKE_ROLE_FILE names the other role or, for the server, its datastore holds k3s's tombstone, otherwise with Tailscale up, and for the server at the level LEVEL_FILE records, logging that etcd serves. `docker restart` does the same. `docker exec` runs a command on the local filesystem, save `test -S` of the Tailscale socket, which answers from the tailscale marker, kubectl, which goes to the kubectl on the PATH (tests/role_actuator/fake-kubectl.sh) after reading the kubeconfig the caller gives it on standard input into FAKE_DOCKER/kubeconfigs, and k3s, which goes to the k3s on the PATH (tests/role_actuator/fake-k3s.sh). docker cp moves a real tar stream between processes, so a pipeline that is wired wrongly moves nothing.
 
 Every call is recorded in FAKE_DOCKER/calls. A start that leaves both node containers running is recorded in FAKE_DOCKER/both-running, and a copy out of a running container or into a volume a running container mounts in FAKE_DOCKER/copied-while-running.
 """
@@ -85,7 +85,8 @@ def start(name: str) -> None:
     marker = container(name) / "tailscale"
     log = root / "log" / name
     log.parent.mkdir(exist_ok=True)
-    if role_file.exists() and role_file.read_text() != ROLE_OF[name]:
+    removed = name == server and (root / "volumes" / f"{os.environ['FAKE_PROJECT']}_k3s-data" / "server" / "db" / "etcd" / "tombstone").exists()
+    if removed or (role_file.exists() and role_file.read_text() != ROLE_OF[name]):
         marker.unlink(missing_ok=True)
         with log.open("a") as handle:
             handle.write(f"{started} idling\n")
