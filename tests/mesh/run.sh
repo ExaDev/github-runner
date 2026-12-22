@@ -1748,10 +1748,10 @@ scenario_rejoin() {
   run_role
   assert_cluster
 
-  log "Every node mounts its role directory read-only"
+  log "Every node mounts its role directory, the fleet-role volume, read-only"
   for index in $(seq 1 "$node_count"); do
-    [ "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/etc/github-runner"}}{{.Source}} {{.RW}}{{end}}{{end}}' "$(container "$index")")" = "${work}/$(node_name "$index")/fleet-role.d false" ] \
-      || fail "$(container "$index") does not mount ${work}/$(node_name "$index")/fleet-role.d read-only at /etc/github-runner"
+    [ "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/etc/github-runner"}}{{.Type}} {{.Name}} {{.RW}}{{end}}{{end}}' "$(container "$index")")" = "volume $(node_name "$index")_fleet-role false" ] \
+      || fail "$(container "$index") does not mount the volume $(node_name "$index")_fleet-role read-only at /etc/github-runner"
   done
   cluster_id=$(etcd_cluster_id 1)
   [ -n "$cluster_id" ] || fail "could not read the etcd cluster ID"
@@ -1788,7 +1788,7 @@ scenario_rejoin() {
   [ "$(etcd_cluster_id 2)" = "$cluster_id" ] || fail "the cluster ID changed while $(node_name 1) refused to start"
 
   log "Given a join URL naming $(node_name 2) in its role directory, it joins the cluster that exists"
-  printf 'https://%s.mesh.grtest.internal:6443\n' "$(node_name 2)" > "${work}/$(node_name 1)/fleet-role.d/join-url"
+  in_volume "$(node_name 1)_fleet-role" "printf 'https://%s.mesh.grtest.internal:6443\\n' $(node_name 2) > /volume/join-url"
   docker restart "$(container 1)" >/dev/null
   wait_for "$(node_name 1) to be a started voting member of etcd again" 600 node1_voter_started
   wait_for "$(node_name 1)'s Node to report EtcdIsVoter" 300 node1_is_voter
@@ -1805,7 +1805,7 @@ scenario_rejoin() {
   assert_cluster
 
   log "A role file naming the agent leaves the server container idle, with no k3s"
-  printf 'agent\n' > "${work}/$(node_name 1)/fleet-role.d/role"
+  in_volume "$(node_name 1)_fleet-role" "printf 'agent\\n' > /volume/role"
   docker restart "$(container 1)" >/dev/null
   wait_for "$(node_name 1) to say its role file names the agent" 120 container_logged 1 "/etc/github-runner/role names 'agent', not server, so k3s is not started"
   wait_for "$(node_name 1) to run nothing but the idle wait" 60 node1_idles
@@ -2096,7 +2096,7 @@ role_actuator_docker() {
   wait_for "${node}'s actuator to report the step-down done" "$actuator_wait_seconds" actuator_reported step-down "done" "$node"
   actuator_report "$node"
   [ "$(docker exec "$server" cat /run/regrade-level </dev/null)" = etcd-only ] || fail "${node}'s server did not start at etcd-only"
-  [ "$(cat "${work}/${node}/fleet-role.d/role")" = agent ] || fail "${node}'s role file does not name the agent after the step-down"
+  [ "$(in_volume "${node}_fleet-role" 'cat /volume/role')" = agent ] || fail "${node}'s role file does not name the agent after the step-down"
 
   log "Removing ${node}'s member through k3s's annotation, after which its actuator finishes it as an agent"
   kubectl_on 1 annotate --overwrite node "$node" etcd.k3s.cattle.io/remove=true >/dev/null
@@ -2172,7 +2172,7 @@ scenario_role_swap() {
   [ "$(docker_state "$(container 1)")" = exited ] || fail "${node}'s server container is $(docker_state "$(container 1)"), not stopped"
   wait_for "${node}'s agent to run" 300 container_is "grtest-node1-agent" running
   in_volume "${node}_k3s-data" 'test -d /volume/server/db.demoted && test ! -e /volume/server/db' || fail "${node}'s datastore was not moved aside in its k3s-data volume"
-  [ "$(cat "${work}/${node}/fleet-role.d/role")" = agent ] || fail "${node}'s role file does not name the agent"
+  [ "$(in_volume "${node}_fleet-role" 'cat /volume/role')" = agent ] || fail "${node}'s role file does not name the agent"
   [ "$(agent_password_hash 1)" = "$password" ] || fail "${node}'s agent has another node password"
   wait_for "${node}'s agent to be on the mesh" 120 has_mesh_address grtest-node1-agent
   [ "$(agent_address 1)" = "$address" ] || fail "${node}'s agent has another Tailscale address"
@@ -2238,7 +2238,7 @@ scenario_role_swap_paused() {
   done
   wait_for "${out}'s agent to run" 600 container_is "grtest-node${out_node}-agent" running
   in_volume "${out}_k3s-data" 'test -d /volume/server/db.demoted && test ! -e /volume/server/db' || fail "${out}'s datastore was not moved aside"
-  [ "$(cat "${work}/${out}/fleet-role.d/role")" = agent ] || fail "${out}'s role file does not name the agent"
+  [ "$(in_volume "${out}_fleet-role" 'cat /volume/role')" = agent ] || fail "${out}'s role file does not name the agent"
   [ "$(docker_state "$(container "$out_node")")" = exited ] || fail "${out}'s server container is $(docker_state "$(container "$out_node")"), not stopped"
   [ "$(etcd_members 1 | wc -l | tr -d ' ')" = 3 ] || { etcd_members 1; fail "the member count changed after ${out} was finished"; }
 }
