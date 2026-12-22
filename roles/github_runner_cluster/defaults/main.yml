@@ -348,6 +348,13 @@ github_runner_cluster_runtime_watchdog_daemon_plist: "/Library/LaunchDaemons/{{ 
 # Derived, never set directly: the directory under the connecting user's home that holds the script every start of a Colima profile goes through (files/colima-start.sh, tasks/colima_start_script.yml), and the command that starts this host's profile with it, to which `colima start` flags can be added.
 github_runner_cluster_runtime_start_dir: "{{ ansible_facts['env']['HOME'] }}/.local/share/exadev-github-runner/colima-start"
 github_runner_cluster_runtime_start_command: "{{ ['/bin/bash', github_runner_cluster_runtime_start_dir ~ '/colima-start.sh', github_runner_cluster_effective_runtime.colima_profile] }}"
+# Derived, never set directly: the file that tells the watchdog a stop of the profile is on purpose, and how long the role's own lasts if the run never removes it (tasks/runtime_hold.yml). It covers the steps between the two, each bounded by its own timeout: a clean stop and a forced one, and the start.
+github_runner_cluster_runtime_hold_file: "{{ github_runner_cluster_runtime_watchdog_dir }}/state/stopped-until"
+github_runner_cluster_runtime_hold_seconds: >-
+  {{ 2 * ([github_runner_cluster_native_ready_timeout | int, github_runner_cluster_runtime_clean_stop_timeout | int + github_runner_cluster_runtime_kill_grace | int] | max)
+     + ([github_runner_cluster_native_ready_timeout | int, github_runner_cluster_runtime_watchdog_start_timeout | int] | max) }}
+# Derived, never set directly: the command a message gives for starting the profile through its launchd job.
+github_runner_cluster_runtime_kickstart: "{{ 'sudo launchctl kickstart system/' if github_runner_cluster_runtime_at_boot | bool else 'launchctl kickstart gui/' ~ ansible_facts['user_uid'] ~ '/' }}{{ github_runner_cluster_runtime_launchd_label }}"
 # The Colima profile that runs this collection's k3s node, which must come back with no one logged in: the one github_runner_cluster_runtime_autostart_at auto starts at boot. Any other profile on the host (a `default` profile a host keeps for other workloads, say) keeps the login agent.
 github_runner_cluster_runtime_boot_profile: node
 # Which container runtime a macOS host runs: auto takes it from the Docker context the role drives (colima or colima-<profile> is Colima, desktop-linux is Docker Desktop, anything else is other), colima, docker_desktop and other say so for a host whose context does not tell (DOCKER_HOST set, a context with another name).

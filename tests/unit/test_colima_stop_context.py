@@ -35,6 +35,20 @@ class StopContextTest(unittest.TestCase):
         self.assertTrue(stops)
         self.assertEqual([stop for stop in stops if stop[2] != STOP_ENVIRONMENT], [])
 
+    def test_every_file_that_stops_a_profile_first_tells_the_watchdog(self) -> None:
+        # The watchdog starts a stopped profile unless the stop was announced (tasks/runtime_hold.yml).
+        for path in sorted((ROLE / "tasks").rglob("*.yml")):
+            steps = []
+            for task in tasks_in(yaml.safe_load(path.read_text())):
+                words = re.findall(r"[\w./-]+", str(task.get("ansible.builtin.command") or {}))
+                if any(pair == ("colima", "stop") for pair in zip(words, words[1:])):
+                    steps.append("stop")
+                elif task.get("ansible.builtin.include_tasks") == "runtime_hold.yml":
+                    steps.append("hold")
+            if "stop" in steps:
+                with self.subTest(path=path.name):
+                    self.assertEqual(steps[0], "hold")
+
     def test_every_script_line_that_stops_a_profile_sets_the_empty_configuration(self) -> None:
         stops = [line.strip() for path in sorted((ROLE / "files").rglob("*.sh")) for line in path.read_text().splitlines() if re.search(r"\bcolima stop --profile", line) and not line.lstrip().startswith("#")]
         self.assertTrue(stops)

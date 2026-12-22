@@ -346,9 +346,11 @@ if tool == "colima":
     state = vm(profile)
     if args[0] == "stop":
         docker_context_store.colima("stop", "colima-" + profile)
+        write(read("watchdog", "state", "stopped-until") or "none", "hold-at-stop")
         state["status"] = "Stopped"
         save(state)
     elif args[0] == "start":
+        write(read("watchdog", "state", "stopped-until") or "none", "hold-at-start")
         if read("colima-start-fails") is not None:
             die("colima: the VM did not start")
         if "--activate=false" not in args:
@@ -516,6 +518,7 @@ class ColimaSizeRoleTest(unittest.TestCase):
                 "github_runner_cluster_runtime_environment": {"DOCKER_CONTEXT": f"colima-{name}", "PATH": f"{self.bin}{os.pathsep}/usr/bin{os.pathsep}/bin", "COLIMA_HOME": str(self.colima_home)},
                 "github_runner_cluster_runtime_colima_home": str(self.colima_home),
                 "github_runner_cluster_runtime_start_dir": str(self.work / "colima-start"),
+                "github_runner_cluster_runtime_watchdog_dir": str(self.stub / "watchdog"),
             }
             for name in (*self.SERVERS, "agent1")
         }
@@ -613,6 +616,20 @@ class ColimaSizeRoleTest(unittest.TestCase):
                     result = self.run_role(limit="server1", github_runner_cluster_colima_memory_gib=8)
                     self.assertEqual(result.returncode != 0, fails, result.stdout + result.stderr)
                     self.assertEqual(read_contexts(self.docker_config), (current, ["colima-server1", "desktop-linux"]))
+
+    def test_the_watchdog_is_told_of_the_stop_until_the_resize_is_over_also_when_the_start_fails(self) -> None:
+        for fails in (True, False):
+            with self.subTest(start_fails=fails):
+                self.vm("server1")
+                flag = self.stub / "colima-start-fails"
+                flag.write_text("") if fails else flag.unlink(missing_ok=True)
+                before = int(datetime.now(timezone.utc).timestamp())
+                result = self.run_role(limit="server1", github_runner_cluster_colima_memory_gib=8)
+                self.assertEqual(result.returncode != 0, fails, result.stdout + result.stderr)
+                for moment in ("hold-at-stop", "hold-at-start"):
+                    # Long enough for the stop and the start, each bounded by the fixture's 20 seconds.
+                    self.assertGreaterEqual(int((self.stub / moment).read_text()), before + 40, moment)
+                self.assertFalse((self.stub / "watchdog" / "state" / "stopped-until").exists())
 
     def test_the_cluster_is_checked_before_the_cordon_and_again_before_the_stop(self) -> None:
         self.run_role(limit="server1", github_runner_cluster_colima_memory_gib=8)

@@ -182,6 +182,10 @@
             - not ansible_check_mode
             - not (github_runner_cluster_runtime_wedged | bool and github_runner_cluster_runtime_force_stop_wedged | bool)
 
+        - name: Keep the watchdog from starting the profile while this run stops and starts it
+          ansible.builtin.include_tasks: runtime_hold.yml
+          when: not ansible_check_mode
+
         - name: Stop the wedged profile cleanly
           ansible.builtin.command:
             argv:

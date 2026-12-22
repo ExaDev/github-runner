@@ -120,6 +120,9 @@
       # Before the stop, so that a failure here leaves the VM running. A host with github_runner_cluster_runtime_autostart off has no copy from runtime.yml.
       ansible.builtin.include_tasks: colima_start_script.yml
 
+    - name: Keep the watchdog from starting the profile again while it is resized
+      ansible.builtin.include_tasks: runtime_hold.yml
+
     - name: Stop the Colima profile
       # With the stop environment, which keeps the stop from removing the profile's Docker context (github_runner_cluster_runtime_stop_environment in defaults/main.yml).
       ansible.builtin.command:
@@ -196,6 +199,12 @@
           and check its node before running again.{% else %}Not {{ github_runner_cluster_colima_size_action }}: {{ github_runner_cluster_colima_size_failure }}.
           The VM was not touched.{% endif %} {{ github_runner_cluster_colima_size_cordon }}
   always:
+    - name: Give the profile back to the watchdog
+      ansible.builtin.file:
+        path: "{{ github_runner_cluster_runtime_hold_file }}"
+        state: absent
+      when: github_runner_cluster_runtime_held.rc | default(1) == 0
+
     - name: Read the Lease again, to give it back
       become: "{{ github_runner_cluster_native_api_become }}"
       ansible.builtin.command:

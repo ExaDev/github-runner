@@ -1,15 +1,17 @@
 #!/bin/bash
-# Restarts a Colima VM whose container runtime has stopped answering. One launchd tick runs it once (templates/colima-watchdog-launchd.plist.j2), and a tick that finds the runtime healthy does nothing and prints nothing.
+# Restarts a Colima VM whose container runtime has stopped answering, and starts one that is stopped although nobody stopped it on purpose. One launchd tick runs it once (templates/colima-watchdog-launchd.plist.j2), and a tick that finds the runtime healthy does nothing and prints nothing.
 #
 # A VZ-backed VM can stop with no crash report while its process still runs, so Colima still counts it as running: the Docker socket then never answers and the node's containers die with it. tasks/runtime_wedged.yml deals with that, but only when the playbook runs, so a VM that wedges between runs stays down. This script applies the same evidence continuously: it acts only when every one of these holds, so a loaded host, a restarting daemon and a VM that is still booting are left alone.
 #
 # 1. `docker info` failed on WATCHDOG_FAILURES consecutive runs (the count is kept in the state directory, and any answer resets it);
-# 2. the profile's VM is running, read by colima_vm.pl (beside this script) from its Lima instance files, never through `colima list`, which hangs while the VM's Lima host agent does not answer although the VM runs; and all of these hold: a command in the guest (`colima ssh -- true`) fails within WATCHDOG_PROBE_TIMEOUT seconds; the VM's host agent (limactl hostagent, named by the pid file in the profile's Lima directory) has been running for more than WATCHDOG_BOOT_GRACE seconds, so a VM that was just restarted is never restarted again at once; and the Docker context the probe used points at this profile's socket, so a failing probe of another runtime never restarts this VM;
+# 2. the profile's VM is stopped, or running and wedged. Which of the two is read by colima_vm.pl (beside this script) from its Lima instance files, never through `colima list`, which hangs while the VM's Lima host agent does not answer although the VM runs. It is wedged when all of these hold: a command in the guest (`colima ssh -- true`) fails within WATCHDOG_PROBE_TIMEOUT seconds; the VM's host agent (limactl hostagent, named by the pid file in the profile's Lima directory) has been running for more than WATCHDOG_BOOT_GRACE seconds, so a VM that was just restarted is never restarted again at once; and the Docker context the probe used points at this profile's socket, so a failing probe of another runtime never restarts this VM;
 # 3. the restart log allows it: at most WATCHDOG_MAX_RESTARTS in the last hour, and the gap since the previous one is at least WATCHDOG_MIN_GAP seconds doubled for every further restart in that hour.
 #
-# A profile whose VM is stopped is left alone: the launchd job that starts it at boot or login owns that case, and a stop that the role's own resize or an operator made on purpose must not be undone from here. A restart is `colima stop` (then `colima stop --force` when that fails or times out) and colima-start.sh, which runs `colima start --activate=false` after ending a network bridge the stopped VM left behind, each bounded by run_bounded.pl; both scripts sit beside this one; those, and the guest probe, are the only colima calls, since they need the host agent and a reading does not. A restart stops every container on the host, which then come back with the VM (restart: unless-stopped). Every decision that is not "healthy" is one line on standard output, which launchd writes to the job's log.
+# A stop on purpose is one announced beforehand: the file stopped-until in the state directory holds the time, in seconds since the epoch, until which the profile is to be left alone, whatever its state. The role writes it before every stop it makes and removes it after the start, and a person does the same (the cluster role's README says how). It carries a time so that a run cut off between the two cannot switch the watchdog off for good. A file that gives no time does not count. A profile that a `colima start` is already bringing up is left to it, since launchd's start job runs at boot or login beside this one.
 #
-# Settings come from the environment: WATCHDOG_PROFILE and WATCHDOG_STATE_DIR (required), COLIMA_HOME, DOCKER_CONTEXT, and the WATCHDOG_* numbers below, each with the default shown. Exit status: 0 healthy or nothing to do yet, 1 a restart was needed and refused or failed, 2 misuse, a supervisor that could not run or instance files that could not be read.
+# A stopped VM is only started, and its Docker context is not looked at, because a stop can have removed it. Otherwise a restart is `colima stop` (then `colima stop --force` when that fails or times out) and colima-start.sh, which runs `colima start --activate=false` after ending a network bridge the stopped VM left behind, each bounded by run_bounded.pl; both scripts sit beside this one; those, and the guest probe, are the only colima calls, since they need the host agent and a reading does not. A restart stops every container on the host, which then come back with the VM (restart: unless-stopped). A VM that runs without the network address its profile is set to have is reported, once until it has it again, and never restarted for it: Colima starts a VM whose network bridge failed with a warning only. Every decision that is not "healthy" is one line on standard output, which launchd writes to the job's log.
+#
+# Settings come from the environment: WATCHDOG_PROFILE and WATCHDOG_STATE_DIR (required), COLIMA_HOME, DOCKER_CONTEXT, and the WATCHDOG_* numbers below, each with the default shown. Exit status: 0 healthy or nothing to do yet, 1 a restart was needed and refused or failed, or brought the VM up without its address, 2 misuse, a supervisor that could not run or instance files that could not be read.
 set -u
 
 : "${WATCHDOG_PROFILE:?WATCHDOG_PROFILE is required}"
@@ -29,6 +31,9 @@ bounded="$here/run_bounded.pl"
 vm_reader="$here/colima_vm.pl"
 failures_file="$WATCHDOG_STATE_DIR/failures"
 restarts_file="$WATCHDOG_STATE_DIR/restarts"
+hold_file="$WATCHDOG_STATE_DIR/stopped-until"
+no_address_file="$WATCHDOG_STATE_DIR/no-address"
+colima_home="${COLIMA_HOME:-$HOME/.colima}"
 
 log() {
   printf '%s colima-watchdog[%s]: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$WATCHDOG_PROFILE" "$*"
@@ -46,6 +51,46 @@ supervisor_failed() {
   [ "$1" -eq 127 ] || [ "$1" -eq 255 ]
 }
 
+# The profile's VM from its instance files: one JSON line, none when the profile has no instance.
+read_vm() {
+  COLIMA_HOME="$colima_home" perl "$vm_reader" "$WATCHDOG_PROFILE" 2>&1
+}
+
+# Exits when the profile is stopped, or about to be, on purpose. The failures counted so far say nothing of the VM that comes back.
+leave_a_held_profile() {
+  local until now
+  [ -f "$hold_file" ] || return 0
+  until="$(cat "$hold_file")"
+  case "$until" in
+    '' | *[!0-9]*)
+      log "$hold_file does not give a time in seconds since the epoch, so it does not count as a stop on purpose"
+      return 0
+      ;;
+  esac
+  now="$(date +%s)"
+  if [ "$until" -gt "$now" ]; then
+    rm -f "$failures_file"
+    log "docker info failed, and the profile is stopped on purpose for another $((until - now)) seconds ($hold_file); leaving the VM alone"
+    exit 0
+  fi
+}
+
+# Reports a running VM that has no network address although its profile is set to have one, and then returns 1. Reported once, until the VM has the address again. A reading that fails says nothing here; it is reported where the VM's state decides something.
+report_missing_address() {
+  local vm
+  vm="$(read_vm)" || return 0
+  case "$vm" in
+    *'"status":"Running"'*'"address":false'*)
+      if [ ! -f "$no_address_file" ]; then
+        log "the VM runs without the network address its profile is set to have: its network bridge did not start ($colima_home/$WATCHDOG_PROFILE/daemon/daemon.log says why), most often because the socket_vmnet of an earlier VM still runs and holds its pid file. Nothing is restarted for it; the cluster role's README says how to recover"
+        touch "$no_address_file"
+      fi
+      return 1
+      ;;
+    *) rm -f "$no_address_file" ;;
+  esac
+}
+
 mkdir -p "$WATCHDOG_STATE_DIR" || exit 2
 touch "$restarts_file" || exit 2
 
@@ -57,8 +102,11 @@ if supervisor_failed "$probe"; then
 fi
 if [ "$probe" -eq 0 ]; then
   rm -f "$failures_file"
+  report_missing_address
   exit 0
 fi
+
+leave_a_held_profile
 
 count=0
 if [ -f "$failures_file" ]; then
@@ -72,9 +120,7 @@ if [ "$count" -lt "$FAILURES" ]; then
   exit 0
 fi
 
-# The profile's VM, Running or Stopped, from its Lima instance files (one JSON line, none when the profile has no instance).
-colima_home="${COLIMA_HOME:-$HOME/.colima}"
-if ! vm="$(COLIMA_HOME="$colima_home" perl "$vm_reader" "$WATCHDOG_PROFILE" 2>&1)"; then
+if ! vm="$(read_vm)"; then
   log "colima_vm.pl could not read the profile's Lima instance ($vm); this says nothing about the VM"
   exit 2
 fi
@@ -136,15 +182,21 @@ EOF
     fi
     report="docker info failed on $count consecutive runs, the guest does not answer and the VM's host agent has run for $age seconds"
     ;;
-  *)
-    if [ -z "$status" ]; then
-      log "docker info failed on $count consecutive runs and the profile has no Lima instance under $colima_home; only a running VM is restarted"
-    else
-      log "docker info failed on $count consecutive runs and the profile's VM is '$status'; only a running VM is restarted"
+  Stopped)
+    if bash "$here/colima-start.sh" --being-started "$WATCHDOG_PROFILE"; then
+      log "docker info failed on $count consecutive runs and the profile's VM is stopped, but it is already being started; leaving it to that"
+      exit 0
     fi
+    report="docker info failed on $count consecutive runs and the profile's VM is stopped, with no stop on purpose recorded"
+    ;;
+  *)
+    log "docker info failed on $count consecutive runs and the profile has no Lima instance under $colima_home; there is no VM to start"
     exit 0
     ;;
 esac
+
+# Again, since the probes above take a while and the role may have begun a stop meanwhile.
+leave_a_held_profile
 
 now="$(date +%s)"
 recent=0
@@ -176,17 +228,21 @@ fi
 printf '%s\n' "$now" >>"$restarts_file"
 rm -f "$failures_file"
 
-log "$report; restarting: colima stop, then start"
-# colima stop removes the profile's Docker context, through the docker CLI and only when the CLI finds it, which would make `default` the user's current context when it was the current one, and the start below does not make it current again. /var/empty is a directory macOS keeps empty: with it as the CLI's configuration the stop finds no context, and the user's stays as it is, whether or not the start succeeds.
-DOCKER_CONFIG=/var/empty bounded_run "$CLEAN_STOP_TIMEOUT" colima stop --profile "$WATCHDOG_PROFILE" >/dev/null 2>&1
-stop=$?
-if supervisor_failed "$stop"; then
-  log "run_bounded.pl could not run colima stop (exit $stop)"
-  exit 2
-fi
-if [ "$stop" -ne 0 ]; then
-  log "colima stop exited $stop; stopping without a graceful shutdown"
-  DOCKER_CONFIG=/var/empty colima stop --profile "$WATCHDOG_PROFILE" --force >/dev/null 2>&1
+if [ "$status" = Running ]; then
+  log "$report; restarting: colima stop, then start"
+  # colima stop removes the profile's Docker context, through the docker CLI and only when the CLI finds it, which would make `default` the user's current context when it was the current one, and the start below does not make it current again. /var/empty is a directory macOS keeps empty: with it as the CLI's configuration the stop finds no context, and the user's stays as it is, whether or not the start succeeds.
+  DOCKER_CONFIG=/var/empty bounded_run "$CLEAN_STOP_TIMEOUT" colima stop --profile "$WATCHDOG_PROFILE" >/dev/null 2>&1
+  stop=$?
+  if supervisor_failed "$stop"; then
+    log "run_bounded.pl could not run colima stop (exit $stop)"
+    exit 2
+  fi
+  if [ "$stop" -ne 0 ]; then
+    log "colima stop exited $stop; stopping without a graceful shutdown"
+    DOCKER_CONFIG=/var/empty colima stop --profile "$WATCHDOG_PROFILE" --force >/dev/null 2>&1
+  fi
+else
+  log "$report; starting it"
 fi
 
 bounded_run "$START_TIMEOUT" bash "$here/colima-start.sh" "$WATCHDOG_PROFILE" >/dev/null 2>&1
@@ -195,5 +251,8 @@ if [ "$start" -ne 0 ]; then
   log "colima start exited $start; the next run decides again, within the restart cap"
   exit 1
 fi
-log "restarted"
+# Reported whatever was reported before, since this is another start.
+rm -f "$no_address_file"
+report_missing_address || exit 1
+log "$([ "$status" = Running ] && echo restarted || echo started)"
 exit 0

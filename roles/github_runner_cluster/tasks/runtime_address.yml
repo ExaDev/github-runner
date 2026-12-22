@@ -1,0 +1,19 @@
+---
+# macOS hosts with a Colima runtime only (end_checks.yml includes it). Fails when the profile is set to have a network address and its VM was started without the interface that carries it. Colima starts the VM all the same when the profile's network bridge (socket_vmnet) does not start, and only warns. The most common cause is a bridge of an earlier VM that still runs: it is root's, so it outlives a VM and a Colima daemon that were killed, and it keeps its pid file locked, so the next one exits. files/colima-start.sh ends such a bridge before a start, so this is a VM that was started another way or whose bridge failed for another reason. The role restarts nothing for it, since that takes the node down while it lasts. Read from the profile's and the instance's files (files/colima_vm.pl), so it does not see an interface that got no DHCP lease. Read-only, so it runs under --check too.
+
+- name: Read whether the Colima VM has the network address its profile is set to have
+  ansible.builtin.command:
+    argv: [perl, -e, "{{ lookup('ansible.builtin.file', 'colima_vm.pl') }}", "{{ github_runner_cluster_effective_runtime.colima_profile }}"]
+  environment: "{{ github_runner_cluster_runtime_environment | combine({'COLIMA_HOME': github_runner_cluster_runtime_colima_dir}) }}"
+  register: github_runner_cluster_runtime_address
+  changed_when: false
+  check_mode: false
+
+- name: Fail while the Colima VM runs without the network address its profile is set to have
+  ansible.builtin.fail:
+    msg: >-
+      The VM of the Colima profile {{ github_runner_cluster_effective_runtime.colima_profile }} runs without the network address the profile is set to have, because its network bridge did not start
+      ({{ github_runner_cluster_runtime_colima_dir }}/{{ github_runner_cluster_effective_runtime.colima_profile }}/daemon/daemon.log says why). This role does not restart a running VM.
+      At a time the node may be down, stop the profile (DOCKER_CONFIG=/var/empty colima stop --profile {{ github_runner_cluster_effective_runtime.colima_profile }}) and start its job again
+      ({{ github_runner_cluster_runtime_kickstart }}), which first ends a socket_vmnet that an earlier VM left running, then run the role again.
+  when: github_runner_cluster_runtime_address.stdout_lines | map('from_json') | selectattr('address', 'sameas', false) | list | length > 0
