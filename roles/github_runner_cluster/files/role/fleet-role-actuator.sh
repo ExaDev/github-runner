@@ -373,11 +373,15 @@ finish_due() {
   [ -n "$swap" ] && [ "$(node_annotation "$STEP_ANNOTATION")" = step-down ]
 }
 
-# One look at the Node: a snapshot it asks for, the step it asks for, then the finish of a demotion whose role file names the agent while something of the server is left or the finish is unreported. A step reported done, failed or refused for the swap is not taken again (the controller decides what follows a failure), except that a step whose report the API did not take is taken again, every step being idempotent and the report being made again when it ends; a finish is taken until it is reported done, since it can never cost quorum.
+# One look at the Node (and, with no API server to look through, only the finish of a server whose datastore holds k3s's tombstone): a snapshot it asks for, the step it asks for, then the finish of a demotion whose role file names the agent while something of the server is left or the finish is unreported. A step reported done, failed or refused for the swap is not taken again (the controller decides what follows a failure), except that a step whose report the API did not take is taken again, every step being idempotent and the report being made again when it ends; a finish is taken until it is reported done, since it can never cost quorum.
 watch_pass() {
   local entry request swap step desired
   if ! select_api_server; then
     say "no API server answers (tried: $(api_candidates_text)); waiting"
+    # A server that restarts on k3s's tombstone idles without joining the mesh, so on a Docker host no node container is left to reach the API through until the agent runs, which only this finish does. The tombstone alone proves the member gone, so no API is needed.
+    if [ "$(read_role)" = server ] && datastore_tombstoned; then
+      run_step finish-demote '' || true
+    fi
     return 1
   fi
   read_node || return 1
