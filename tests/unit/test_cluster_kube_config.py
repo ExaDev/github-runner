@@ -30,7 +30,12 @@ class SettingsTest(unittest.TestCase):
         self.assertIs(DEFAULTS[SWITCH], True)
         self.assertEqual(SPECS[SWITCH]["type"], "bool")
         self.assertIs(SPECS[SWITCH]["default"], True)
-        self.assertEqual(SPECS[PATH_VARIABLE]["type"], "str")
+
+    def test_no_declared_option_defaults_to_a_value_read_from_facts(self) -> None:
+        # The role validates its declared options against meta/argument_specs.yml before any facts are gathered, and the validation templates each value, so a declared option whose default reads ansible_facts fails every run of the role.
+        for name in SPECS:
+            with self.subTest(name=name):
+                self.assertNotIn("ansible_facts", str(DEFAULTS.get(name, "")))
 
     def test_the_default_path_is_kubectl_s_own_in_the_target_s_home(self) -> None:
         self.assertEqual(DEFAULTS[PATH_VARIABLE], "{{ ansible_facts['env']['HOME'] }}/.kube/config")
