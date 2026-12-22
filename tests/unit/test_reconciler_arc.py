@@ -175,6 +175,17 @@ class ImageTest(unittest.TestCase):
         matrix = release["jobs"]["build-images"]["strategy"]["matrix"]["include"]
         self.assertIn({"name": "reconciler", "dockerfile": "reconciler/Dockerfile", "image": "ghcr.io/exadev/github-runner-reconciler"}, matrix)
 
+    def test_the_images_kubectl_is_within_one_minor_of_the_tested_k3s(self) -> None:
+        # kubectl supports one minor version of skew from the API server (https://kubernetes.io/releases/version-skew-policy/#kubectl), so it is pinned from the k3s the collection tests rather than taken from the base image's package, which follows the distribution's release.
+        dockerfile = (ROOT / "reconciler" / "Dockerfile").read_text()
+        self.assertNotRegex(dockerfile, r"apk add[^\n]*\bkubectl\b")
+        pinned = re.search(r"^ARG KUBECTL_VERSION=v1\.(\d+)\.\d+$", dockerfile, re.MULTILINE)
+        assert pinned is not None, "reconciler/Dockerfile pins KUBECTL_VERSION"
+        cluster = yaml.safe_load((ROOT / "roles" / "github_runner_cluster" / "defaults" / "main.yml").read_text())
+        tested = re.match(r"v1\.(\d+)\.", cluster["github_runner_cluster_k3s_tested_version"])
+        assert tested is not None
+        self.assertLessEqual(abs(int(pinned.group(1)) - int(tested.group(1))), 1)
+
     def test_pull_requests_build_and_smoke_test_the_image(self) -> None:
         ci = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())
         job = ci["jobs"]["reconciler-image"]
