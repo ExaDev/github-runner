@@ -1,3 +1,9 @@
+## [4.1.1](https://github.com/ExaDev/github-runner/compare/v4.1.0...v4.1.1) (2026-12-22)
+
+### Bug Fixes
+
+* **cluster:** start the Colima VM outside launchd's background tier ([503bc21](https://github.com/ExaDev/github-runner/commit/503bc2139ba097227cfe9d536e8c521f1aea86be))
+
 ## [4.1.0](https://github.com/ExaDev/github-runner/compare/v4.0.3...v4.1.0) (2026-12-22)
 
 ### Features
