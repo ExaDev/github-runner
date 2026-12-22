@@ -1,3 +1,9 @@
+## [4.4.0](https://github.com/ExaDev/github-runner/compare/v4.3.2...v4.4.0) (2026-12-22)
+
+### Features
+
+* **cluster:** let a Compose node set its kubelet image GC and eviction figures ([fbc3a78](https://github.com/ExaDev/github-runner/commit/fbc3a78127bbaca78c59af470d804bc475789583))
+
 ## [4.3.2](https://github.com/ExaDev/github-runner/compare/v4.3.1...v4.3.2) (2026-12-22)
 
 ### Bug Fixes
