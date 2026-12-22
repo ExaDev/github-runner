@@ -1,16 +1,12 @@
 ---
-# Runs the cluster role's tasks/kube_config.yml for tests/unit/test_cluster_kube_config.py. The host's role is the extra variable github_runner_cluster_docker_role, and HOME is stood in for by the extra variable host_home, so the link lands in the test's own directory and never in a real home.
+# Runs the cluster role's tasks/kube_config.yml for tests/unit/test_cluster_kube_config.py. The host's role is the extra variable github_runner_cluster_docker_role, the extra variable caller_gathers_facts says whether the play gathers facts before the role, and HOME on the host is the extra variable host_home, so the link lands in the test's own directory and never in a real home.
 - name: Run the cluster role's default kubeconfig link
   hosts: all
   connection: local
-  gather_facts: false
+  gather_facts: "{{ caller_gathers_facts }}"
+  environment:
+    HOME: "{{ host_home }}"
   tasks:
-    - name: Stand in for the host's facts
-      ansible.builtin.set_fact:
-        ansible_facts:
-          env:
-            HOME: "{{ host_home }}"
-
     - name: Include the default kubeconfig link
       ansible.builtin.include_role:
         name: exadev.github_runner.github_runner_cluster

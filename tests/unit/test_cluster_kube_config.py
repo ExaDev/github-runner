@@ -81,7 +81,7 @@ class LinkTest(unittest.TestCase):
         self.kubeconfig = self.home / ".github-runner" / "kubeconfig" / "kubeconfig.yaml"
         self.link = self.home / ".kube" / "config"
 
-    def run_role(self, role: str = "server", check: bool = False, **variables: Any) -> subprocess.CompletedProcess[str]:
+    def run_role(self, role: str = "server", check: bool = False, caller_gathers_facts: bool = False, **variables: Any) -> subprocess.CompletedProcess[str]:
         inventory = self.tmp / "inventory.yml"
         host = {"ansible_connection": "local", "ansible_become": False, "ansible_python_interpreter": "auto_silent", "github_runner_cluster_kubeconfig_path": str(self.kubeconfig), **variables}
         inventory.write_text(yaml.safe_dump({"all": {"hosts": {"host": host}}}))
@@ -93,7 +93,7 @@ class LinkTest(unittest.TestCase):
             "ANSIBLE_INVENTORY_UNPARSED_WARNING": "false",
             "ANSIBLE_RETRY_FILES_ENABLED": "false",
         }
-        extra = {"host_home": str(self.home), "github_runner_cluster_docker_role": role}
+        extra = {"host_home": str(self.home), "github_runner_cluster_docker_role": role, "caller_gathers_facts": caller_gathers_facts}
         command = [ANSIBLE_PLAYBOOK, "-i", str(inventory), str(RUN), "-e", json.dumps(extra)]
         if check:
             command.append("--check")
@@ -115,6 +115,13 @@ class LinkTest(unittest.TestCase):
         self.assertEqual(os.readlink(self.link), str(self.kubeconfig))
         self.assertEqual(self.link.parent.stat().st_mode & 0o777, 0o700)
         self.assert_no_warning(result)
+
+    def test_the_link_is_made_whether_or_not_the_caller_gathered_facts(self) -> None:
+        for gathers in (False, True):
+            with self.subTest(caller_gathers_facts=gathers):
+                self.link.unlink(missing_ok=True)
+                self.run_role(caller_gathers_facts=gathers)
+                self.assertEqual(os.readlink(self.link), str(self.kubeconfig))
 
     def test_a_second_run_changes_nothing(self) -> None:
         self.run_role()

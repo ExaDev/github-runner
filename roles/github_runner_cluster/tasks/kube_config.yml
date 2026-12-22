@@ -1,6 +1,17 @@
 ---
 # Points the connecting user's default kubeconfig (github_runner_cluster_kube_config_path, ~/.kube/config) at the admin kubeconfig the kubeconfig-mirror service keeps on a Compose server (github_runner_cluster_kubeconfig_path), so that a plain `kubectl` on the host reaches the cluster instead of falling back to localhost:8080. A symlink, not a copy, so it follows every kubeconfig the mirror publishes. The role owns the path only while it is absent or already that symlink: a regular file or a symlink to anything else is the user's own, left as it is with a warning naming it. On a host whose node is an agent, which has no mirror and so no kubeconfig of its own, the role's own symlink is removed (it would name a server that no longer runs there) and anything else is left alone. Included by tasks/main.yml for a Compose node only; a native server's admin kubeconfig is root's alone (templates/native/server.yaml.j2).
 
+- name: Read the connecting user's environment
+  # The default path is in that user's home. A caller that gathered facts already has it; for one that did not (gather_facts: false) the role has read only the platform (host_os.yml), so this reads just the environment.
+  ansible.builtin.setup:
+    gather_subset:
+      - "!all"
+      - "!min"
+      - env
+  when:
+    - github_runner_cluster_kube_config_link | bool
+    - "'env' not in ansible_facts"
+
 - name: Read what the default kubeconfig path holds now
   ansible.builtin.stat:
     path: "{{ github_runner_cluster_kube_config_path }}"
