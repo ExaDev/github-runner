@@ -103,6 +103,15 @@
     - name: Install the role controller, or remove it when turned off
       ansible.builtin.include_tasks: install_fleet_role.yml
 
+    - name: Wait for the cluster's API before install_reconciler
+      ansible.builtin.include_tasks: wait_for_api.yml
+      when: not (github_runner_arc_reconciler_running | bool)
+
+    # Never from a run the reconciler started: that run must leave the reconciler it runs in as it is.
+    - name: Install the in-cluster reconciler, or remove it when turned off
+      ansible.builtin.include_tasks: install_reconciler.yml
+      when: not (github_runner_arc_reconciler_running | bool)
+
     - name: Wait for the cluster's API before install_platform
       ansible.builtin.include_tasks: wait_for_api.yml
 

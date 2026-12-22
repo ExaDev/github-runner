@@ -30,6 +30,7 @@ IMAGE_VARS = (
     "github_runner_arc_image_pull_secret_renewer_image",
     "github_runner_arc_node_recovery_image",
     "github_runner_arc_role_controller_image",
+    "github_runner_arc_reconciler_image",
 )
 
 
