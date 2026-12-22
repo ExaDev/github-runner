@@ -378,6 +378,15 @@ class PassTest(ControllerCase):
 
 
 class SeamTest(unittest.TestCase):
+    def test_the_mesh_scenario_waits_for_the_status_to_report_the_state(self) -> None:
+        # A pass taints the node before it publishes the status, so a reader that has seen the taint may still read the status of the pass before.
+        lines = (ROOT / "tests/mesh/run.sh").read_text().splitlines()
+        reads = [line.strip() for line in lines if ".vote_only" in line and "role_status" in line]
+        self.assertTrue(reads, "the scenario no longer reads the state from the status, so this checks nothing")
+        for read in reads:
+            with self.subTest(read=read[:80]):
+                self.assertTrue(read.startswith("wait_for "), read)
+
     """What the rest of the collection does with the taint."""
 
     def test_the_autoscalers_ceiling_leaves_a_held_node_out(self) -> None:
