@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import socketserver
 import subprocess
@@ -33,6 +34,7 @@ from fleet_role_support import (
     NAMESPACE,
     LINK_LABEL,
     NODE_LINK,
+    PROBE_CONFIGMAP,
     REGRADE_CORE,
     SAMPLE_SECONDS,
     TARGET,
@@ -647,6 +649,62 @@ def live_etcd(binary: str) -> Iterator[LiveEtcd]:
             yield cluster
         finally:
             cluster.stop()
+
+
+class LateTest(ProbeCase):
+    def test_a_sample_holds_how_long_the_probe_was_held_up(self) -> None:
+        self.nodes = [node("me", eligible=True)]
+        self.settled()
+        completed = self.probe()
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertGreaterEqual(self.newest()["late_ms"], 0)
+
+    def test_a_probe_that_is_not_run_for_a_while_reads_that_long(self) -> None:
+        # A stopped process is one the scheduler does not run, which is what an overloaded host does to it. The reading lasts an election timeout, so a longer one leaves room to stop it in the middle.
+        timeout_ms, stopped_s = 6000, 0.5
+        env = {**os.environ, "ELECTION_TIMEOUT_MS": str(timeout_ms), "NODE_LINK": str(NODE_LINK), "FLEET_REGRADE_CORE": str(REGRADE_CORE)}
+        with subprocess.Popen([str(SCRIPT), "check", "late"], env=env, stdout=subprocess.PIPE, text=True, start_new_session=True) as process:
+            time.sleep(timeout_ms / 1000 / 2)
+            os.killpg(process.pid, signal.SIGSTOP)
+            time.sleep(stopped_s)
+            os.killpg(process.pid, signal.SIGCONT)
+            output, _ = process.communicate(timeout=60)
+        # The pause that was under way when it stopped may have had all of its ten milliseconds left.
+        self.assertGreaterEqual(float(output), stopped_s * 1000 - 10)
+
+    def test_a_stall_between_two_samples_is_in_the_next_one(self) -> None:
+        self.cluster.nodes = [node("me", eligible=True)]
+        self.cluster.set_probes({"me": {**entry([]), "fsync_at": int(time.time())}})
+        self.cluster.write_store()
+        stopped_s = 1.5
+        env = self.cluster.env(
+            NODE_NAME="me", NAMESPACE=NAMESPACE, ELECTION_TIMEOUT_MS=str(ELECTION_TIMEOUT_MS), ELIGIBLE_LABEL=ELIGIBLE_LABEL, REPORT_SECONDS="6", SUPERVISOR_PORT="1", FSYNC_DIR=str(self.fsync_dir),
+            SYS_CLASS_NET=str(self.sys / "class" / "net"), PROC_NET_ROUTE=str(self.route), FLEET_REGRADE_CORE=str(REGRADE_CORE), NODE_LINK=str(NODE_LINK), LINK_LABEL=LINK_LABEL, PSI_FILE=str(self.psi), MEMINFO_FILE=str(self.meminfo),
+        )
+
+        def recorded() -> list[dict[str, Any]]:
+            entry_text = self.cluster.read_store()["configmaps"][f"{NAMESPACE}/{PROBE_CONFIGMAP}"]["data"]["me"]
+            samples: list[dict[str, Any]] = json.loads(entry_text)["samples"]
+            return samples
+
+        def wait_for_samples(count: int) -> None:
+            deadline = time.monotonic() + 60
+            while len(recorded()) < count:
+                self.assertLess(time.monotonic(), deadline, "the probe recorded no further sample")
+                time.sleep(0.3)
+
+        with subprocess.Popen([str(SCRIPT)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True) as process:
+            try:
+                wait_for_samples(1)
+                time.sleep(2)
+                os.killpg(process.pid, signal.SIGSTOP)
+                time.sleep(stopped_s)
+                os.killpg(process.pid, signal.SIGCONT)
+                wait_for_samples(2)
+            finally:
+                process.terminate()
+        # The wait's pauses are a tenth of a second.
+        self.assertGreaterEqual(recorded()[1]["stall_ms"], stopped_s * 1000 - 100)
 
 
 class MeasuredNodesTest(ProbeCase):

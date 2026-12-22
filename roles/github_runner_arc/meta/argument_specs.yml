@@ -422,6 +422,10 @@ argument_specs:
         type: bool
         default: true
         description: true carries out only the swaps an owner asks for by command and reports those the controller would decide on; false carries out its own decisions too. A swap under way is always finished or rolled back.
+      github_runner_arc_role_controller_vote_only:
+        type: bool
+        default: true
+        description: Whether the controller keeps new pods off a server whose host is overloaded, whose path is slow or which keeps dropping out, with a NoSchedule taint it lifts itself once the host has been well for long enough. The server keeps its vote and its running pods, whatever the dry run says.
       github_runner_arc_role_controller_operation_timeout_seconds:
         type: int
         description: How long a drain, the wait for a snapshot and each step of a host's role actuator may take, from github_runner_cluster_regrade_operation_timeout_seconds when that is defined, else 300.

@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # The role controller (see roles/github_runner_arc/templates/fleet-role.yaml.j2 and fleet-role/loop.sh, which runs a pass of this on an interval). It decides which of the hosts the owner marks eligible are fit to hold an etcd vote, from what scripts/fleet-role-probe.sh publishes, and carries out a voter swap: an eligible standby becomes a voter and an unfit voter is removed and becomes an agent, as one swap under the regrade Lease. The decision is scripts/fleet-role.jq, the swap's state machine is scripts/fleet-role-swap.jq (which reads what step a swap is at from the Nodes, the actuators' reports and the Lease), and this script gathers their inputs, carries out the one action a pass takes, and publishes the result to its status ConfigMap, which the heartbeat republishes. The host-side work of a swap (the units, the role file, the datastore) is the role actuator's (roles/github_runner_cluster/files/role/fleet-role-actuator.sh), driven through the Node's desired-role label and swap annotations; everything on the API (the snapshot request, the cordon, the runner wait, the drain, the taint, the regrading level label, the removal of the member, the clean-up of the Node) is done here.
 #
-# With no arguments it runs one pass: it renews the regrade Lease if a swap holds it, takes at most one action and publishes the status. `fleet-role.sh swap OUT IN` asks for OUT, a voter, to be swapped for IN, an eligible standby, as a manual request that the next pass carries out; its exit status is 0 when the request is accepted (every gate holds now), 1 when it is refused (each reason is printed) and 2 for a usage error or a node that is unknown, not marked eligible or not the voter and the standby they are taken for. `fleet-role.sh status` prints the swap in progress and its step, the last swap and a pending request, from the published status. Run it as `kubectl -n github-runner-platform exec deploy/fleet-role -- /app/scripts/fleet-role.sh swap OUT IN`.
+# With no arguments it runs one pass: it renews the regrade Lease if a swap holds it, takes at most one of a swap's actions, sets or lifts the vote-only state (scripts/fleet-role-vote-only.jq: a taint that keeps new pods off a server whose host is overloaded, whose path is slow or which keeps dropping out, and leaves its vote and its running pods alone) and publishes the status. `fleet-role.sh swap OUT IN` asks for OUT, a voter, to be swapped for IN, an eligible standby, as a manual request that the next pass carries out; its exit status is 0 when the request is accepted (every gate holds now), 1 when it is refused (each reason is printed) and 2 for a usage error or a node that is unknown, not marked eligible or not the voter and the standby they are taken for. `fleet-role.sh status` prints the swap in progress and its step, the last swap, a pending request and the servers held vote-only with why and what lifts them, from the published status. Run it as `kubectl -n github-runner-platform exec deploy/fleet-role -- /app/scripts/fleet-role.sh swap OUT IN`.
 #
 # A manual request honours every gate (the voters at full, Ready, etcd with a leader and no learner, the regrade Lease free) but not the fitness verdict or the cooldown, and never takes out a pinned voter or brings in a host that is not marked eligible. With FLEET_ROLE_DRY_RUN=true only a manual request is carried out and automatic decisions are reported; false carries out automatic decisions as well. A swap already in progress is driven to its end, or rolled back, whatever the setting, so an even count of voters is never left behind. The one thing a failed pass leaves is a swap at the step it was at: every action is repeated safely by the next pass.
 #
 # Environment (provided by the Deployment, see the template):
 # - FLEET_ROLE_DRY_RUN: true (the default) or false, as above.
+# - FLEET_ROLE_VOTE_ONLY: true (the default) or false: whether the controller keeps new pods off a server whose host is overloaded, whose path is slow or which keeps dropping out (scripts/fleet-role-vote-only.jq). false lifts the state wherever it had set it. It moves no vote, so FLEET_ROLE_DRY_RUN does not hold it back.
 # - FLEET_ROLE_VOTERS: the number of voters the cluster is held at. Odd, at least 3, and at most FLEET_ROLE_MAX_SERVERS minus one, which leaves a swap one place of headroom (the new voter joins before the old one leaves). Required.
 # - FLEET_ROLE_MAX_SERVERS: the most servers the cluster may have (github_runner_cluster_max_servers). Required.
 # - FLEET_ROLE_ELECTION_TIMEOUT_MS: the cluster's etcd election timeout in milliseconds, k3s's own default of 1000 where the cluster configures none (the role works that out). Required.
@@ -34,6 +35,7 @@ readonly control_plane_taint=node-role.kubernetes.io/control-plane=true:NoSchedu
 readonly request_key=request.json
 
 dry_run="${FLEET_ROLE_DRY_RUN:-true}"
+vote_only="${FLEET_ROLE_VOTE_ONLY:-true}"
 target="${FLEET_ROLE_VOTERS:?FLEET_ROLE_VOTERS must be set}"
 max_servers="${FLEET_ROLE_MAX_SERVERS:?FLEET_ROLE_MAX_SERVERS must be set}"
 election_timeout_ms="${FLEET_ROLE_ELECTION_TIMEOUT_MS:?FLEET_ROLE_ELECTION_TIMEOUT_MS must be set}"
@@ -57,6 +59,7 @@ log() { echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] $*"; }
 fail() { echo "$*" >&2; exit 1; }
 
 [ "$dry_run" = true ] || [ "$dry_run" = false ] || fail "FLEET_ROLE_DRY_RUN must be true or false, not '${dry_run}'"
+[ "$vote_only" = true ] || [ "$vote_only" = false ] || fail "FLEET_ROLE_VOTE_ONLY must be true or false, not '${vote_only}'"
 for setting in target max_servers election_timeout_ms sample_seconds default_quota_bytes operation_timeout runner_wait lease_seconds; do
   [[ "${!setting}" =~ ^[1-9][0-9]*$ ]] || fail "${setting} must be a whole number, at least 1, not '${!setting}'"
 done
@@ -76,6 +79,8 @@ export KUBECTL=kubectl KUBECONFIG_PATH='' LEASE_DURATION_SECONDS=$lease_seconds 
 read -r desired_role_label swap_annotation step_annotation join_node_annotation snapshot_annotation member_gone_annotation lease_swap_id_annotation lease_swap_nodes_annotation \
   etcd_label control_plane_label master_label etcd_annotation_prefix remove_annotation lease_holder < <(jq -nr -L "$modules" \
   'include "fleet-role-swap"; interface | [.desired_role_label, .swap_annotation, .step_annotation, .join_node_annotation, .snapshot_annotation, .member_gone_annotation, .lease_swap_id_annotation, .lease_swap_nodes_annotation, .etcd_label, .control_plane_label, .master_label, .etcd_annotation_prefix, .remove_annotation, .lease_holder] | join(" ")')
+read -r vote_only_annotation vote_only_taint_key vote_only_taint_value vote_only_taint_effect < <(jq -nr -L "$modules" \
+  'include "fleet-role-vote-only"; [vote_only_annotation, vote_only_taint_key, vote_only_taint_value, vote_only_taint_effect] | join(" ")')
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -118,11 +123,11 @@ make_config() {
     --argjson election_timeout_ms "$election_timeout_ms" --argjson sample_seconds "$sample_seconds" \
     --argjson pressure_threshold "$pressure_threshold" --argjson available_floor_percent "$available_floor_percent" \
     --argjson default_quota_bytes "$default_quota_bytes" --argjson operation_timeout "$operation_timeout" --argjson runner_wait "$runner_wait" \
-    --argjson dry_run "$dry_run" --arg holder "$lease_holder" \
+    --argjson dry_run "$dry_run" --argjson vote_only "$vote_only" --arg holder "$lease_holder" \
     --arg eligible_label "$eligible_label" --arg pinned_label "$pinned_label" --arg level_label "$level_label" \
     '{now: $now, target: $target, max_servers: $max_servers, election_timeout_ms: $election_timeout_ms, sample_seconds: $sample_seconds,
       pressure_threshold: $pressure_threshold, available_floor_percent: $available_floor_percent, default_quota_bytes: $default_quota_bytes,
-      operation_timeout: $operation_timeout, runner_wait: $runner_wait, dry_run: $dry_run, holder: $holder,
+      operation_timeout: $operation_timeout, runner_wait: $runner_wait, dry_run: $dry_run, vote_only: $vote_only, holder: $holder,
       voter_label: "node-role.kubernetes.io/etcd", eligible_label: $eligible_label, pinned_label: $pinned_label, level_label: $level_label}'
 }
 
@@ -320,11 +325,45 @@ carry_out() {
   esac
 }
 
+# --- The vote-only state, which stands apart from a swap: it moves no vote and takes no Lease. ---
+
+# Says who set the taint, when and why, then sets it, so a node is never tainted without its reason.
+act_hold() {
+  local node=$1 note=$2
+  kube annotate --overwrite node "$node" "${vote_only_annotation}=${note}" || return 1
+  kube taint nodes "$node" "${vote_only_taint_key}=${vote_only_taint_value}:${vote_only_taint_effect}"
+}
+
+act_release() {
+  kube taint nodes "$1" "${vote_only_taint_key}:${vote_only_taint_effect}-" || return 1
+  kube annotate node "$1" "${vote_only_annotation}-"
+}
+
+# Works out the state from the Nodes and probes the pass has read, and sets and lifts the taint. Leaves what to publish in $work/vote-only.json. A node whose change fails is asked for again by the next pass, which reads the taint itself.
+run_vote_only() {
+  local action node failed=0
+  # shellcheck disable=SC2016 # The jq program's own variables.
+  jq -n -L "$modules" --argjson config "$config" --slurpfile nodes "$work/nodes.json" --slurpfile probes "$work/probes.json" --slurpfile previous "$work/previous.json" \
+    'include "fleet-role-vote-only"; vote_only({config: $config, nodes: $nodes[0].items, probes: $probes[0], previous: $previous[0].vote_only})' > "$work/vote-only.json"
+  while IFS= read -r action; do
+    node=$(jq -r '.node' <<< "$action")
+    if [ "$(jq -r '.kind' <<< "$action")" = hold ]; then
+      log "vote-only: ${node} keeps its vote and takes no new pod: $(jq -r '.reasons | join("; ")' <<< "$action")"
+      act_hold "$node" "$(jq -c --arg by "$vote_only_taint_value" '{by: $by, since, reasons}' <<< "$action")" || { failed=1; log "vote-only: ${node} could not be tainted; the next pass tries again"; }
+    else
+      log "vote-only: ${node} takes new pods again"
+      act_release "$node" || { failed=1; log "vote-only: ${node}'s taint could not be lifted; the next pass tries again"; }
+    fi
+  done < <(jq -c '.actions[]' "$work/vote-only.json")
+  while IFS= read -r action; do log "$action"; done < <(jq -r '.hosts | to_entries[] | select(.value.held and (.value.waiting | length) > 0) | "vote-only: \(.key) waits for \(.value.waiting | join("; "))"' "$work/vote-only.json")
+  return "$failed"
+}
+
 # --- The commands. ---
 
 # One pass.
 run_pass() {
-  local plan action action_status=0 swap last_swap request had_swap line
+  local plan action action_status=0 vote_only_status=0 swap last_swap request had_swap line
   # A swap holds the Lease for as long as it runs and each pass renews it, so it lasts only as long as a controller that is working. A renewal that fails is not fatal: the Lease is read again below, as the state it is really in.
   lease_json=$(read_lease)
   if [ "$lease_json" != null ] && [ "$(jq -r '.spec.holderIdentity // ""' <<< "$lease_json")" = "$lease_holder" ]; then
@@ -374,15 +413,16 @@ run_pass() {
     request=null
   fi
 
+  run_vote_only || vote_only_status=1
   publish "$swap" "$last_swap" "$request" "$(jq -c '.wait' <<< "$plan")"
-  return "$action_status"
+  return $((action_status | vote_only_status))
 }
 
-# Publishes the status: the decision program's result, with the swap in progress and what it waits for, the last swap that ended (the one before it while none has since) and the pending request. The patch goes in a file: it is read back as a whole, and an argument has a size limit.
+# Publishes the status: the decision program's result, with the swap in progress and what it waits for, the last swap that ended (the one before it while none has since), the pending request and the hosts' vote-only state. The patch goes in a file: it is read back as a whole, and an argument has a size limit.
 publish() {
   local swap=$1 last_swap=$2 request=$3 waiting=$4 status
-  status="$(jq -c --arg last_run "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson dry_run "$dry_run" --argjson swap "$swap" --argjson last_swap "$last_swap" --argjson request "$request" --argjson waiting "$waiting" --slurpfile previous "$work/previous.json" \
-    '. + {last_run: $last_run, dry_run: $dry_run, swap: $swap, waiting: $waiting, last_swap: ($last_swap // $previous[0].last_swap // null), request: $request}' <<< "$result")"
+  status="$(jq -c --arg last_run "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson dry_run "$dry_run" --argjson swap "$swap" --argjson last_swap "$last_swap" --argjson request "$request" --argjson waiting "$waiting" --slurpfile previous "$work/previous.json" --slurpfile vote_only "$work/vote-only.json" \
+    '. + {last_run: $last_run, dry_run: $dry_run, swap: $swap, waiting: $waiting, last_swap: ($last_swap // $previous[0].last_swap // null), request: $request, vote_only: $vote_only[0].hosts}' <<< "$result")"
   jq -n --arg status "$status" '{data: {"status.json": $status}}' > "$work/status-patch.json"
   kubectl_ patch configmap "$status_configmap" --namespace "$namespace" --type merge --patch-file "$work/status-patch.json" > /dev/null
 }
@@ -415,6 +455,10 @@ print_status() {
      else "swap \(.swap.id): \(.swap.out) out, \(.swap.in) in, step \(.swap.step) since \(.swap.step_since | todate), deadline \(.swap.deadline | todate)\(if .swap.manual then ", by request" else "" end)\(if .swap.outgoing_pending then ", the outgoing host has not come back as an agent" else "" end)" end),
     (if .last_swap == null then "no swap has ended yet" else "last swap: \(.last_swap.outcome) (\(.last_swap.reasons | join("; ")))" end),
     (if .request == null then "no request pending" else "request pending: \(.request.out) out, \(.request.in) in" end),
+    # A status published before this state existed has no vote_only.
+    ([(.vote_only // {}) | to_entries[] | select(.value.held)
+      | "\(.key) is held vote-only\(if .value.since == null then "" else " since \(.value.since | todate)" end): \(if (.value.reasons | length) == 0 then "nothing is wrong now" else .value.reasons | join("; ") end); lifted by \(.value.waiting | join(", and "))"]
+     | if length == 0 then "no server is held vote-only" else .[] end),
     "dry run: \(.dry_run)"' <<< "$status"
 }
 

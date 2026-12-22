@@ -20,9 +20,6 @@ def fit_rtt_divisor: 20;
 def wal_fsync_limit_ms: 10;
 def backend_commit_limit_ms: 25;
 
-# A probe report older than this many samples counts as no report, as the autoscaler treats a node pressure report older than three of its polls.
-def stale_after_samples: 3;
-
 # Linux's byte count of one kibibyte, MemAvailable being reported in kB that are kibibytes.
 def kib: 1024;
 

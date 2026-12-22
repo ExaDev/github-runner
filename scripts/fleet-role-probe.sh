@@ -3,9 +3,9 @@
 #
 # Only a node the controller judges is measured: a voter, or a host the owner marks eligible (ELIGIBLE_LABEL, with the value true). The DaemonSet schedules a pod on no other node, and a pod that finds its node is neither (a label removed while it runs) records nothing and removes the entry it has from when it was one, as does a pod that is stopped on a node that is neither any more or is gone, so the ConfigMap, which holds at most a mebibyte, grows with the hosts that decide the cluster's control plane and not with the fleet.
 #
-# A sample holds, per node: the TCP connect time to the k3s supervisor port (SUPERVISOR_PORT) of every voter but the node itself, at the address its etcd member listens on for peers (a connect that does not complete within the election timeout is recorded as the election timeout, so loss shows as tail latency); on a voter, what etcd's own metrics gained since the last sample (the WAL fsync and backend commit histograms, the round trip to each peer, leader changes) and whether it has a leader, is a learner and is connected to its peers; on a node that is not a voter, an fdatasync probe in the k3s data directory once per window, with the write size etcd's own fio check uses; the memory pressure and MemAvailable the regrade core reads; and the medium of the node's link: the value of its LINK_LABEL Node label when it has one, which the cluster role reads on the host itself (the medium of the interface a Mac's Colima VM is bridged to, or of the interface a Linux host's default route leaves by), and otherwise the medium of the interface this pod's default route leaves by. The label decides when the node has it because a node in a container or a VM sees only its own virtual interface: a k3s container's veth, which reads unknown, or a VM's virtio NIC, which reads wired whatever the Mac beneath it uses.
+# A sample holds, per node: the longest this pod was held up while it asked for pauses of ten milliseconds over one election timeout (late_ms), and over the whole time since the last sample (stall_ms), so that a stall between two samples is not missed: how long the node's processes, etcd among them, go without a processor (a node in a VM cannot see its host's load, only that it is not run); the TCP connect time to the k3s supervisor port (SUPERVISOR_PORT) of every voter but the node itself, at the address its etcd member listens on for peers (a connect that does not complete within the election timeout is recorded as the election timeout, so loss shows as tail latency); on a voter, what etcd's own metrics gained since the last sample (the WAL fsync and backend commit histograms, the round trip to each peer, leader changes) and whether it has a leader, is a learner and is connected to its peers; on a node that is not a voter, an fdatasync probe in the k3s data directory once per window, with the write size etcd's own fio check uses; the memory pressure and MemAvailable the regrade core reads; and the medium of the node's link: the value of its LINK_LABEL Node label when it has one, which the cluster role reads on the host itself (the medium of the interface a Mac's Colima VM is bridged to, or of the interface a Linux host's default route leaves by), and otherwise the medium of the interface this pod's default route leaves by. The label decides when the node has it because a node in a container or a VM sees only its own virtual interface: a k3s container's veth, which reads unknown, or a VM's virtio NIC, which reads wired whatever the Mac beneath it uses.
 #
-# `fleet-role-probe.sh check link|connect <address>|memory|etcd|fsync` takes one of those readings alone, prints it and exits, with no cluster access (connect needs ELECTION_TIMEOUT_MS and SUPERVISOR_PORT; the others need nothing but the settings below), so that each can be compared with a reading taken by hand on the host it runs on.
+# `fleet-role-probe.sh check link|connect <address>|memory|etcd|fsync|late` takes one of those readings alone, prints it and exits, with no cluster access (connect needs ELECTION_TIMEOUT_MS and SUPERVISOR_PORT, late ELECTION_TIMEOUT_MS; the others need nothing but the settings below), so that each can be compared with a reading taken by hand on the host it runs on.
 #
 # Env:
 # - NODE_NAME: the node this pod runs on (the downward API's spec.nodeName). Required.
@@ -62,6 +62,41 @@ pressure_reading() {
 read -r tail_percentile window_samples < <(jq -nr -L "$MODULES" 'include "fleet-role-stats"; "\(tail_percentile) \(window_samples)"')
 window_seconds=$((REPORT_SECONDS * window_samples))
 
+# Whether the process has been asked to stop, which the trap set below notes.
+stopping=false
+
+# The longest this process was held up beyond a pause it asked for, over $1 milliseconds of pauses of $2 milliseconds, left in held_up_ms. Nothing is started for a pause (it is a read, with a time limit, of a pipe nobody writes to), so the reading is of the scheduler and not of starting processes, and it costs next to no processor time. It ends early when the process is asked to stop. EPOCHREALTIME has no option to use a dot whatever the locale, so its last six digits are taken as microseconds.
+measure_held_up() {
+  local duration_us=$(($1 * 1000)) pause_us=$(($2 * 1000)) pause directory pipe started before after longest=0
+  printf -v pause '%d.%03d' $(($2 / 1000)) $(($2 % 1000))
+  directory="$(mktemp -d)"
+  mkfifo "$directory/pipe"
+  exec {pipe}<> "$directory/pipe"
+  rm -r "$directory"
+  started="${EPOCHREALTIME//[!0-9]/}"
+  after="$started"
+  while [ "$stopping" = false ] && [ $((after - started)) -lt "$duration_us" ]; do
+    before="${EPOCHREALTIME//[!0-9]/}"
+    read -r -t "$pause" -u "$pipe" || true
+    after="${EPOCHREALTIME//[!0-9]/}"
+    if [ $((after - before - pause_us)) -gt "$longest" ]; then longest=$((after - before - pause_us)); fi
+  done
+  exec {pipe}>&-
+  printf -v held_up_ms '%d.%03d' $((longest / 1000)) $((longest % 1000))
+}
+
+# How long the process is held up while it asks for pauses of a tenth of a heartbeat at k3s's default election timeout, over one election timeout: the reading a sample takes, fine enough to tell a heartbeat.
+late_ms() {
+  : "${ELECTION_TIMEOUT_MS:?ELECTION_TIMEOUT_MS is required}"
+  measure_held_up "$ELECTION_TIMEOUT_MS" 10
+}
+
+# The pause of the watch kept between samples, in milliseconds: it is there to see stalls of an election timeout, which a tenth of k3s's default is fine enough for, and wakes the processor ten times a second and no more.
+readonly watch_pause_ms=100
+
+# The larger of two decimal numbers.
+larger() { awk -v a="$1" -v b="$2" 'BEGIN { print (a + 0 > b + 0) ? a : b }'; }
+
 # The time curl took to connect to a peer's k3s supervisor port, in milliseconds. The request itself is not the point (the port speaks TLS, and curl's HTTP is refused), only the connection: curl reports a connect time of zero when it never completed, and then the reading is the election timeout. Never etcd's own peer port, although that is the path the reading stands for: etcd logs every connection that does not complete a TLS handshake there ("rejected connection on peer endpoint", which acceptLoop in client/pkg/transport/listener_tls.go reports and server/embed/config_logging.go logs at v3.6), so a probe of it puts a line in every voter's log every period. The supervisor listens on every address of the node, the one k3s records for the etcd member included, on a voter regraded to etcd-only too (ListenAndServe in pkg/daemons/control/server.go runs whatever is disabled), and discards its own server's errors unless k3s logs at debug (initClusterAndHTTPS in pkg/cluster/https.go at v1.34.1+k3s1). etcd's own round trip histogram, which a voter also reads, cannot stand in for this: its prober records its smoothed round trip whether or not the last probes succeeded (monitorProbingStatus in server/etcdserver/api/rafthttp/probing_status.go), so a peer that is cut off keeps its last good figure there.
 connect_ms() {
   local host=$1 seconds
@@ -112,7 +147,6 @@ remove_entry() {
 # What the pod does when it is stopped: if its node is neither a voter nor eligible any more (the DaemonSet stops the pod of a node that has lost both labels) or is gone, its entry is removed, so the ConfigMap holds only the hosts that decide the control plane; a pod stopped for any other reason (a new image, the node shutting down) leaves the entry for the pod that follows it to extend. The API can fail here, and a pod that is going away has nothing to retry it with.
 retire() {
   local nodes_json
-  trap - TERM INT
   if nodes_json="$(kubectl get nodes -o json)" && [ "$(is_voter_in "$(voters_of "$nodes_json")")" != true ] && [ "$(is_eligible_in "$nodes_json")" != true ]; then
     remove_entry || log "could not remove this node's entry"
   fi
@@ -122,7 +156,11 @@ retire() {
 # Takes one sample and publishes it. $1 is "true" on the first pass of this process, which for a node that is not a voter is the only sign this probe has of k3s having restarted (a voter sees it in etcd's counters going backwards).
 report() {
   local first=$1 now entry voters is_voter eligible tcp='{}' peer_name peer_ip ms etcd='null' restarted=false cumulative='null' etcd_id='null'
-  local iface link link_source fsync='null' fsync_at patch metrics reading change psi=''
+  local iface link link_source fsync='null' fsync_at patch metrics reading change psi='' late
+  # First, straight after the wait between samples: the pod's own processor limit holds back what has just used its share, which the rest of a sample does.
+  late_ms
+  late="$held_up_ms"
+  stalled_ms="$(larger "$stalled_ms" "$late")"
   now="$(date +%s)"
   # This node's entry is read from the ConfigMap once, when the process starts, and kept from then on: the probe is the only writer of its key, and two API calls a sample (the nodes, then the patch) are all a probe on a poor path can be asked to make in a period.
   if [ "$entry_loaded" != true ]; then
@@ -184,13 +222,13 @@ report() {
 
   # The entry goes in on standard input, never as an argument: it holds a window of samples, and one argument is limited to a fraction of the argument space (128 KiB on Linux).
   new_entry="$(jq -c -L "$MODULES" --argjson now "$now" --argjson tcp "$tcp" --argjson etcd "$etcd" \
-    --argjson restarted "$restarted" --argjson cumulative "$cumulative" --argjson etcd_id "$etcd_id" --argjson fsync "$fsync" --argjson fsync_at "$fsync_at" \
+    --argjson restarted "$restarted" --argjson cumulative "$cumulative" --argjson etcd_id "$etcd_id" --argjson fsync "$fsync" --argjson fsync_at "$fsync_at" --argjson late "$late" --argjson stalled "$stalled_ms" \
     --arg psi "$psi" --arg avail "$(meminfo_kb MemAvailable)" --arg total "$(meminfo_kb MemTotal)" --arg iface "$iface" --arg link "$link" --arg link_source "$link_source" '
     include "fleet-role-stats";
     def number: if . == "" then null else tonumber end;
     . as $entry
     | {t: $now, tcp: $tcp, etcd: $etcd, restarted: $restarted, psi: ($psi | number), avail_kb: ($avail | number), total_kb: ($total | number),
-     link: $link, link_source: $link_source, iface: (if $iface == "" then null else $iface end), fsync_ms: $fsync} as $sample
+     link: $link, link_source: $link_source, iface: (if $iface == "" then null else $iface end), fsync_ms: $fsync, late_ms: $late, stall_ms: $stalled} as $sample
     | {etcd_id: $etcd_id, last: $cumulative, fsync_at: $fsync_at, samples: ((($entry.samples // []) + [$sample]) | .[-window_samples:])}' <<< "$entry")" || return 1
   patch="$(mktemp)"
   jq --arg node "$NODE_NAME" '{data: {($node): tojson}}' <<< "$new_entry" > "$patch"
@@ -215,7 +253,11 @@ if [ "${1:-}" = check ]; then
       ;;
     etcd) curl --silent --show-error --fail --max-time "$REPORT_SECONDS" "$ETCD_METRICS_URL" | jq -Rsc -L "$MODULES" 'include "fleet-role-stats"; etcd_reading | {id, has_leader, is_learner, known_members, active_peers, quota_bytes, leader_changes, wal_fsync_p99_ms: (.wal | per_bucket | histogram_quantile(tail_percentile) * 1000), backend_commit_p99_ms: (.commit | per_bucket | histogram_quantile(tail_percentile) * 1000)}' ;;
     fsync) fsync_ms ;;
-    *) echo "usage: $0 check link|connect <address>|memory|etcd|fsync" >&2; exit 2 ;;
+    late)
+      late_ms
+      echo "$held_up_ms"
+      ;;
+    *) echo "usage: $0 check link|connect <address>|memory|etcd|fsync|late" >&2; exit 2 ;;
   esac
   exit 0
 fi
@@ -227,22 +269,27 @@ fi
 : "${ELIGIBLE_LABEL:?ELIGIBLE_LABEL is required}"
 : "${LINK_LABEL:?LINK_LABEL is required}"
 
-trap retire TERM INT
+# The trap only notes the signal, and the loops act on it: one that runs commands from inside a timed read can leave bash waiting for ever.
+trap 'stopping=true' TERM INT
 
 # This node's entry as the ConfigMap holds it, read once and then kept (see report).
 entry_loaded=false
 kept_entry=null
 first=true
-while true; do
+# The longest the process has been held up since the last sample it recorded.
+stalled_ms=0
+while [ "$stopping" = false ]; do
   # A sample the API would not take is not recorded, and the next period tries again: a probe on a poor path is the case the controller exists for, and a process that exited on it would be started again as a restart. "First" stays until a sample is recorded, since it is the only sign a node that is not a voter has of its k3s having restarted.
   if report "$first"; then
     first=false
+    stalled_ms=0
   else
     [ "$REPORT_ONCE" != true ] || exit 1
     log "could not record a sample; trying again in ${REPORT_SECONDS}s"
   fi
   [ "$REPORT_ONCE" = true ] && exit 0
-  # In the background and waited for, so that a signal is handled at once and not when the sleep ends.
-  sleep "$REPORT_SECONDS" &
-  wait $! || true
+  # The wait is the watch for stalls, which ends at once when the process is asked to stop.
+  measure_held_up $((REPORT_SECONDS * 1000)) "$watch_pause_ms"
+  stalled_ms="$(larger "$stalled_ms" "$held_up_ms")"
 done
+retire

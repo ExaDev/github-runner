@@ -1336,6 +1336,8 @@ platform_namespace=github-runner-platform
 role_status() { kubectl_on "$api_node" --namespace "$platform_namespace" get configmap fleet-role-status -o 'jsonpath={.data.status\.json}' 2>/dev/null; }
 # Whether the controller's last status satisfies a jq test, as an exit status.
 role_status_is() { role_status | jq -e "$1" >/dev/null 2>&1; }
+# Whether the vote-only taint of node $1 is $2, as value:effect; empty for none.
+vote_only_taint_is() { [ "$(kubectl_on "$api_node" get node "$1" -o json 2>/dev/null | jq -r '[(.spec.taints // [])[] | select(.key == "github-runner.exadev.com/vote-only") | "\(.value):\(.effect)"] | join(",")')" = "$2" ]; }
 # The node a pod of the app runs on.
 role_pod_node() { kubectl_on "$api_node" --namespace "$platform_namespace" get pods -l "app.kubernetes.io/name=$1" -o 'jsonpath={.items[0].spec.nodeName}'; }
 # Puts a delay on a node's mesh interface, or takes it off, from a throwaway container in the node's network namespace (the node's own image has no tc).
@@ -1513,7 +1515,25 @@ scenario_role_controller() {
   kubectl_on 1 --namespace "$platform_namespace" logs deployment/fleet-role --tail 5 | grep -F 'DRY RUN: would not act' >/dev/null || fail "the controller did not log that it would not act"
   docker unpause "$(container "$paused")" >/dev/null
 
-  log "The controller changed nothing: the same etcd members, the same servers, no node touched"
+  log "The same voter drops out twice more: the controller keeps new pods off it, dry run or not, and leaves its vote, its cordon and its pods alone"
+  for _ in 1 2; do
+    wait_for "${paused_name} to be Ready" 300 node_is 1 "$paused" Ready
+    docker pause "$(container "$paused")" >/dev/null
+    wait_for "${paused_name} to stop being Ready" 300 node_is 1 "$paused" NotReady
+    docker unpause "$(container "$paused")" >/dev/null
+  done
+  wait_for "${paused_name} to be Ready again" 300 node_is 1 "$paused" Ready
+  wait_for "${paused_name} to carry the vote-only taint" 120 vote_only_taint_is "$paused_name" fleet-role:NoSchedule
+  kubectl_on 1 get node "$paused_name" -o json | jq -e '(.metadata.annotations["github-runner.exadev.com/vote-only"] | fromjson | .by == "fleet-role" and (.reasons | length > 0)) and ((.spec.unschedulable // false) | not)' >/dev/null || fail "${paused_name} does not say who holds it and why, or is cordoned"
+  role_status | jq -e --arg node "$paused_name" '.vote_only[$node].held' >/dev/null || fail "the status does not say ${paused_name} is held: $(role_status | jq -c .vote_only)"
+
+  log "Turned off, the controller lifts the taint and its note"
+  kubectl_on 1 --namespace "$platform_namespace" set env deployment/fleet-role FLEET_ROLE_VOTE_ONLY=false >/dev/null
+  kubectl_on 1 --namespace "$platform_namespace" rollout status deployment/fleet-role --timeout=300s
+  wait_for "${paused_name} to lose the vote-only taint" 120 vote_only_taint_is "$paused_name" ""
+  kubectl_on 1 get node "$paused_name" -o json | jq -e '.metadata.annotations | has("github-runner.exadev.com/vote-only") | not' >/dev/null || fail "${paused_name} still carries the vote-only note"
+
+  log "The controller moved no vote: the same etcd members, the same servers, no node asked to leave"
   [ "$(etcd_member_ids 1)" = "$ids" ] || fail "the etcd members changed: $(etcd_member_ids 1) (was ${ids})"
   [ "$(kubectl_on 1 get nodes -l node-role.kubernetes.io/etcd=true --no-headers | wc -l | tr -d ' ')" = 3 ] || fail "the set of etcd nodes changed"
   kubectl_on 1 get nodes -o 'jsonpath={range .items[*]}{.metadata.name}{" "}{.spec.unschedulable}{" "}{.spec.taints}{"\n"}{end}'

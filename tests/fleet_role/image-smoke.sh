@@ -14,7 +14,7 @@ docker run --rm --entrypoint bash "$image" -c '
   set -euo pipefail
   for tool in jq kubectl curl fio; do command -v "$tool" > /dev/null; done
   test -x /app/loop.sh -a -x /app/scripts/fleet-role.sh -a -x /app/scripts/fleet-role-probe.sh
-  test -f /app/fleet-regrade-core.sh -a -f /app/node-link.sh -a -f /app/scripts/fleet-role.jq -a -f /app/scripts/fleet-role-swap.jq -a -f /app/scripts/fleet-role-stats.jq'
+  test -f /app/fleet-regrade-core.sh -a -f /app/node-link.sh -a -f /app/scripts/fleet-role.jq -a -f /app/scripts/fleet-role-swap.jq -a -f /app/scripts/fleet-role-vote-only.jq -a -f /app/scripts/fleet-role-stats.jq'
 
 docker run --rm --entrypoint jq "$image" -en -L /app/scripts 'include "fleet-role-stats"; {window: window_samples, tail: tail_percentile} | select(.window == 100 and .tail == 99)' > /dev/null
 
@@ -35,6 +35,9 @@ docker run --rm --entrypoint /app/scripts/fleet-role-probe.sh "$image" check mem
 
 # The link reader the image carries reads the container's own interface: a veth, whose link it cannot see.
 docker run --rm --entrypoint /app/scripts/fleet-role-probe.sh "$image" check link | jq -e '.link == "unknown" and (.interface | length > 0)' > /dev/null
+
+# How long the probe is held up, read by the image's own bash as the DaemonSet runs it: root with no capability, and nowhere to write but /tmp.
+docker run --rm --user 0 --cap-drop ALL --read-only --tmpfs /tmp -e ELECTION_TIMEOUT_MS=1000 --entrypoint /app/scripts/fleet-role-probe.sh "$image" check late | jq -e '. >= 0' > /dev/null
 
 # A kubectl that answers an empty cluster (no Lease, no actuator reports) and keeps the patch it is given, in place of the image's own on the PATH. The controller reaches it through the regrade core's kubectl_, which passes --kubeconfig first.
 mkdir "$work/out"
@@ -63,5 +66,5 @@ output="$(docker run --rm -v "$work/kubectl:/usr/local/bin/kubectl:ro" -v "$work
   -e FLEET_ROLE_OPERATION_TIMEOUT_SECONDS=300 -e FLEET_ROLE_RUNNER_WAIT_SECONDS=600 -e FLEET_ROLE_LEASE_SECONDS=900 -e FLEET_ROLE_ACTUATOR_CONFIGMAP=fleet-role-actuators \
   --entrypoint /app/scripts/fleet-role.sh "$image")"
 grep -q 'no host is marked eligible' <<< "$output"
-jq -e '.data["status.json"] | fromjson | .dry_run == true and .decision.action == "none"' "$work/out/patch.json" > /dev/null
+jq -e '.data["status.json"] | fromjson | .dry_run == true and .decision.action == "none" and .vote_only == {}' "$work/out/patch.json" > /dev/null
 echo "image smoke test passed: $image"
