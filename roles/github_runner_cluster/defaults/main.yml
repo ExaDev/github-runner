@@ -236,12 +236,13 @@ github_runner_cluster_network_probe_image: "busybox:1.37"
 
 # Extra Compose files merged after docker-compose.yml for this host's k3s project, as paths relative to github_runner_cluster_dir or absolute. Nothing needs them in normal use; the mesh integration tests use one to put several nodes on one Docker host.
 github_runner_cluster_compose_files: []
-# Derived, never set directly: every Compose file for this host's k3s project, in merge order: docker-compose.yml, then the override the headscale_in_cluster provider writes for the bootstrap server, then docker-compose.api-port.yml when github_runner_cluster_api_port is not the default, then docker-compose.node-labels.yml when the host has node labels, then docker-compose.fleet-role.yml when the host takes part in the role controller (github_runner_cluster_publishes_node_labels, the same hosts), then docker-compose.etcd-lan.yml when the host sets github_runner_cluster_etcd_lan_address, then docker-compose.network-policy.yml when github_runner_cluster_network_policy_enforced is true, then github_runner_cluster_compose_files, then, with github_runner_cluster_network_mode host, docker-compose.host-network.yml, last so that its emptied port list wins over any file that publishes one. With no files beyond docker-compose.yml the role passes none at all and Compose reads it by itself, exactly as a plain `docker compose up` in github_runner_cluster_dir would.
+# Derived, never set directly: every Compose file for this host's k3s project, in merge order: docker-compose.yml, then the override the headscale_in_cluster provider writes for the bootstrap server, then docker-compose.api-port.yml when github_runner_cluster_api_port is not the default, then docker-compose.node-labels.yml when the host has node labels, then docker-compose.kubelet-config.yml when its kubelet takes configuration of its own, then docker-compose.fleet-role.yml when the host takes part in the role controller (github_runner_cluster_publishes_node_labels, the same hosts), then docker-compose.etcd-lan.yml when the host sets github_runner_cluster_etcd_lan_address, then docker-compose.network-policy.yml when github_runner_cluster_network_policy_enforced is true, then github_runner_cluster_compose_files, then, with github_runner_cluster_network_mode host, docker-compose.host-network.yml, last so that its emptied port list wins over any file that publishes one. With no files beyond docker-compose.yml the role passes none at all and Compose reads it by itself, exactly as a plain `docker compose up` in github_runner_cluster_dir would.
 github_runner_cluster_compose_file_list: >-
   {{ ['docker-compose.yml']
      + (['docker-compose.mesh.yml'] if github_runner_cluster_mesh == 'headscale_in_cluster' and github_runner_cluster_effective_bootstrap | default(false) | bool else [])
      + (['docker-compose.api-port.yml'] if github_runner_cluster_api_port | int != github_runner_cluster_k3s_default_api_port | int else [])
      + (['docker-compose.node-labels.yml'] if github_runner_cluster_node_labels | length > 0 else [])
+     + (['docker-compose.kubelet-config.yml'] if github_runner_cluster_kubelet_env | length > 0 else [])
      + (['docker-compose.fleet-role.yml'] if github_runner_cluster_publishes_node_labels | bool else [])
      + (['docker-compose.etcd-lan.yml'] if github_runner_cluster_etcd_lan_address | trim | length > 0 else [])
      + (['docker-compose.network-policy.yml'] if github_runner_cluster_network_policy_enforced | bool else [])
@@ -252,6 +253,7 @@ github_runner_cluster_compose_files_written:
   - docker-compose.yml
   - docker-compose.api-port.yml
   - docker-compose.node-labels.yml
+  - docker-compose.kubelet-config.yml
   - docker-compose.fleet-role.yml
   - docker-compose.etcd-lan.yml
   - docker-compose.network-policy.yml
@@ -400,6 +402,29 @@ github_runner_cluster_colima_runner_memory_limit_gib: ""
 github_runner_cluster_colima_resize_lease_seconds: "{{ 2 * (github_runner_cluster_native_runner_wait_timeout | int) + 3 * (github_runner_cluster_native_ready_timeout | int) }}"
 # Derived, never set directly: who a resize holds the Lease as. It names the node but is never a node name, so that the node's own regrade service, which holds it by node name, reads it as held by another and does not step meanwhile.
 github_runner_cluster_colima_resize_lease_holder: "colima-resize/{{ github_runner_cluster_effective_node_name }}"
+# Not a setting: the kubelet's image GC period, the 5 minutes between its rounds of image garbage collection (ImageGCPeriod in kubernetes pkg/kubelet/kubelet.go, a constant no flag changes).
+github_runner_cluster_kubelet_image_gc_period_seconds: 300
+# How often the Colima VM trims its filesystems (tasks/colima_storage.yml), returning the blocks the guest freed to the host's disk: once every kubelet image GC period, so what one GC round frees is back on the host before the next round. Colima itself trims only as the VM starts.
+github_runner_cluster_colima_trim_interval_seconds: "{{ github_runner_cluster_kubelet_image_gc_period_seconds }}"
+# Not a setting: the name of the trim's systemd service and timer in the VM.
+github_runner_cluster_colima_trim_unit: github-runner-trim
+# The fastest a Colima node's image and snapshot storage has been seen to grow, in GiB an hour: 18 GB (16.8 GiB) an hour on a server node whose runner pods pulled images (22 Dec 2026). The disk reserve's measure; a host that sees faster growth sets its own.
+github_runner_cluster_colima_disk_write_rate_gib_per_hour: 16.8
+# The disk space, in GiB, a Colima host keeps free beyond what its node may hold (tasks/colima_storage.yml). Derived by default as what the node can write, at github_runner_cluster_colima_disk_write_rate_gib_per_hour, before the kubelet's next image GC round can free it and the next trim can return it to the host (one kubelet image GC period plus one trim interval), rounded up to a whole GiB: 3 GiB at the defaults. The host's other workloads are measured as they stand at each run, so a host whose other workloads grow between runs sets a larger reserve.
+github_runner_cluster_colima_disk_reserve_gib: >-
+  {{ (github_runner_cluster_colima_disk_write_rate_gib_per_hour | float
+      * ((github_runner_cluster_kubelet_image_gc_period_seconds | int) + (github_runner_cluster_colima_trim_interval_seconds | int)) / 3600)
+     | round(0, 'ceil') | int }}
+# Derived, never set directly: the sparse file Lima keeps the Colima profile's data disk in, where Colima creates it (`limactl disk create <profile ID>` with LIMA_HOME at <COLIMA_HOME>/_lima, abiosoft/colima environment/vm/lima/limautil/disk.go), the profile ID being colima for the default profile and colima-<name> for any other (config/profile.go).
+github_runner_cluster_colima_datadisk: >-
+  {{ github_runner_cluster_runtime_colima_home }}/_lima/_disks/{{ 'colima' if github_runner_cluster_effective_runtime.colima_profile in ['default', 'colima']
+     else 'colima-' ~ (github_runner_cluster_effective_runtime.colima_profile | regex_replace('^colima-', '')) }}/datadisk
+# Derived, never set directly: published by tasks/colima_storage.yml on a Colima host, the ceiling its node's storage is bounded to (None when the host backs the whole guest filesystem) and the figures of the kubelet drop-in that holds it there. Nothing on any other host.
+github_runner_cluster_colima_storage:
+  ceiling_gib: null
+  kubelet_env: {}
+# Derived, never set directly: the .env variables the entrypoint writes this host's kubelet drop-in from, passed to the container through docker-compose.kubelet-config.yml.
+github_runner_cluster_kubelet_env: "{{ github_runner_cluster_colima_storage.kubelet_env }}"
 # Not settings: the Lease that serialises every step that takes a node away, as fleet-regrade's core names it (LEASE_NAME and LEASE_NAMESPACE in files/regrade/fleet-regrade-core.sh).
 github_runner_cluster_regrade_lease_name: fleet-regrade
 github_runner_cluster_regrade_lease_namespace: kube-system

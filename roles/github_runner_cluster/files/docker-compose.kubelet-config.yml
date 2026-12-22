@@ -1,0 +1,12 @@
+# Merged after docker-compose.yml by the github_runner_cluster role when this host's kubelet takes configuration of its own (github_runner_cluster_kubelet_env in defaults/main.yml: on a Colima node whose host cannot back its whole guest filesystem, the image GC and hard eviction thresholds that bound its image and snapshot storage by the disk space the host can back, tasks/colima_storage.yml): gives both services the figures the entrypoint writes to a kubelet drop-in. Its own file, as docker-compose.node-labels.yml is, so that a host with none keeps the Compose configuration it has and its container is not recreated by an upgrade.
+services:
+  k3s:
+    environment:
+      - K3S_IMAGE_GC_HIGH_PERCENT=${K3S_IMAGE_GC_HIGH_PERCENT:-}
+      - K3S_IMAGE_GC_LOW_PERCENT=${K3S_IMAGE_GC_LOW_PERCENT:-}
+      - K3S_EVICTION_AVAILABLE=${K3S_EVICTION_AVAILABLE:-}
+  k3s-agent:
+    environment:
+      - K3S_IMAGE_GC_HIGH_PERCENT=${K3S_IMAGE_GC_HIGH_PERCENT:-}
+      - K3S_IMAGE_GC_LOW_PERCENT=${K3S_IMAGE_GC_LOW_PERCENT:-}
+      - K3S_EVICTION_AVAILABLE=${K3S_EVICTION_AVAILABLE:-}
