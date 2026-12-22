@@ -233,6 +233,11 @@ elif name == "colima":
         for file in ("docker-hangs", "guest-hangs", "docker-exit"):
             if exists(file):
                 os.remove(os.path.join(stub, file))
+elif name == "ps" and args[:2] == ["-axww", "-o"]:
+    # Every process, from the file processes ("<pid> <command line>" per line), with or without its id; none when the file is missing.
+    if exists("processes"):
+        for line in open(os.path.join(stub, "processes")):
+            print(line.strip() if args[2] == "pid=,args=" else line.strip().split(" ", 1)[1])
 elif name == "ps":
     # The host agent as ps shows it, from the file agent-ps ("<elapsed> <command>"); a pid that is not running prints nothing and fails.
     if not exists("agent-ps"):
@@ -338,7 +343,7 @@ class RoleFixture(unittest.TestCase):
         inventory.write_text(yaml.safe_dump({"all": {"hosts": {"node1": host}}}))
         # The stand-ins come first on the playbook's own PATH as well as the tasks', so a tool a task runs without the role's PATH still cannot reach this machine's real launchd, Colima or Docker.
         # RUNTIME_VM_PID is the VM's process while the profile runs: the test's own, which lives as long as the test does.
-        env = ansible_env() | {"RUNTIME_STUB": str(self.stub), "RUNTIME_PROFILE": profile, "RUNTIME_HOME": str(self.home), "RUNTIME_VM_PID": str(os.getpid()), "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}"}
+        env = ansible_env() | {"RUNTIME_STUB": str(self.stub), "RUNTIME_PROFILE": profile, "RUNTIME_HOME": str(self.home), "RUNTIME_VM_PID": str(os.getpid()), "COLIMA_BRIDGE_PID_DIR": str(self.work / "bridge-pids"), "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}"}
         return subprocess.run([ANSIBLE_PLAYBOOK, "-i", str(inventory), str(RUN), *extra], capture_output=True, text=True, check=False, env=env, cwd=self.work)
 
     def calls(self) -> list[str]:

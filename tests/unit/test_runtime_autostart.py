@@ -221,7 +221,7 @@ class PlistTest(unittest.TestCase):
         cls.plist = plistlib.loads(cls.document)
 
     def test_it_starts_the_default_profile_without_changing_the_current_docker_context(self) -> None:
-        self.assertEqual(self.plist["ProgramArguments"], ["/usr/bin/env", "colima", "start", "--profile", "default", "--activate=false"])
+        self.assertEqual(self.plist["ProgramArguments"], ["/bin/bash", f"{HOME}/.local/share/exadev-github-runner/colima-start/colima-start.sh", "default"])
 
     def test_it_runs_once_at_login(self) -> None:
         self.assertIs(self.plist["RunAtLoad"], True)
@@ -242,11 +242,11 @@ class PlistTest(unittest.TestCase):
     def test_another_profile_gets_its_own_label_and_argument(self) -> None:
         plist = plistlib.loads(render_plist(docker_context="colima-example"))
         self.assertEqual(plist["Label"], "com.exadev.github-runner.colima.example")
-        self.assertEqual(plist["ProgramArguments"][3:5], ["--profile", "example"])
+        self.assertEqual(plist["ProgramArguments"][2:], ["example"])
 
     def test_a_profile_set_for_a_context_that_does_not_say_is_used(self) -> None:
         plist = plistlib.loads(render_plist(docker_context="", github_runner_cluster_runtime="colima", github_runner_cluster_colima_profile="build"))
-        self.assertEqual((plist["Label"], plist["ProgramArguments"][4]), ("com.exadev.github-runner.colima.build", "build"))
+        self.assertEqual((plist["Label"], plist["ProgramArguments"][2]), ("com.exadev.github-runner.colima.build", "build"))
 
     def test_a_profile_in_a_home_of_its_own_gets_that_home_in_the_agent(self) -> None:
         plist = plistlib.loads(render_plist(docker_context="colima-example", github_runner_cluster_runtime_colima_home="/Users/example/.colima-example"))
@@ -277,7 +277,7 @@ class PlistTest(unittest.TestCase):
         self.assertEqual(plist["Label"], "com.exadev.github-runner.colima.node")
         self.assertEqual(plist["UserName"], "example")
         self.assertEqual(plist["EnvironmentVariables"], {"PATH": DEFAULTS["github_runner_cluster_runtime_path"], "HOME": HOME, "COLIMA_HOME": "/Users/example/.colima-node"})
-        self.assertEqual(plist["ProgramArguments"], ["/usr/bin/env", "colima", "start", "--profile", "node", "--activate=false"])
+        self.assertEqual(plist["ProgramArguments"], ["/bin/bash", f"{HOME}/.local/share/exadev-github-runner/colima-start/colima-start.sh", "node"])
         self.assertIs(plist["RunAtLoad"], True)
         self.assertNotIn("KeepAlive", plist)
         self.assertIs(plist["AbandonProcessGroup"], True)

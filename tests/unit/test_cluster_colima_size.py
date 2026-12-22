@@ -434,6 +434,7 @@ class ColimaSizeRoleTest(unittest.TestCase):
                 "github_runner_cluster_effective_runtime": {"kind": "colima", "colima_profile": name},
                 "github_runner_cluster_runtime_environment": {"DOCKER_CONTEXT": f"colima-{name}", "PATH": f"{self.bin}{os.pathsep}/usr/bin{os.pathsep}/bin", "COLIMA_HOME": str(self.colima_home)},
                 "github_runner_cluster_runtime_colima_home": str(self.colima_home),
+                "github_runner_cluster_runtime_start_dir": str(self.work / "colima-start"),
             }
             for name in (*self.SERVERS, "agent1")
         }
@@ -449,6 +450,7 @@ class ColimaSizeRoleTest(unittest.TestCase):
             "COLIMA_HOME": str(self.colima_home),
             # The VM's process while a profile runs: this test's own, which lives as long as the test does.
             "STUB_VM_PID": str(os.getpid()),
+            "COLIMA_BRIDGE_PID_DIR": str(self.work / "bridge-pids"),
             "ANSIBLE_COLLECTIONS_PATH": str(ROOT / "playbooks" / "collections"),
             "ANSIBLE_LOCALHOST_WARNING": "false",
             "ANSIBLE_INVENTORY_UNPARSED_WARNING": "false",

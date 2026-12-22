@@ -76,15 +76,18 @@
     - github_runner_cluster_effective_runtime.kind == 'colima'
     - github_runner_cluster_runtime_autostart | bool
   block:
+    - name: Install the script that starts the profile
+      ansible.builtin.include_tasks: colima_start_script.yml
+
     - name: Deal with a profile whose VM runs while its runtime does not answer
       # A start would find such a profile running and do nothing. See runtime_wedged.yml for what is required before the VM is stopped.
       ansible.builtin.include_tasks: runtime_wedged.yml
       when: not github_runner_cluster_runtime_up | bool
 
     - name: Start the Colima profile if it is stopped
-      # --activate=false keeps the profile from making its Docker context the host's current one, which the role promises never to change (see Docker contexts in the README). Starting a profile that already runs would do nothing, but this only runs when the runtime did not answer. Skipped under --check, which reports the start as skipped, not as a failure.
+      # Through files/colima-start.sh, which runs `colima start --activate=false`. That flag keeps the profile from making its Docker context the host's current one, which the role promises never to change (see Docker contexts in the README). Starting a profile that already runs would do nothing, but this only runs when the runtime did not answer. Skipped under --check, which reports the start as skipped, not as a failure.
       ansible.builtin.command:
-        argv: [colima, start, --profile, "{{ github_runner_cluster_effective_runtime.colima_profile }}", --activate=false]
+        argv: "{{ github_runner_cluster_runtime_start_command }}"
       environment: "{{ github_runner_cluster_runtime_environment }}"
       changed_when: true
       when: not github_runner_cluster_runtime_up | bool

@@ -18,7 +18,7 @@ class WedgedRuntimeTest(RoleFixture):
         result = self.run_role()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.changes(), ["colima colima start --profile default --activate=false".replace("colima colima", "colima colima"), f"colima launchctl bootstrap gui/{UID} {self.plist}"])
-        self.assertEqual(plistlib.loads(self.plist.read_bytes())["ProgramArguments"][3:5], ["--profile", "default"])
+        self.assertEqual(plistlib.loads(self.plist.read_bytes())["ProgramArguments"][2:], ["default"])
         self.assertEqual(self.plist.stat().st_mode & 0o777, 0o644)
         self.assertTrue((self.stub / "loaded").exists())
 
@@ -275,7 +275,7 @@ class WedgedRuntimeTest(RoleFixture):
         self.assert_colima_ran_in(node_home)
         agent = plistlib.loads(self.home.joinpath("Library/LaunchAgents/com.exadev.github-runner.colima.node.plist").read_bytes())
         self.assertEqual(agent["EnvironmentVariables"]["COLIMA_HOME"], node_home)
-        self.assertEqual(agent["ProgramArguments"][3:6], ["--profile", "node", "--activate=false"])
+        self.assertEqual(agent["ProgramArguments"][2:], ["node"])
         self.assertEqual(list(self.daemons.iterdir()), [])
 
 

@@ -1,0 +1,17 @@
+---
+# Colima hosts only (runtime.yml includes it, and colima_size_turn.yml before its own start). Installs files/colima-start.sh, which every start of a Colima profile goes through: the role's own, the launchd job's (templates/colima-launchd.plist.j2) and, from its own copy, the watchdog's. It ends the profile's network bridge first when a killed VM left it running, which would otherwise keep the VM off its network address. Installing it starts and stops nothing.
+
+- name: Create the directory of the script that starts a Colima profile
+  ansible.builtin.file:
+    path: "{{ github_runner_cluster_runtime_start_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Install the script that starts a Colima profile, and the reader of the profile's VM it uses
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ github_runner_cluster_runtime_start_dir }}/{{ item }}"
+    mode: "0755"
+  loop:
+    - colima-start.sh
+    - colima_vm.pl

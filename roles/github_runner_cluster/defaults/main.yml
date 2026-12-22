@@ -341,6 +341,9 @@ github_runner_cluster_runtime_watchdog_label: "com.exadev.github-runner.colima-w
 github_runner_cluster_runtime_watchdog_dir: "{{ ansible_facts['env']['HOME'] }}/.local/share/exadev-github-runner/colima-watchdog-{{ github_runner_cluster_effective_runtime.colima_profile }}"
 github_runner_cluster_runtime_watchdog_agent_plist: "{{ ansible_facts['env']['HOME'] }}/Library/LaunchAgents/{{ github_runner_cluster_runtime_watchdog_label }}.plist"
 github_runner_cluster_runtime_watchdog_daemon_plist: "/Library/LaunchDaemons/{{ github_runner_cluster_runtime_watchdog_label }}.plist"
+# Derived, never set directly: the directory under the connecting user's home that holds the script every start of a Colima profile goes through (files/colima-start.sh, tasks/colima_start_script.yml), and the command that starts this host's profile with it, to which `colima start` flags can be added.
+github_runner_cluster_runtime_start_dir: "{{ ansible_facts['env']['HOME'] }}/.local/share/exadev-github-runner/colima-start"
+github_runner_cluster_runtime_start_command: "{{ ['/bin/bash', github_runner_cluster_runtime_start_dir ~ '/colima-start.sh', github_runner_cluster_effective_runtime.colima_profile] }}"
 # The Colima profile that runs this collection's k3s node, which must come back with no one logged in: the one github_runner_cluster_runtime_autostart_at auto starts at boot. Any other profile on the host (a `default` profile a host keeps for other workloads, say) keeps the login agent.
 github_runner_cluster_runtime_boot_profile: node
 # Which container runtime a macOS host runs: auto takes it from the Docker context the role drives (colima or colima-<profile> is Colima, desktop-linux is Docker Desktop, anything else is other), colima, docker_desktop and other say so for a host whose context does not tell (DOCKER_HOST set, a context with another name).
