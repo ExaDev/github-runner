@@ -1,0 +1,26 @@
+---
+# Removes what earlier versions of the role bind-mounted into the node containers from the Compose project directory, which the node services now read from volumes instead (see the role README's Nothing from the host's share): the entrypoint's copy (k3s/node-entrypoint.sh) and the role directory (fleet-role.d, whose files tasks/fleet_role_move.yml copied into the fleet-role volume). Each goes only once no container on this host's Docker daemon, running or stopped, bind-mounts it: a node container of an earlier version reads both at its start, and Docker would create a missing bind source as an empty directory owned by root, so a container this run did not recreate (the idle service of the role the host does not run, a server whose recreate the quorum guard refused) keeps what it starts from until Compose recreates it. Under --check each removal is reported and not made.
+
+- name: Read which host paths the containers on this host's Docker daemon bind-mount
+  # Read-only, so it runs under --check too. Docker Desktop reports a source under its own /host_mnt prefix, so the paths are matched by their ending below.
+  ansible.builtin.shell: |
+    set -eu
+    # Read into a variable first, so that a daemon that cannot be reached fails the run rather than reading as no container.
+    ids=$(docker ps --all --quiet)
+    for id in $ids; do
+      docker inspect --format '{{ '{{' }}range .Mounts{{ '}}' }}{{ '{{' }}if eq .Type "bind"{{ '}}' }}{{ '{{' }}println .Source{{ '}}' }}{{ '{{' }}end{{ '}}' }}{{ '{{' }}end{{ '}}' }}' "$id"
+    done
+  environment: "{{ github_runner_cluster_docker_cli_environment }}"
+  register: github_runner_cluster_host_share_binds
+  changed_when: false
+  check_mode: false
+
+- name: Remove each one no container mounts
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ github_runner_cluster_dir }}/k3s/node-entrypoint.sh"
+    - "{{ github_runner_cluster_dir }}/fleet-role.d"
+  when: >-
+    github_runner_cluster_host_share_binds.stdout_lines | select('match', '^(.*/)?' ~ (item | regex_replace('^/', '') | regex_escape) ~ '$') | list | length == 0

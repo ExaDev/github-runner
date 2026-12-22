@@ -1,0 +1,41 @@
+---
+# Reads the host's role directory where earlier versions of the role kept it, fleet-role.d in the Compose project directory, against the fleet-role volume (docker-compose.fleet-role.yml) that replaces it, so that a host whose role or join URL a switch recorded there keeps it. Publishes github_runner_cluster_fleet_role_moves, each of `role` and `join-url` the directory holds that the volume has no file of, which tasks/fleet_role_move.yml copies into the volume once the lease guard has passed, and github_runner_cluster_fleet_role_legacy_role_text, the role the directory records when the volume records none, which tasks/docker_role.yml decides from until then. A file the volume has always wins, since the volume is where the role actuator writes once it runs this version. Every task only reads, and runs under --check too.
+
+- name: Read the role directory earlier versions kept in the project directory
+  ansible.builtin.find:
+    paths: "{{ github_runner_cluster_dir }}/fleet-role.d"
+    patterns: [role, join-url]
+    file_type: file
+  register: github_runner_cluster_fleet_role_legacy
+
+- name: Read which of those files the fleet-role volume holds
+  # files/node-volume.sh read exits 3 for a file, or a volume, that does not exist. Read-only, so it runs under --check too.
+  ansible.builtin.script:
+    cmd: >-
+      node-volume.sh {{ [github_runner_cluster_volume_helper_image, github_runner_cluster_compose_project, github_runner_cluster_fleet_role_volume_key,
+                         'read', item.path | basename] | map('quote') | join(' ') }}
+    executable: bash
+  environment: "{{ github_runner_cluster_docker_cli_environment }}"
+  loop: "{{ github_runner_cluster_fleet_role_legacy.files }}"
+  loop_control:
+    label: "{{ item.path | basename }}"
+  register: github_runner_cluster_fleet_role_in_volume
+  changed_when: false
+  failed_when: github_runner_cluster_fleet_role_in_volume.rc not in [0, 3]
+  check_mode: false
+
+- name: Work out which files the volume lacks
+  ansible.builtin.set_fact:
+    github_runner_cluster_fleet_role_moves: >-
+      {{ github_runner_cluster_fleet_role_in_volume.results | default([]) | selectattr('rc', 'equalto', 3) | map(attribute='item.path') | list }}
+
+- name: Read the role the project directory records, when the volume records none
+  ansible.builtin.slurp:
+    src: "{{ github_runner_cluster_dir }}/fleet-role.d/{{ github_runner_cluster_docker_role_file }}"
+  register: github_runner_cluster_fleet_role_legacy_role
+  when: (github_runner_cluster_dir ~ '/fleet-role.d/' ~ github_runner_cluster_docker_role_file) in github_runner_cluster_fleet_role_moves
+
+- name: Publish that role
+  ansible.builtin.set_fact:
+    github_runner_cluster_fleet_role_legacy_role_text: >-
+      {{ github_runner_cluster_fleet_role_legacy_role.content | b64decode | trim if github_runner_cluster_fleet_role_legacy_role is not skipped else '' }}

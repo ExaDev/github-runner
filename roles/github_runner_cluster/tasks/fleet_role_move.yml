@@ -1,0 +1,33 @@
+---
+# Moves what tasks/fleet_role_volume.yml found in the role directory earlier versions of the role kept in the Compose project directory (github_runner_cluster_fleet_role_moves) into the fleet-role volume. The role actuator's service of an earlier version writes the directory, so it is stopped first, and only when there is something to copy; tasks/role_actuator.yml creates it again later in the run with the volume mounted. The directory itself stays until no container mounts it (tasks/host_share_retire.yml), since a node container of an earlier version reads it at its start. After the lease guard, since it stops a container and writes, and before tasks/docker_role_record.yml, which records a role only when none is recorded. Under --check each copy and the stop are reported and not made.
+
+- name: Stop the role actuator's service, which writes the project directory's copy until it is created again
+  # docker stop rather than Compose's, as files/role/fleet-role-actuator-docker.sh stops the regrade service: its profile is not in this command's. A step it was taking is taken again by the controller once the service runs again.
+  ansible.builtin.shell: |
+    set -eu
+    state=$(docker ps --all --filter "name=^/${container}\$" --format '{{ '{{' }}.State{{ '}}' }}')
+    if [ "$state" = running ]; then
+      if [ "$check" = true ]; then echo "would stop"; else docker stop "$container" > /dev/null && echo stopped; fi
+    fi
+  environment: >-
+    {{ github_runner_cluster_docker_cli_environment
+       | combine({'container': github_runner_cluster_compose_project ~ '-role-actuator-1', 'check': ansible_check_mode | string | lower}) }}
+  register: github_runner_cluster_fleet_role_actuator_stop
+  changed_when: github_runner_cluster_fleet_role_actuator_stop.stdout | trim | length > 0
+  check_mode: false
+  when: github_runner_cluster_fleet_role_moves | length > 0
+
+- name: Copy each file the volume lacks into it
+  ansible.builtin.script:
+    cmd: >-
+      node-volume.sh {{ ((['--check'] if ansible_check_mode else [])
+                        + [github_runner_cluster_volume_helper_image, github_runner_cluster_compose_project, github_runner_cluster_fleet_role_volume_key,
+                           'copy', item, item | basename, '0644']) | map('quote') | join(' ') }}
+    executable: bash
+  environment: "{{ github_runner_cluster_docker_cli_environment }}"
+  loop: "{{ github_runner_cluster_fleet_role_moves }}"
+  loop_control:
+    label: "{{ item | basename }}"
+  register: github_runner_cluster_fleet_role_moved
+  changed_when: github_runner_cluster_fleet_role_moved.stdout | trim | length > 0
+  check_mode: false

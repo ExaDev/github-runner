@@ -41,6 +41,22 @@
 - name: Run Headscale on the bootstrap server
   when: github_runner_cluster_effective_bootstrap | bool
   block:
+    - name: Fail if a Litestream mount of the operator's is in the home directory of a macOS host
+      # The mounts are bind-mounted into the k3s container (templates/headscale/compose-in-cluster.yml.j2), and a macOS host's container VM reads the home directory over virtiofs, whose hang would leave Litestream, inside k3s's container, stuck in uninterruptible sleep and the container with it (see the role README's Nothing from the host's share).
+      vars:
+        github_runner_cluster_headscale_shared_mounts: >-
+          {{ github_runner_cluster_headscale_litestream_mounts
+             | select('match', '^' ~ (ansible_facts['env']['HOME'] | regex_escape) ~ '(/|$)') | list }}
+      ansible.builtin.fail:
+        msg: >-
+          github_runner_cluster_headscale_litestream_mounts names {{ github_runner_cluster_headscale_shared_mounts | join(', ') }}, in the
+          home directory of {{ inventory_hostname }}, which its container VM shares over virtiofs. A hang in that share would hang the k3s
+          container that mounts it. Use a directory outside the home directory, which the VM's own disk holds. Nothing was changed.
+      when:
+        - ansible_facts['system'] == 'Darwin'
+        - github_runner_cluster_headscale_litestream | bool
+        - github_runner_cluster_headscale_shared_mounts | length > 0
+
     - name: Create Headscale's directories
       ansible.builtin.file:
         path: "{{ github_runner_cluster_headscale_host_dir }}/{{ item }}"
@@ -89,6 +105,28 @@
               + [github_runner_cluster_headscale_litestream_script | default({})]
               + (github_runner_cluster_headscale_litestream_extra.results | default([])))
              | map(attribute='checksum', default='') | join('') | hash('sha1') }}
+
+    - name: Copy the static pod's files into the bootstrap server's k3s data volume
+      ansible.builtin.include_tasks: mesh/headscale_in_cluster_files.yml
+      vars:
+        github_runner_cluster_headscale_volume_syncs: >-
+          {{ [{'source': 'config', 'path': 'github-runner-headscale-config', 'mode': '0755'}]
+             + ([{'source': 'litestream', 'path': 'github-runner-litestream', 'mode': '0700'},
+                 {'source': 'keys', 'path': 'github-runner-headscale-keys', 'mode': '0700'}] if github_runner_cluster_headscale_litestream | bool else []) }}
+
+    - name: Copy the static pod into kubelet's static pod directory, on the bootstrap server's k3s data volume
+      # The one file the role owns there, so it is copied by itself rather than the directory made to match. Last, so that kubelet starts the pod with its files in place.
+      ansible.builtin.script:
+        cmd: >-
+          node-volume.sh {{ ((['--check'] if ansible_check_mode else [])
+                            + [github_runner_cluster_volume_helper_image, github_runner_cluster_compose_project, 'k3s-data', 'copy',
+                               github_runner_cluster_headscale_host_dir ~ '/manifests/github-runner-headscale.yaml', github_runner_cluster_headscale_manifest_path, '0644'])
+                            | map('quote') | join(' ') }}
+        executable: bash
+      environment: "{{ github_runner_cluster_docker_cli_environment }}"
+      register: github_runner_cluster_headscale_manifest_copied
+      changed_when: github_runner_cluster_headscale_manifest_copied.stdout | trim | length > 0
+      check_mode: false
 
     - name: Write the bootstrap server's Compose override
       ansible.builtin.template:
@@ -195,6 +233,12 @@
       loop_control:
         label: "{{ item.item }}"
       no_log: true
+      when: github_runner_cluster_headscale_live_key_reads is not skipped
+
+    - name: Copy those keys into the bootstrap server's k3s data volume too, where the restore reads them
+      ansible.builtin.include_tasks: mesh/headscale_in_cluster_files.yml
+      vars:
+        github_runner_cluster_headscale_volume_syncs: [{source: keys, path: github-runner-headscale-keys, mode: "0700"}]
       when: github_runner_cluster_headscale_live_key_reads is not skipped
 
 - name: Keep the API key and join key for the Headscale server in the cluster

@@ -1,0 +1,17 @@
+---
+# Copies the Headscale static pod's files from where the role writes them on the bootstrap server (github_runner_cluster_headscale_host_dir) into the bootstrap server's k3s data volume, where the static pod's host paths (templates/headscale/static-pod.yaml.j2) and kubelet's static pod directory are, through files/node-volume.sh: each directory listed in github_runner_cluster_headscale_volume_syncs is made to hold exactly the host directory's files, each file written only when it differs and by a rename, so kubelet and the pod's containers find the old file or the new one. The host directory is only where the role stages them: it is under the Compose project directory by default, which on a macOS host the container VM reads over virtiofs, and kubelet reads its static pod directory on a timer, so a bind mount of it made a hang in that share hang k3s itself (see the role README's Nothing from the host's share). Under --check each write is reported and not made; the files a real run would stage first are not there to compare, so the report is of what is staged now.
+
+- name: Copy the Headscale static pod's files into the bootstrap server's k3s data volume
+  ansible.builtin.script:
+    cmd: >-
+      node-volume.sh {{ ((['--check'] if ansible_check_mode else [])
+                        + [github_runner_cluster_volume_helper_image, github_runner_cluster_compose_project, 'k3s-data',
+                           'sync', github_runner_cluster_headscale_host_dir ~ '/' ~ item.source, item.path, item.mode]) | map('quote') | join(' ') }}
+    executable: bash
+  environment: "{{ github_runner_cluster_docker_cli_environment }}"
+  loop: "{{ github_runner_cluster_headscale_volume_syncs }}"
+  loop_control:
+    label: "{{ item.source }} -> {{ item.path }}"
+  register: github_runner_cluster_headscale_volume_synced
+  changed_when: github_runner_cluster_headscale_volume_synced.stdout | trim | length > 0
+  check_mode: false
