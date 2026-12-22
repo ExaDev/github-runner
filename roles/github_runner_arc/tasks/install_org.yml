@@ -20,9 +20,18 @@
     label: "{{ profile.label }}"
 
 - name: Trigger an immediate autoscaler reconcile after upgrading {{ org | exadev.github_runner.arc_scope }}
-  # Every Helm upgrade above reverts maxRunners to its values file's floor; this shrinks that window to seconds instead of waiting for the autoscaler's next poll. Goes through the API server (kubectl exec) because the autoscaler is an unpinned in-cluster Deployment. Best-effort: the poll loop catches up regardless, including when the Deployment does not exist yet.
-  ansible.builtin.command: kubectl exec deploy/autoscaler -n {{ github_runner_arc_platform_namespace }} -- /app/scripts/autoscaler.sh
-  environment: "{{ {'KUBECONFIG': github_runner_arc_kubeconfig_path} if github_runner_arc_kubeconfig_path | length > 0 else {} }}"
-  changed_when: false
-  failed_when: false
+  # Every Helm upgrade above reverts maxRunners to its values file's floor; this shrinks that window to seconds instead of waiting for the autoscaler's next poll. Goes through the API server (kubectl exec) because the autoscaler is an unpinned in-cluster Deployment. Best-effort: the poll loop catches up regardless, including when the Deployment does not exist yet, so a reconcile that exits non-zero is ignored (failed_when) and one that runs past github_runner_arc_autoscaler_reconcile_timeout is cut off and rescued, since failed_when cannot apply to a task that never returns and a stuck exec stream would otherwise hold up the whole play. The timeout stops the play waiting, not the kubectl process, which ends when its stream does.
   when: github_runner_arc_fleet.autoscaled | selectattr('scope', 'equalto', org | exadev.github_runner.arc_scope) | list | length > 0
+  block:
+    - name: Run one autoscaler pass in the autoscaler Deployment for {{ org | exadev.github_runner.arc_scope }}
+      ansible.builtin.command: kubectl exec deploy/autoscaler -n {{ github_runner_arc_platform_namespace }} -- /app/scripts/autoscaler.sh
+      environment: "{{ {'KUBECONFIG': github_runner_arc_kubeconfig_path} if github_runner_arc_kubeconfig_path | length > 0 else {} }}"
+      changed_when: false
+      failed_when: false
+      timeout: "{{ github_runner_arc_autoscaler_reconcile_timeout | int }}"
+  rescue:
+    - name: Leave the reconcile of {{ org | exadev.github_runner.arc_scope }} to the autoscaler's next poll
+      ansible.builtin.debug:
+        msg: >-
+          The autoscaler pass did not finish within {{ github_runner_arc_autoscaler_reconcile_timeout }} seconds
+          ({{ ansible_failed_result.msg }}); its next poll reconciles maxRunners instead.

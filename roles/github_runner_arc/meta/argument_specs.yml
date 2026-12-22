@@ -347,6 +347,9 @@ argument_specs:
         type: int
         default: 45
         description: Autoscaler poll interval.
+      github_runner_arc_autoscaler_reconcile_timeout:
+        type: int
+        description: The most seconds the role waits for the autoscaler pass it starts after each scope's Helm upgrade before it leaves the reconcile to the next poll. Defaults to github_runner_arc_autoscaler_poll_seconds.
       github_runner_arc_autoscaler_raise_confirm_polls:
         type: int
         default: 2
