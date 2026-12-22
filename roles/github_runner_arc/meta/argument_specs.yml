@@ -449,6 +449,9 @@ argument_specs:
       github_runner_arc_role_controller_election_timeout_ms:
         type: int
         description: The cluster's etcd election timeout in milliseconds, from github_runner_cluster_etcd_election_timeout when that is set, else k3s's own 1000.
+      github_runner_arc_role_controller_supervisor_port:
+        type: int
+        description: The port every k3s server's supervisor listens on, which the probe measures each voter's path by connecting to, from github_runner_cluster_api_port when defined, else k3s's own 6443.
       github_runner_arc_role_controller_pressure_threshold:
         type: float
         description: The regrade core's pressure threshold, from github_runner_cluster_regrade_pressure_threshold when defined, else its default.

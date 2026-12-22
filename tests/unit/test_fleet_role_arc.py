@@ -164,7 +164,7 @@ class ManifestTest(unittest.TestCase):
     def test_the_probe_gets_every_setting_its_script_requires(self) -> None:
         daemonset = of_kind(self.manifests, "DaemonSet")[0]
         required = script_requirements("fleet-role-probe.sh")
-        self.assertEqual(required, {"NODE_NAME", "NAMESPACE", "ELECTION_TIMEOUT_MS", "ELIGIBLE_LABEL", "LINK_LABEL"})
+        self.assertEqual(required, {"NODE_NAME", "NAMESPACE", "ELECTION_TIMEOUT_MS", "SUPERVISOR_PORT", "ELIGIBLE_LABEL", "LINK_LABEL"})
         self.assertLessEqual(required, set(env_of(daemonset)))
 
     def test_the_default_settings_reach_the_controller_as_strings(self) -> None:
@@ -230,6 +230,10 @@ class ManifestTest(unittest.TestCase):
             ("5", "example.com/candidate", "example.com/pinned", "example.com/candidate"),
         )
         self.assertEqual(env_of(of_kind(manifests, "DaemonSet")[0])["LINK_LABEL"], "example.com/link")
+
+    def test_the_probe_connects_to_the_api_port_the_cluster_role_gives_every_server(self) -> None:
+        self.assertEqual(env_of(of_kind(render(), "DaemonSet")[0])["SUPERVISOR_PORT"], "6443")
+        self.assertEqual(env_of(of_kind(render(github_runner_cluster_api_port=6543), "DaemonSet")[0])["SUPERVISOR_PORT"], "6543")
 
     def test_the_controller_and_the_probe_agree_on_the_election_timeout_and_the_period(self) -> None:
         manifests = render(**{ARC + "sample_seconds": 30})
@@ -430,6 +434,9 @@ class DefaultsAgreeWithTheClusterRoleTest(unittest.TestCase):
 
     def test_the_link_label(self) -> None:
         self.assertEqual(self.fallback("link_label"), self.cluster["github_runner_cluster_link_label"])
+
+    def test_the_supervisor_port(self) -> None:
+        self.assertEqual(int(self.fallback("supervisor_port")), self.cluster["github_runner_cluster_api_port"])
 
     def test_the_level_label(self) -> None:
         self.assertEqual(self.fallback("level_label"), self.cluster["github_runner_cluster_regrade_level_label"])

@@ -3,14 +3,15 @@
 #
 # Only a node the controller judges is measured: a voter, or a host the owner marks eligible (ELIGIBLE_LABEL, with the value true). The DaemonSet schedules a pod on no other node, and a pod that finds its node is neither (a label removed while it runs) records nothing and removes the entry it has from when it was one, as does a pod that is stopped on a node that is neither any more or is gone, so the ConfigMap, which holds at most a mebibyte, grows with the hosts that decide the cluster's control plane and not with the fleet.
 #
-# A sample holds, per node: the TCP connect time to every voter's etcd peer port (a connect that does not complete within the election timeout is recorded as the election timeout, so loss shows as tail latency); on a voter, what etcd's own metrics gained since the last sample (the WAL fsync and backend commit histograms, the round trip to each peer, leader changes) and whether it has a leader, is a learner and is connected to its peers; on a node that is not a voter, an fdatasync probe in the k3s data directory once per window, with the write size etcd's own fio check uses; the memory pressure and MemAvailable the regrade core reads; and the medium of the node's link: the value of its LINK_LABEL Node label when it has one, which the cluster role reads on the host itself (the medium of the interface a Mac's Colima VM is bridged to, or of the interface a Linux host's default route leaves by), and otherwise the medium of the interface this pod's default route leaves by. The label decides when the node has it because a node in a container or a VM sees only its own virtual interface: a k3s container's veth, which reads unknown, or a VM's virtio NIC, which reads wired whatever the Mac beneath it uses.
+# A sample holds, per node: the TCP connect time to the k3s supervisor port (SUPERVISOR_PORT) of every voter but the node itself, at the address its etcd member listens on for peers (a connect that does not complete within the election timeout is recorded as the election timeout, so loss shows as tail latency); on a voter, what etcd's own metrics gained since the last sample (the WAL fsync and backend commit histograms, the round trip to each peer, leader changes) and whether it has a leader, is a learner and is connected to its peers; on a node that is not a voter, an fdatasync probe in the k3s data directory once per window, with the write size etcd's own fio check uses; the memory pressure and MemAvailable the regrade core reads; and the medium of the node's link: the value of its LINK_LABEL Node label when it has one, which the cluster role reads on the host itself (the medium of the interface a Mac's Colima VM is bridged to, or of the interface a Linux host's default route leaves by), and otherwise the medium of the interface this pod's default route leaves by. The label decides when the node has it because a node in a container or a VM sees only its own virtual interface: a k3s container's veth, which reads unknown, or a VM's virtio NIC, which reads wired whatever the Mac beneath it uses.
 #
-# `fleet-role-probe.sh check link|connect <address>|memory|etcd|fsync` takes one of those readings alone, prints it and exits, with no cluster access (connect needs ELECTION_TIMEOUT_MS; the others need nothing but the settings below), so that each can be compared with a reading taken by hand on the host it runs on.
+# `fleet-role-probe.sh check link|connect <address>|memory|etcd|fsync` takes one of those readings alone, prints it and exits, with no cluster access (connect needs ELECTION_TIMEOUT_MS and SUPERVISOR_PORT; the others need nothing but the settings below), so that each can be compared with a reading taken by hand on the host it runs on.
 #
 # Env:
 # - NODE_NAME: the node this pod runs on (the downward API's spec.nodeName). Required.
 # - NAMESPACE: the namespace of the ConfigMap. Required.
 # - ELECTION_TIMEOUT_MS: the cluster's etcd election timeout, which is how long a peer connect may take before it counts as lost. Required.
+# - SUPERVISOR_PORT: the port every k3s server's supervisor listens on (github_runner_cluster_api_port, which the cluster role holds the same on every host), which the connect time is measured to. Required.
 # - ELIGIBLE_LABEL: the Node label, with the value true, that marks a host the controller may promote or demote. Required.
 # - LINK_LABEL: the Node label the cluster role publishes the host's link medium in, wired, wifi or unknown. Required.
 # - PROBE_CONFIGMAP: the shared ConfigMap, created by the role, that every probe patches its own key of (default fleet-role-probe).
@@ -18,7 +19,6 @@
 # - REPORT_ONCE: when "true", take one sample and exit, for tests.
 # - VOTER_LABEL: the Node label that marks an etcd member (default node-role.kubernetes.io/etcd=true).
 # - ETCD_METRICS_URL: where a voter's etcd serves its metrics (default http://127.0.0.1:2381/metrics, the listener k3s keeps).
-# - ETCD_PEER_PORT: etcd's peer port (default 2380).
 # - FSYNC_DIR: a directory on the filesystem k3s keeps its data on, which the fdatasync probe writes in (default /var/lib/rancher/k3s/fleet-role-probe).
 # - NODE_LINK: the link reader the cluster role runs on the host too (roles/github_runner_cluster/files/node-link.sh), whose default_route_interface and link_type read this pod's own (default /app/node-link.sh). SYS_CLASS_NET and PROC_NET_ROUTE, which it reads, are where the host's /sys/class/net and /proc/net/route are (the defaults).
 # - FLEET_REGRADE_CORE: the regrade core (roles/github_runner_cluster/files/regrade/fleet-regrade-core.sh), whose own psi_avg300 and meminfo_kb read the memory signals (default /app/fleet-regrade-core.sh). PSI_FILE and MEMINFO_FILE, which it reads, default here to /proc/pressure/memory and /proc/meminfo, which a pod's own procfs serves for the whole node as it does /proc/meminfo, so nothing is mounted for them. A kernel without pressure stall information (built or booted without it) has no /proc/pressure or, on older kernels, has the files and refuses to read them (EOPNOTSUPP); the sample then has no pressure reading and the memory figures from /proc/meminfo alone, which the controller judges by MemAvailable alone and reports with the pressure unknown.
@@ -29,7 +29,6 @@ REPORT_SECONDS="${REPORT_SECONDS:-15}"
 REPORT_ONCE="${REPORT_ONCE:-false}"
 VOTER_LABEL="${VOTER_LABEL:-node-role.kubernetes.io/etcd=true}"
 ETCD_METRICS_URL="${ETCD_METRICS_URL:-http://127.0.0.1:2381/metrics}"
-ETCD_PEER_PORT="${ETCD_PEER_PORT:-2380}"
 FSYNC_DIR="${FSYNC_DIR:-/var/lib/rancher/k3s/fleet-role-probe}"
 NODE_LINK="${NODE_LINK:-/app/node-link.sh}"
 FLEET_REGRADE_CORE="${FLEET_REGRADE_CORE:-/app/fleet-regrade-core.sh}"
@@ -63,13 +62,14 @@ pressure_reading() {
 read -r tail_percentile window_samples < <(jq -nr -L "$MODULES" 'include "fleet-role-stats"; "\(tail_percentile) \(window_samples)"')
 window_seconds=$((REPORT_SECONDS * window_samples))
 
-# The time curl took to connect to a peer's etcd peer port, in milliseconds. The request itself is not the point (the port speaks TLS, and curl's HTTP is refused), only the connection: curl reports a connect time of zero when it never completed, and then the reading is the election timeout.
+# The time curl took to connect to a peer's k3s supervisor port, in milliseconds. The request itself is not the point (the port speaks TLS, and curl's HTTP is refused), only the connection: curl reports a connect time of zero when it never completed, and then the reading is the election timeout. Never etcd's own peer port, although that is the path the reading stands for: etcd logs every connection that does not complete a TLS handshake there ("rejected connection on peer endpoint", which acceptLoop in client/pkg/transport/listener_tls.go reports and server/embed/config_logging.go logs at v3.6), so a probe of it puts a line in every voter's log every period. The supervisor listens on every address of the node, the one k3s records for the etcd member included, on a voter regraded to etcd-only too (ListenAndServe in pkg/daemons/control/server.go runs whatever is disabled), and discards its own server's errors unless k3s logs at debug (initClusterAndHTTPS in pkg/cluster/https.go at v1.34.1+k3s1). etcd's own round trip histogram, which a voter also reads, cannot stand in for this: its prober records its smoothed round trip whether or not the last probes succeeded (monitorProbingStatus in server/etcdserver/api/rafthttp/probing_status.go), so a peer that is cut off keeps its last good figure there.
 connect_ms() {
   local host=$1 seconds
   : "${ELECTION_TIMEOUT_MS:?ELECTION_TIMEOUT_MS is required}"
   [[ "$host" != *:* ]] || host="[${host}]"
+  : "${SUPERVISOR_PORT:?SUPERVISOR_PORT is required}"
   seconds="$(curl --silent --output /dev/null --connect-timeout "$(awk -v ms="$ELECTION_TIMEOUT_MS" 'BEGIN { printf "%.3f", ms / 1000 }')" \
-    --write-out '%{time_connect}' "http://${host}:${ETCD_PEER_PORT}/" 2> /dev/null || true)"
+    --write-out '%{time_connect}' "http://${host}:${SUPERVISOR_PORT}/" 2> /dev/null || true)"
   awk -v s="$seconds" -v timeout="$ELECTION_TIMEOUT_MS" 'BEGIN { if (s + 0 == 0) printf "%d\n", timeout; else printf "%.3f\n", s * 1000 }'
 }
 
@@ -80,7 +80,7 @@ fsync_ms() {
     | jq -r --arg percentile "${tail_percentile}.000000" '.jobs[0].sync.lat_ns.percentile[$percentile] / 1000000'
 }
 
-# The nodes JSON's voters, as a JSON array of name and the address their etcd member listens on for peers: the etcd.k3s.cattle.io/node-address annotation, which k3s's etcd metadata controller keeps on every etcd server's Node at the address it builds the member's peer URL from (pkg/etcd/metadata_controller.go at v1.34.1+k3s1). That is the node's InternalIP while etcd uses the mesh address, and its LAN address once github_runner_cluster_etcd_peers_over_lan has moved it, when nothing listens for peers on the InternalIP.
+# The nodes JSON's voters, as a JSON array of name and the address their etcd member listens on for peers: the etcd.k3s.cattle.io/node-address annotation, which k3s's etcd metadata controller keeps on every etcd server's Node at the address it builds the member's peer URL from (pkg/etcd/metadata_controller.go at v1.34.1+k3s1). That is the node's InternalIP while etcd uses the mesh address, and its LAN address once github_runner_cluster_etcd_peers_over_lan has moved it; the connect is made there, so it crosses the path etcd's peer traffic takes.
 voters_of() {
   jq -c --arg label "${VOTER_LABEL%%=*}" --arg value "${VOTER_LABEL#*=}" '[.items[] | select((.metadata.labels // {})[$label] == $value) | {name: .metadata.name, ip: .metadata.annotations["etcd.k3s.cattle.io/node-address"]}]' <<< "$1"
 }
@@ -221,6 +221,7 @@ fi
 : "${NODE_NAME:?NODE_NAME is required}"
 : "${NAMESPACE:?NAMESPACE is required}"
 : "${ELECTION_TIMEOUT_MS:?ELECTION_TIMEOUT_MS is required}"
+: "${SUPERVISOR_PORT:?SUPERVISOR_PORT is required}"
 : "${ELIGIBLE_LABEL:?ELIGIBLE_LABEL is required}"
 : "${LINK_LABEL:?LINK_LABEL is required}"
 
