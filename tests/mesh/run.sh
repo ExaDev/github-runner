@@ -1337,7 +1337,12 @@ role_status() { kubectl_on "$api_node" --namespace "$platform_namespace" get con
 # Whether the controller's last status satisfies a jq test, as an exit status.
 role_status_is() { role_status | jq -e "$1" >/dev/null 2>&1; }
 # Whether the vote-only taint of node $1 is $2, as value:effect; empty for none.
-vote_only_taint_is() { [ "$(kubectl_on "$api_node" get node "$1" -o json 2>/dev/null | jq -r '[(.spec.taints // [])[] | select(.key == "github-runner.exadev.com/vote-only") | "\(.value):\(.effect)"] | join(",")')" = "$2" ]; }
+vote_only_taint_is() {
+  local node_json
+  # A read that fails says nothing: it must not pass for "no taint".
+  node_json=$(kubectl_on "$api_node" get node "$1" -o json 2>/dev/null) || return 1
+  [ "$(jq -r '[(.spec.taints // [])[] | select(.key == "github-runner.exadev.com/vote-only") | "\(.value):\(.effect)"] | join(",")' <<< "$node_json")" = "$2" ]
+}
 # The node a pod of the app runs on.
 role_pod_node() { kubectl_on "$api_node" --namespace "$platform_namespace" get pods -l "app.kubernetes.io/name=$1" -o 'jsonpath={.items[0].spec.nodeName}'; }
 # Puts a delay on a node's mesh interface, or takes it off, from a throwaway container in the node's network namespace (the node's own image has no tc).
