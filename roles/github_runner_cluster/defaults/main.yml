@@ -451,8 +451,20 @@ github_runner_cluster_colima_datadisk: >-
 github_runner_cluster_colima_storage:
   ceiling_gib: null
   kubelet_env: {}
+# A Compose node's (server or agent) own kubelet image GC thresholds, as whole per cent of the filesystem holding Docker's data, and the free space on it below which the kubelet evicts pods (a quantity such as 5% or 2Gi, for both nodefs.available and imagefs.available). For a node whose Docker data shares its disk with much other data, which the kubelet's default 85 per cent high threshold would leave collecting, and failing, for ever. Set all three or none; none, the default, keeps the kubelet's and k3s's own. Refused on a Colima node, whose figures the role derives (tasks/colima_storage.yml).
+github_runner_cluster_kubelet_image_gc_high_percent: ""
+github_runner_cluster_kubelet_image_gc_low_percent: ""
+github_runner_cluster_kubelet_eviction_available: ""
+# Derived, never set directly: whether this host's inventory sets any of the three above.
+github_runner_cluster_kubelet_settings_set: >-
+  {{ [github_runner_cluster_kubelet_image_gc_high_percent, github_runner_cluster_kubelet_image_gc_low_percent, github_runner_cluster_kubelet_eviction_available]
+     | map('string') | join('') | length > 0 }}
 # Derived, never set directly: the .env variables the entrypoint writes this host's kubelet drop-in from, passed to the container through docker-compose.kubelet-config.yml.
-github_runner_cluster_kubelet_env: "{{ github_runner_cluster_colima_storage.kubelet_env }}"
+github_runner_cluster_kubelet_env: >-
+  {{ {'K3S_IMAGE_GC_HIGH_PERCENT': github_runner_cluster_kubelet_image_gc_high_percent | string,
+      'K3S_IMAGE_GC_LOW_PERCENT': github_runner_cluster_kubelet_image_gc_low_percent | string,
+      'K3S_EVICTION_AVAILABLE': github_runner_cluster_kubelet_eviction_available | string}
+     if github_runner_cluster_kubelet_settings_set | bool else github_runner_cluster_colima_storage.kubelet_env }}
 # Not settings: the Lease that serialises every step that takes a node away, as fleet-regrade's core names it (LEASE_NAME and LEASE_NAMESPACE in files/regrade/fleet-regrade-core.sh).
 github_runner_cluster_regrade_lease_name: fleet-regrade
 github_runner_cluster_regrade_lease_namespace: kube-system
