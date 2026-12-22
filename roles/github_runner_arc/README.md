@@ -51,6 +51,7 @@ Helm 4 and server-side apply. The role reads `helm version --short` and, on Helm
 - `github_runner_arc_control_pods_priority_enabled`: runs the controller and every listener under the platform's PriorityClass (`github_runner_arc_platform_priority_class_name`, created by the role whether or not the platform is installed). A listener is one pod per scale set that ARC cannot replicate, and while it waits to be scheduled no new jobs are assigned; with the class a rescheduled one can take a full node's room from a runner pod, whose job ARC retries, instead of waiting behind it. Off by default, as it changes what a full node evicts.
 - `github_runner_arc_autoscaler_node_pressure_enabled`, `github_runner_arc_autoscaler_io_pressure_pct`, `github_runner_arc_autoscaler_cpu_pressure_pct`, `github_runner_arc_psi_reporter_seconds`, `github_runner_arc_node_pressure_configmap`: per-node pressure for the autoscaler, from each node's own `/proc/pressure` through a `psi-reporter` DaemonSet on the nodes runner pods may use (see the Autoscaler section of the repository README). Needs a profile with `autoscale: true`; with the option off, or no autoscaled profile, the role removes the DaemonSet and its ConfigMap and RBAC.
 - `github_runner_arc_node_label_key`, `github_runner_arc_node_label_value`: when the key is set, the controller, listeners, runner pods and the platform's heartbeat, autoscaler, node recovery and role controller Deployments are restricted to nodes carrying the label, and the autoscaler reads memory pressure from those nodes only. With node recovery pruning on, at least one control-plane node must carry the label, since the watcher then needs both. The role labels the nodes named in `github_runner_arc_labelled_nodes`. `github_runner_arc_unlabelled_nodes` names nodes the role removes the label from on every run, so a node taken off the eligible set runs no more of ARC's pods once it is moved from one list to the other; a node in both fails validation, and a runner pod already on it finishes its job there.
+- `github_runner_arc_node_taints`: taints the role keeps on nodes through the Kubernetes API, a mapping of node name to a list of `{key, value, effect}`, applied on every run with no k3s restart; see [Nodes for chosen profiles only](#nodes-for-chosen-profiles-only).
 - `github_runner_arc_ghcr_username`, `github_runner_arc_ghcr_token`, `github_runner_arc_heartbeat_gh_token`: secrets, as plain variables. The pull credential is needed only for a static pull Secret.
 - `github_runner_arc_manage_secrets`: `false` stops the role writing the App Secrets and `heartbeat-gh-token`, and instead checks before any change that they already exist, and that each App Secret holds `github_app_id`, `github_app_installation_id` and `github_app_private_key`. The role then needs no `private_key` or `installation_id`, and no `app_id` either: it reads the App's id from the Secret where it needs it. An `app_id` that is set must match the Secret's `github_app_id`.
 - `github_runner_arc_manage_image_pull_secret`: `false` stops the role writing the pull Secret, so an existing one named `github_runner_arc_image_pull_secret_name` is used as it is, kept current by something else. No pull credential is needed and the pull check is skipped; the role checks the Secret exists. Follows `github_runner_arc_manage_secrets` unless set.
@@ -122,6 +123,37 @@ The filter behind it is `exadev.github_runner.arc_max_runners`.
 A measured ceiling counts the whole of the room on every node its profile's runner pods may use, leaving every scale set's runner pods out of what it subtracts. Two measured profiles that may both use a node would each count all of it, and together let more runner pods start than it holds, so the role refuses that before it installs anything (the `exadev.github_runner.arc_measured_overlap_errors` filter), naming the profiles and the nodes they share. How one node's room should be divided between scale sets whose pods differ in size is a choice the cluster's figures do not make, so the role does not guess one. Give each measured profile its own nodes: a `node_selector` for the label of the nodes it is pinned to, and, for the others, nodes it cannot use, for example by a `NoSchedule` taint on the pinned nodes that only the pinned profile's `tolerations` match. A profile with its own `max_runners` is not measured and not compared, which is how a fleet divides one set of nodes between scale sets on purpose. Every profile in the cluster is compared, including those another host installs.
 
 The autoscaled profiles share one pool, whose ceiling the autoscaler works out from the nodes every pooled scale set's runner pods can be placed on, so they must set the same `node_selector` and `tolerations`; validation refuses them otherwise.
+
+## Nodes for chosen profiles only
+
+A node can take the runner pods of some profiles and nothing else the role installs: an etcd voter, say, that should run the pooled `autoscale: true` profiles but never a listener, the controller, the platform's Deployments or another profile's runner pods. Give it the eligibility label and a taint the role owns in `github_runner_arc_node_taints`, and give the pooled profiles `tolerations` for that taint:
+
+```yaml
+# group_vars/<cluster group>.yml, so every host that installs ARC resolves the same mapping
+github_runner_arc_labelled_nodes: [voter-1]
+github_runner_arc_node_taints:
+  voter-1:
+    - key: node-taint.github-runner.exadev.com/pooled-only
+      value: "true"
+      effect: NoSchedule
+
+# each pooled profile, all with the same tolerations
+github_runner_arc_orgs:
+  - name: ExampleOrg
+    scale_set_profiles:
+      - suffix: ""
+        autoscale: true
+        tolerations:
+          - key: node-taint.github-runner.exadev.com/pooled-only
+            operator: Exists
+            effect: NoSchedule
+```
+
+The role applies the taints through the API, before it labels nodes, so a registered node changes on the next run without recreating it (the cluster role's `github_runner_cluster_node_taints`, which k3s reads only when a node registers, cannot do that). Every key must start with `node-taint.github-runner.exadev.com/`: the role owns exactly those taints, removes them from a node that leaves the mapping (after removing labels, so the node is never eligible and untainted), and never touches any other, such as node recovery's out-of-service taint, the role controller's control-plane taint or Kubernetes' own. Emptying the mapping removes every taint the role owns. A node in the mapping that the cluster lacks fails the run.
+
+Each host of the cluster that installs ARC applies the mapping it resolves and removes the owned taints it leaves out, so validation refuses hosts of one cluster that resolve different mappings; keep it in the cluster's group_vars.
+
+`NoSchedule` keeps new pods without the toleration off the node and leaves running ones; `NoExecute` also evicts them. Only runner pods get a profile's tolerations, never its listener. The node cache pruner, the node pressure reporter and the role controller's probe tolerate every taint, so they still run there. The autoscaled profiles must already share their `tolerations` (see [Profiles on different nodes](#profiles-on-different-nodes)), and the autoscaler's ceiling counts the node only when every pooled scale set's runner pods tolerate its taints, as measured sizing does for each profile's own.
 
 ## The work volume in memory
 
