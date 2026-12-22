@@ -38,7 +38,7 @@ I386_OFF = f"test ! -e {I386_ENTRY} || echo 0 | sudo tee {I386_ENTRY} > /dev/nul
 # How a command run in the Colima VM appears in calls.log: from a throwaway container, through the Docker daemon in the VM (github_runner_cluster_colima_vm_command), never through colima ssh.
 GUEST = r"\S+ docker run --rm --interactive --privileged --pid=host busybox:1\.37 nsenter -t 1 -m -u -n -i -- "
 # The calls that only read: what a second run with nothing to change may make.
-READS = r"\S+ (docker (info|ps|context inspect)|launchctl print|ps -axww|taskinfo|docker run .* nsenter -t 1 -m -u -n -i -- (cat|test|uname|sysctl -n|systemctl is-active|dpkg-query) )"
+READS = r"\S+ (docker (info|ps|context inspect)|launchctl print|ps -axww|taskinfo|docker run .* nsenter -t 1 -m -u -n -i -- (cat|test|uname|sysctl -n|systemctl show|dpkg-query) )"
 
 
 def ansible_env() -> dict[str, str]:
@@ -143,12 +143,19 @@ def in_vm(command):
             sys.exit("E: Unable to locate package " + command[-1])
         os.makedirs(vm, exist_ok=True)
         open(os.path.join(vm, "packages"), "a").write(command[-1] + "\\n")
-    elif command[0] == "systemctl" and command[1] == "is-active":
-        active = open(os.path.join(vm, "active-units")).read().split() if os.path.exists(os.path.join(vm, "active-units")) else []
-        print("active" if command[2] in active else "inactive")
-        sys.exit(0 if command[2] in active else 3)
+    elif command[:3] == ["systemctl", "show", "--property=ActiveState,UnitFileState,NeedDaemonReload"]:
+        # One block of properties per unit, with an empty line between two, as systemctl prints them; a unit is enabled when it is active unless a test lists it as disabled.
+        def units(name):
+            return open(os.path.join(vm, name)).read().split() if os.path.exists(os.path.join(vm, name)) else []
+        stale = os.path.exists(os.path.join(vm, "stale"))
+        print("\\n".join(
+            "ActiveState=" + ("active" if unit in units("active-units") else "inactive")
+            + "\\nUnitFileState=" + ("enabled" if unit in units("active-units") and unit not in units("disabled-units") else "")
+            + "\\nNeedDaemonReload=" + ("yes" if stale else "no") + "\\n"
+            for unit in command[3:]), end="")
     elif sudo and command[0] == "systemctl" and command[1] == "daemon-reload":
-        pass
+        if os.path.exists(os.path.join(vm, "stale")):
+            os.remove(os.path.join(vm, "stale"))
     elif sudo and command[0] == "systemctl" and command[1:3] == ["enable", "--now"]:
         os.makedirs(vm, exist_ok=True)
         open(os.path.join(vm, "active-units"), "a").write(command[3] + "\\n")

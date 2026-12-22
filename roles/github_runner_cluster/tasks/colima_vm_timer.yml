@@ -1,17 +1,30 @@
 ---
-# Colima hosts only (included by colima_route_guard.yml and colima_storage.yml). Makes the files in github_runner_cluster_colima_vm_files exist in the Colima VM (tasks/colima_vm_files.yml), then makes the systemd timer github_runner_cluster_colima_vm_timer_unit (its name without .timer, among those files) enabled and running: systemd is reloaded only when a file changed, and the timer started only when it is not active. Under --check each change is reported and none is made. Every command runs inside the VM through github_runner_cluster_colima_vm_command.
+# Colima hosts only (included by colima_route_guard.yml and colima_storage.yml). Makes the files in github_runner_cluster_colima_vm_files exist in the Colima VM (tasks/colima_vm_files.yml), then makes the systemd timer github_runner_cluster_colima_vm_timer_unit (its name without .timer, among those files) enabled and running: systemd is reloaded only when a file changed, now or in a run cut off before its reload, and the timer enabled and started only when it is not both. Under --check each change is reported and none is made. Publishes github_runner_cluster_colima_vm_timer_settled, false only when a check run left something undone, so the caller can tell whether the VM's state is worth reading. Every command runs inside the VM through github_runner_cluster_colima_vm_command.
 
 - name: Make the timer's files exist in the VM
   ansible.builtin.include_tasks: colima_vm_files.yml
 
-- name: Read whether the timer is enabled and running
+- name: Read whether the timer is enabled and running, and whether systemd has loaded the unit files as they are
   ansible.builtin.command:
-    argv: "{{ github_runner_cluster_colima_vm_command + ['systemctl', 'is-active', github_runner_cluster_colima_vm_timer_unit ~ '.timer'] }}"
+    argv: >-
+      {{ github_runner_cluster_colima_vm_command
+         + ['systemctl', 'show', '--property=ActiveState,UnitFileState,NeedDaemonReload',
+            github_runner_cluster_colima_vm_timer_unit ~ '.timer', github_runner_cluster_colima_vm_timer_unit ~ '.service'] }}
   environment: "{{ github_runner_cluster_runtime_environment }}"
   register: github_runner_cluster_colima_vm_timer_state
   changed_when: false
   failed_when: false
   check_mode: false
+
+- name: Work out what the timer needs
+  # systemctl prints the three properties of each unit in turn, empty ones included since they are asked for by name, the timer's first.
+  ansible.builtin.set_fact:
+    github_runner_cluster_colima_vm_timer_reload: >-
+      {{ github_runner_cluster_colima_vm_file_written.results | rejectattr('skipped', 'defined') | list | length > 0
+         or 'NeedDaemonReload=yes' in github_runner_cluster_colima_vm_timer_state.stdout_lines }}
+    github_runner_cluster_colima_vm_timer_start: >-
+      {{ not (['ActiveState=active', 'UnitFileState=enabled']
+              is subset(github_runner_cluster_colima_vm_timer_state.stdout_lines[:3])) }}
 
 - name: Reload systemd in the VM when a unit file changed
   ansible.builtin.command:
@@ -19,8 +32,16 @@
   environment: "{{ github_runner_cluster_runtime_environment }}"
   changed_when: true
   when:
-    - github_runner_cluster_colima_vm_file_written.results | rejectattr('skipped', 'defined') | list | length > 0
+    - github_runner_cluster_colima_vm_timer_reload | bool
     - not ansible_check_mode
+
+- name: Report the reload a real run would make in the VM
+  ansible.builtin.debug:
+    msg: "systemctl daemon-reload in the VM"
+  changed_when: true
+  when:
+    - github_runner_cluster_colima_vm_timer_reload | bool
+    - ansible_check_mode
 
 - name: Enable and start the timer in the VM
   ansible.builtin.command:
@@ -28,7 +49,7 @@
   environment: "{{ github_runner_cluster_runtime_environment }}"
   changed_when: true
   when:
-    - github_runner_cluster_colima_vm_timer_state.stdout | trim != 'active'
+    - github_runner_cluster_colima_vm_timer_start | bool
     - not ansible_check_mode
 
 - name: Report the timer a real run would start in the VM
@@ -36,5 +57,12 @@
     msg: "systemctl enable --now {{ github_runner_cluster_colima_vm_timer_unit }}.timer in the VM"
   changed_when: true
   when:
-    - github_runner_cluster_colima_vm_timer_state.stdout | trim != 'active'
+    - github_runner_cluster_colima_vm_timer_start | bool
     - ansible_check_mode
+
+- name: Note whether the VM has the timer as the role wants it
+  ansible.builtin.set_fact:
+    github_runner_cluster_colima_vm_timer_settled: >-
+      {{ not ansible_check_mode
+         or not (github_runner_cluster_colima_vm_timer_reload | bool or github_runner_cluster_colima_vm_timer_start | bool
+                 or github_runner_cluster_colima_vm_file_reported is changed) }}

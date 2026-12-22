@@ -1,5 +1,5 @@
 ---
-# Colima hosts only (included by colima_kernel.yml and colima_vm_timer.yml). Makes the files in github_runner_cluster_colima_vm_files, a list of {path, content, and optionally mode}, exist in the Colima VM with that content, and with that mode when the file names one (a file without one keeps what creating it gave it), writing a file only when its content differs. A file the VM does not have reads as no content, which differs from the wanted one. Under --check each write is reported and none is made. Publishes github_runner_cluster_colima_vm_file_state (one result per file, whose item.item is the file) and github_runner_cluster_colima_vm_file_written so the caller can act on what changed. Every command runs inside the VM through github_runner_cluster_colima_vm_command.
+# Colima hosts only (included by colima_kernel.yml and colima_vm_timer.yml). Makes the files in github_runner_cluster_colima_vm_files, a list of {path, content, and optionally mode}, exist in the Colima VM with that content, and with that mode when the file names one (a file without one keeps what creating it gave it), writing a file only when its content differs. A file the VM does not have reads as no content, which differs from the wanted one. Under --check each write is reported and none is made. Publishes github_runner_cluster_colima_vm_file_state (one result per file, whose item.item is the file) and github_runner_cluster_colima_vm_file_written so the caller can act on what changed, and github_runner_cluster_colima_vm_file_reported, which is changed when a check run left a file unwritten. Every command runs inside the VM through github_runner_cluster_colima_vm_command.
 
 - name: Read the files in the VM
   # A file the VM does not have reads as no content, which differs from the wanted one.
@@ -51,3 +51,4 @@
   when:
     - item.stdout | trim != item.item.content | trim
     - ansible_check_mode
+  register: github_runner_cluster_colima_vm_file_reported

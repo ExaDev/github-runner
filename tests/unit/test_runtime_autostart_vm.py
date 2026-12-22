@@ -66,6 +66,26 @@ class ColimaVmTest(RoleFixture):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.route_guard_changes()[before:], [f"sudo systemctl enable --now {unit}.timer"])
 
+    def test_a_running_timer_that_is_not_enabled_is_enabled(self) -> None:
+        # Such a timer runs until the VM restarts and then never again.
+        unit = DEFAULTS["github_runner_cluster_colima_route_guard_unit"]
+        self.state("runtime-up")
+        self.run_role(github_runner_cluster_runtime_autostart=False)
+        (self.stub / "vm" / "disabled-units").write_text(f"{unit}.timer")
+        before = len(self.route_guard_changes())
+        result = self.run_role(github_runner_cluster_runtime_autostart=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.route_guard_changes()[before:], [f"sudo systemctl enable --now {unit}.timer"])
+
+    def test_units_an_interrupted_run_wrote_without_reloading_are_loaded(self) -> None:
+        self.state("runtime-up")
+        self.run_role(github_runner_cluster_runtime_autostart=False)
+        (self.stub / "vm" / "stale").touch()
+        before = len(self.route_guard_changes())
+        result = self.run_role(github_runner_cluster_runtime_autostart=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.route_guard_changes()[before:], ["sudo systemctl daemon-reload"])
+
     def test_a_changed_route_guard_script_is_rewritten_and_systemd_reloaded(self) -> None:
         script = DEFAULTS["github_runner_cluster_colima_route_guard_script"]
         self.state("runtime-up")
