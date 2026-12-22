@@ -34,7 +34,7 @@ class NativeServerTest(NativeRoleHarness):
         for name in ("server.yaml", "server.yaml.d/10-join.yaml"):
             self.assertEqual(stat.S_IMODE(self.file(config_dir, name).stat().st_mode), 0o600, name)
         self.assertEqual(self.role_file(), "server")
-        self.assertEqual(self.unit_calls(), ["systemctl enable --now tailscaled", "systemctl enable k3s", "systemctl start k3s"])
+        self.assertEqual(self.unit_calls(), ["systemctl enable --now tailscaled", "systemctl enable --now github-runner-own-arch-binfmt", "systemctl enable k3s", "systemctl start k3s"])
         self.assertEqual(self.starts(), ["start k3s server"])
         # The node is waited for through its own server, as root.
         self.assertTrue(any(call.startswith("kubectl get node laptop") for call in self.calls()))
