@@ -105,9 +105,81 @@ class ColimaSizeFilterTest(unittest.TestCase):
 HOST_MIB = 32 * 1024
 
 
-def memory(explicit: Any = "", reserved: Any = "", host_reserve: Any = 2, runner: Any = 7, host_mib: Any = HOST_MIB, baseline: Any = 3.4) -> dict[str, Any]:
-    result: dict[str, Any] = colima.cluster_colima_memory(explicit, host_mib, reserved, host_reserve, baseline, runner)
+NO_TART: dict[str, Any] = colima.cluster_colima_tart(False, "", "", "")
+
+
+def memory(explicit: Any = "", reserved: Any = "", host_reserve: Any = 2, runner: Any = 7, host_mib: Any = HOST_MIB, baseline: Any = 3.4, tart: dict[str, Any] = NO_TART) -> dict[str, Any]:
+    result: dict[str, Any] = colima.cluster_colima_memory(explicit, host_mib, reserved, host_reserve, baseline, runner, tart)
     return result
+
+
+# A Tart runner as the fleet's Macs run one: one slot of a macOS VM with 8 CPUs and 8 GiB.
+TART = colima.cluster_colima_tart(True, 1, 8, 8192)
+
+
+class ColimaTartFilterTest(unittest.TestCase):
+    def test_a_tart_runner_takes_every_slot_at_once(self) -> None:
+        self.assertEqual(colima.cluster_colima_tart(True, 2, 4, 8192), {"present": True, "cpus": 8, "memory_gib": 16})
+        self.assertEqual(colima.cluster_colima_tart("true", 1, 4, 6144), {"present": True, "cpus": 4, "memory_gib": 6})
+
+    def test_without_a_tart_runner_nothing_is_taken_and_its_sizes_are_not_read(self) -> None:
+        self.assertEqual(colima.cluster_colima_tart(False, "", "", ""), {"present": False, "cpus": 0, "memory_gib": 0})
+
+    def test_an_enabled_runner_with_a_size_that_is_not_a_whole_number_is_refused_with_its_name(self) -> None:
+        with self.assertRaisesRegex(colima.AnsibleFilterError, "github_runner_macos_tart_runner_cpu"):
+            colima.cluster_colima_tart(True, 1, "four", 8192)
+
+    def test_the_tart_runners_memory_is_taken_beside_the_reserves(self) -> None:
+        # 32 - 2 for other work - 8 for the Tart VM - 8 for macOS = 14 GiB.
+        plan = memory(reserved=2, host_reserve=8, tart=TART)
+        self.assertEqual((plan["memory_gib"], plan["available_gib"]), (14, 14))
+
+    def test_an_explicit_memory_that_fit_without_the_tart_runner_is_refused_beside_it(self) -> None:
+        # The figures of a host whose reserve counted the Tart VM in itself: 32 - 10 - 8 = 14 fit before; with the Tart VM counted on its own it is 6.
+        self.assertEqual(memory(explicit=14, reserved=10, host_reserve=8)["memory_gib"], 14)
+        with self.assertRaises(colima.AnsibleFilterError) as raised:
+            memory(explicit=14, reserved=10, host_reserve=8, tart=TART)
+        for figure in ("github_runner_cluster_colima_memory_gib 14", "6 GiB this host can spare", "8 GiB for the Tart runner's macOS VMs"):
+            self.assertIn(figure, str(raised.exception))
+
+    def test_a_tart_runner_bounds_the_memory_without_a_reserve_and_derives_nothing(self) -> None:
+        plan = memory(host_reserve=8, runner="", tart=TART)
+        self.assertEqual((plan["memory_gib"], plan["source"], plan["available_gib"]), (None, "none", 16))
+        with self.assertRaisesRegex(colima.AnsibleFilterError, "16 GiB this host can spare"):
+            memory(explicit=20, host_reserve=8, tart=TART)
+
+
+class ColimaBudgetFilterTest(unittest.TestCase):
+    def budget(self, vm_cpus: int = 2, vm_gib: int = 14, cpus: Any = "", plan: dict[str, Any] | None = None, host_cpus: Any = 10, tart: dict[str, Any] = TART) -> dict[str, Any]:
+        result: dict[str, Any] = colima.cluster_colima_budget(listing("node", vm_cpus, vm_gib), "node", plan or memory(host_reserve=8, tart=tart), cpus, host_cpus, tart)
+        return result
+
+    def test_a_vm_that_fits_beside_the_tart_runner_passes(self) -> None:
+        self.assertEqual(self.budget(), {"memory_gib": 14, "cpus": 2, "available_gib": 16, "available_cpus": 2})
+
+    def test_cpus_the_profile_has_are_held_to_the_host_less_the_tart_runners(self) -> None:
+        # The case that starved a voter: a 6-CPU node VM beside an 8-CPU Tart VM on a 10-CPU host.
+        with self.assertRaises(colima.AnsibleFilterError) as raised:
+            self.budget(vm_cpus=6)
+        for figure in ("its 6 CPUs (as the profile has them)", "the Tart runner's 8", "the host's 10"):
+            self.assertIn(figure, str(raised.exception))
+
+    def test_cpus_set_are_what_is_checked_not_the_profiles(self) -> None:
+        self.assertEqual(self.budget(vm_cpus=6, cpus=2)["cpus"], 2)
+        with self.assertRaisesRegex(colima.AnsibleFilterError, "set by github_runner_cluster_colima_cpus"):
+            self.budget(vm_cpus=2, cpus=3)
+
+    def test_memory_the_profile_has_is_held_to_what_the_host_can_spare(self) -> None:
+        with self.assertRaisesRegex(colima.AnsibleFilterError, "its memory, 20 GiB \\(as the profile has it\\), is more than the 16 GiB"):
+            self.budget(vm_gib=20)
+
+    def test_without_a_tart_runner_nothing_is_checked(self) -> None:
+        self.assertEqual(self.budget(vm_cpus=64, vm_gib=64, plan=memory(), tart=NO_TART), {})
+
+    def test_the_filters_are_registered(self) -> None:
+        filters = colima.FilterModule().filters()
+        self.assertIs(filters["cluster_colima_tart"], colima.cluster_colima_tart)
+        self.assertIs(filters["cluster_colima_budget"], colima.cluster_colima_budget)
 
 
 class ColimaMemoryFilterTest(unittest.TestCase):
@@ -640,6 +712,21 @@ class ColimaSizeRoleTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("colima start --profile agent1 --activate=false --memory 9", self.mutating())
 
+    def test_a_vm_beside_a_tart_runner_that_does_not_fit_fails_before_anything_changes(self) -> None:
+        # A 10-CPU host whose node VM keeps the profile's 6 CPUs beside one 8-CPU Tart slot: refused, naming both, with nothing stopped or cordoned.
+        self.vm("agent1", cpus=6, memory_gib=12)
+        result = self.run_role(limit="agent1", runtime_memtotal_mb=HOST_MIB, runtime_vcpus=10, github_runner_macos_tart_runner_enabled=True, github_runner_macos_tart_runner_cpu=8, github_runner_cluster_colima_memory_host_reserve_gib=8)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("its 6 CPUs (as the profile has them) and the Tart runner's 8", result.stdout)
+        self.assertEqual(self.mutating(), [])
+
+    def test_a_vm_sized_to_fit_beside_a_tart_runner_is_resized_to_it(self) -> None:
+        # The Tart role's own defaults stand for what the host does not set: one slot of 4 CPUs and 8 GiB.
+        self.vm("agent1", cpus=6, memory_gib=12)
+        result = self.run_role(limit="agent1", runtime_memtotal_mb=HOST_MIB, runtime_vcpus=10, github_runner_macos_tart_runner_enabled=True, github_runner_cluster_colima_cpus=6, github_runner_cluster_colima_memory_reserved_gib=2, github_runner_cluster_colima_memory_host_reserve_gib=8, github_runner_cluster_colima_runner_memory_limit_gib=7)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("colima start --profile agent1 --activate=false --memory 14 --cpus 6", self.mutating())
+
     def test_an_agent_is_drained_through_a_server_and_waits_for_ready_without_a_vote(self) -> None:
         result = self.run_role(limit="agent1", github_runner_cluster_colima_cpus=4)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -689,12 +776,12 @@ class ColimaSizeRoleTest(unittest.TestCase):
 
 
 class StaticTest(unittest.TestCase):
-    def test_the_host_memory_is_gathered_whenever_a_reserve_is_set(self) -> None:
-        # Whether the memory is set or derived: a set memory is checked against the budget, which needs the host's memory too. The role tests stand the fact in, so this reads the condition itself.
+    def test_the_host_hardware_is_gathered_whenever_a_reserve_is_set_or_a_tart_runner_shares_the_host(self) -> None:
+        # Whether the memory is set or derived: a set memory is checked against the budget, which needs the host's memory too, and a Tart runner's CPUs are checked against the host's. The role tests stand the facts in, so this reads the condition itself.
         tasks = yaml.safe_load((ROOT / "roles" / "github_runner_cluster" / "tasks" / "colima_size.yml").read_text())
         [gather] = [task for task in tasks if "ansible.builtin.setup" in task]
         self.assertEqual(gather["ansible.builtin.setup"]["gather_subset"], ["!all", "!min", "hardware"])
-        self.assertEqual(gather["when"], ["github_runner_cluster_colima_size_applies | bool", "github_runner_cluster_colima_memory_reserved_gib | string | length > 0", "'memtotal_mb' not in ansible_facts"])
+        self.assertEqual(gather["when"], ["github_runner_cluster_colima_size_applies | bool", "github_runner_cluster_colima_memory_reserved_gib | string | length > 0 or github_runner_cluster_colima_tart.present", "'memtotal_mb' not in ansible_facts or (github_runner_cluster_colima_tart.present and 'processor_vcpus' not in ansible_facts)"])
 
     def test_the_sizes_keep_the_profile_as_it_is_by_default(self) -> None:
         self.assertEqual((DEFAULTS["github_runner_cluster_colima_memory_gib"], DEFAULTS["github_runner_cluster_colima_cpus"]), ("", ""))

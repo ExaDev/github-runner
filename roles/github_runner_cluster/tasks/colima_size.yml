@@ -1,5 +1,5 @@
 ---
-# Sizes this host's Colima VM from github_runner_cluster_colima_memory_gib, or the memory derived from github_runner_cluster_colima_memory_reserved_gib, and github_runner_cluster_colima_cpus (see their defaults); with the reserve set, a memory set explicitly must fit within what the host can spare. A host whose runtime is not a Colima profile is left alone, saying so under -v, so the sizes and the reserve can be set for a group that also holds Docker Desktop and Linux hosts; with nothing declared a Colima host is left alone too. Otherwise it checks the values before anything is read from the VM, works out the memory, then reads the size of the profile's VM from its Lima instance files (files/colima_vm.pl) and works out what differs; a VM that already has every size wanted is left as it is, so a second run changes nothing. The hosts whose VM differs are then resized one at a time, each in its own turn (tasks/colima_size_turn.yml), in the same way tasks/start_servers.yml gives each server its turn: Ansible's linear strategy runs every host's copy of a task together, except that the tasks one host includes dynamically are its own, so while one host's turn runs the others wait and no two nodes are ever away together. Needs runtime.yml (the runtime and its environment) and topology.yml to have run. Under --check the values are checked and the host's memory, the VM's size, the Lease and the cluster are read, a resize is reported as a change and a refusal as a failure, and nothing is changed.
+# Sizes this host's Colima VM from github_runner_cluster_colima_memory_gib, or the memory derived from github_runner_cluster_colima_memory_reserved_gib, and github_runner_cluster_colima_cpus (see their defaults); with the reserve set, a memory set explicitly must fit within what the host can spare. A host that also runs the Tart runner (github_runner_macos_tart_runner_enabled) gives its macOS VMs their memory and CPUs first, every slot at once: the VM's memory, whether set, derived or as the profile has it, must fit in what is left with the reserves taken too, and its CPUs, set or as the profile has them, with the Tart runner's within the host's, or the run fails before anything changes. A host whose runtime is not a Colima profile is left alone, saying so under -v, so the sizes and the reserve can be set for a group that also holds Docker Desktop and Linux hosts; with nothing declared and no Tart runner a Colima host is left alone too. Otherwise it checks the values before anything is read from the VM, works out the memory, then reads the size of the profile's VM from its Lima instance files (files/colima_vm.pl) and works out what differs; a VM that already has every size wanted is left as it is, so a second run changes nothing. The hosts whose VM differs are then resized one at a time, each in its own turn (tasks/colima_size_turn.yml), in the same way tasks/start_servers.yml gives each server its turn: Ansible's linear strategy runs every host's copy of a task together, except that the tasks one host includes dynamically are its own, so while one host's turn runs the others wait and no two nodes are ever away together. Needs runtime.yml (the runtime and its environment) and topology.yml to have run. Under --check the values are checked and the host's memory, the VM's size, the Lease and the cluster are read, a resize is reported as a change and a refusal as a failure, and nothing is changed.
 
 - name: Note whether this host's runtime is a Colima profile
   # Only a VM the role can stop and start with colima is sized. github_runner_cluster_effective_runtime is published by runtime.yml, which runs on macOS only, so the operating system is tested first.
@@ -20,8 +20,19 @@
     - not github_runner_cluster_colima_size_applies | bool
     - (github_runner_cluster_colima_memory_gib | string ~ github_runner_cluster_colima_cpus | string ~ github_runner_cluster_colima_memory_reserved_gib | string) | length > 0
 
-- name: Read this host's memory, to size the VM within what the host can spare
-  # Only the hardware subset, which holds memtotal_mb, and only when a reserve is set (to derive the memory, or to check one set explicitly against it) and the caller did not gather it. Read-only, so it runs under --check too.
+- name: Note the Tart runner this host also runs
+  # The Tart runner role's settings for this host: its own inventory values where it sets them, else that role's defaults, read from its defaults file so the two roles never hold different defaults. Its macOS VMs are a workload of their own beside the node VM, which tasks below take from the host before sizing the node VM.
+  vars:
+    github_runner_cluster_colima_tart_defaults: "{{ lookup('ansible.builtin.file', role_path ~ '/../github_runner_macos_tart_runner/defaults/main.yml') | from_yaml }}"
+  ansible.builtin.set_fact:
+    github_runner_cluster_colima_tart: >-
+      {{ (github_runner_macos_tart_runner_enabled | default(github_runner_cluster_colima_tart_defaults.github_runner_macos_tart_runner_enabled))
+         | exadev.github_runner.cluster_colima_tart(github_runner_macos_tart_runner_slots | default(github_runner_cluster_colima_tart_defaults.github_runner_macos_tart_runner_slots),
+                                                    github_runner_macos_tart_runner_cpu | default(github_runner_cluster_colima_tart_defaults.github_runner_macos_tart_runner_cpu),
+                                                    github_runner_macos_tart_runner_memory_mb | default(github_runner_cluster_colima_tart_defaults.github_runner_macos_tart_runner_memory_mb)) }}
+
+- name: Read this host's memory and CPUs, to size the VM within what the host can spare
+  # Only the hardware subset, which holds memtotal_mb and processor_vcpus, and only when a reserve is set (to derive the memory, or to check one set explicitly against it) or a Tart runner shares the host, and the caller did not gather them. Read-only, so it runs under --check too.
   ansible.builtin.setup:
     gather_subset:
       - "!all"
@@ -29,8 +40,8 @@
       - hardware
   when:
     - github_runner_cluster_colima_size_applies | bool
-    - github_runner_cluster_colima_memory_reserved_gib | string | length > 0
-    - "'memtotal_mb' not in ansible_facts"
+    - github_runner_cluster_colima_memory_reserved_gib | string | length > 0 or github_runner_cluster_colima_tart.present
+    - "'memtotal_mb' not in ansible_facts or (github_runner_cluster_colima_tart.present and 'processor_vcpus' not in ansible_facts)"
 
 - name: Work out the memory the Colima VM is to have
   # Before anything is read from the VM or the node is cordoned, so that a value colima could not take, a memory set above what the host can spare, or a derivation missing what it needs, fails here rather than after a VM is stopped for it.
@@ -39,7 +50,7 @@
       {{ github_runner_cluster_colima_memory_gib
          | exadev.github_runner.cluster_colima_memory(ansible_facts['memtotal_mb'] | default(''), github_runner_cluster_colima_memory_reserved_gib,
                                                      github_runner_cluster_colima_memory_host_reserve_gib, github_runner_cluster_colima_guest_baseline_gib,
-                                                     github_runner_cluster_colima_runner_memory_limit_gib) }}
+                                                     github_runner_cluster_colima_runner_memory_limit_gib, github_runner_cluster_colima_tart) }}
   when: github_runner_cluster_colima_size_applies | bool
 
 - name: Warn that the derived memory is below the node floor
@@ -70,7 +81,18 @@
   register: github_runner_cluster_colima_size_listing
   changed_when: false
   check_mode: false
-  when: github_runner_cluster_colima_size_wanted.arguments | length > 0
+  when: github_runner_cluster_colima_size_wanted.arguments | length > 0 or (github_runner_cluster_colima_size_applies | bool and github_runner_cluster_colima_tart.present)
+
+- name: Fail if the VM would not fit beside the host's Tart runner
+  # Its size once resized, or as the profile has it when nothing is set, against the host's memory and CPUs less the Tart runner's. Before anything is changed, so a host whose two VMs would starve each other is never resized into that.
+  ansible.builtin.set_fact:
+    github_runner_cluster_colima_budget: >-
+      {{ github_runner_cluster_colima_size_listing.stdout
+         | exadev.github_runner.cluster_colima_budget(github_runner_cluster_effective_runtime.colima_profile, github_runner_cluster_colima_memory,
+                                                     github_runner_cluster_colima_cpus, ansible_facts['processor_vcpus'], github_runner_cluster_colima_tart) }}
+  when:
+    - github_runner_cluster_colima_size_applies | bool
+    - github_runner_cluster_colima_tart.present
 
 - name: Work out how the VM's size differs from the one wanted
   ansible.builtin.set_fact:

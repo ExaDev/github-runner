@@ -1,7 +1,7 @@
 # The role controller's decision (see scripts/fleet-role.sh, which gathers the inputs and publishes the result): which hosts are fit to hold an etcd vote, and the swap the controller would make. Pure: nothing here reads the cluster or the clock.
 #
 # Inputs, as jq named arguments:
-# - $config: the controller's settings (see scripts/fleet-role.sh for each), with `now` the time of the pass in epoch seconds, `expected_voters` the number of voters the cluster should hold at this moment (the target, or one more while a swap holds a new voter beside the old) and `ignored_voters`, optional, the voters a swap in progress is taking out, which the gates do not hold to their health (a voter stepped down to etcd-only, or one that is down), and whose connections the others may lack.
+# - $config: the controller's settings (see scripts/fleet-role.sh for each), with `now` the time of the pass in epoch seconds, `expected_voters` the number of voters the cluster should hold at this moment (the target, or one more while a swap holds a new voter beside the old) `ignored_voters`, optional, the voters a swap in progress is taking out, which the gates do not hold to their health (a voter stepped down to etcd-only, or one that is down), and whose connections the others may lack, and `outgoing_voter`, optional, the voter a swap in progress is taking out whatever its state, which the gates also leave out while it is cut off (see cut_off below).
 # - $nodes_file: the output of `kubectl get nodes -o json`, as --slurpfile gives it (a one-element array).
 # - $probes_file: each node's probe entry (scripts/fleet-role-probe.sh), by node name, likewise.
 # - $previous_file: the status this program published on the last pass, or null on the first, likewise.
@@ -87,7 +87,15 @@ $config as $c
 
 | def window($name): ($probes[$name].samples // []) | map(select(.t >= ($changed_at // 0))) | .[-window_samples:];
 
-  def measure($node):
+  # The voters every other voter has found cut off: each other voter's probe reported in the last stale_after_samples periods and holds a whole window of readings towards it whose tail is the election timeout, the reading a connect that never completes gets, so at least two of its window's connects to it never completed (the tail of a whole window is its second largest reading). Only a host whose own path has failed is cut off from every peer at once; a slow link between two voters shows from those two alone. Read from its peers alone, so it stands when the voter's own probe cannot report, which a host starved of CPU or memory is the first to lose: its connections time out in both directions and so do its calls to the API. By name, with the voters that found it so.
+  ($voter_names | map(. as $v
+     | ($voter_names | map(select(. != $v))) as $others
+     | ($others | map(select(. as $o | ($probes[$o].samples[-1].t // 0) >= ($now - $stale_seconds)
+                                   and (pair(window($o); $v; null) | .readings >= window_samples and .tcp_ms >= $c.election_timeout_ms)))) as $found
+     | select(($others | length) > 0 and ($found | length) == ($others | length))
+     | {key: $v, value: $found}) | from_entries) as $cut_off
+
+| def measure($node):
     $node.name as $name
     | $probes[$name] as $entry
     | window($name) as $w
@@ -129,7 +137,8 @@ $config as $c
         not_ready: $not_ready,
         not_ready_spell: $spell,
         leader_changes: ($etcd | map(.leader_changes) | add // 0),
-        etcd: ($entry.samples[-1].etcd // null)
+        etcd: ($entry.samples[-1].etcd // null),
+        cut_off_by: $cut_off[$name]
       };
 
   # What makes a measured host unfit, as sentences carrying their numbers; empty when nothing does. A voter is judged by the unfit round trip limit and the disk it serves etcd from, a candidate by the stricter fit limit and a disk probe. The round trip is a link's, and another node may be at fault for it; every other fault is the host's own.
@@ -153,7 +162,8 @@ $config as $c
         (if $m.over_limit_samples > 0 then "memory was over the regrade limit in \($m.over_limit_samples) of \($m.samples) samples" else empty end),
         (if $m.min_available_bytes != null and $m.min_available_bytes < $quota_bytes then "MemAvailable fell to \(($m.min_available_bytes / 1048576) | round) MiB, under etcd's \(($quota_bytes / 1048576) | round) MiB storage quota" else empty end),
         (if $m.not_ready then "the node is not Ready" elif $m.not_ready_spell then "the node was not Ready within the last \($window_seconds) s" else empty end),
-        (if $m.restarts > 0 then "k3s restarted \($m.restarts) time(s) in the window" else empty end)
+        (if $m.restarts > 0 then "k3s restarted \($m.restarts) time(s) in the window" else empty end),
+        (if $m.cut_off_by != null then "every other voter's connects to it timed out in the tail of a whole window (\($m.cut_off_by | join(", ")))" else empty end)
       ];
 
   def faults($m): rtt_faults($m) + own_faults($m);
@@ -194,8 +204,9 @@ $config as $c
        eligible: $node.eligible,
        pinned: $node.pinned,
        cordoned: $node.cordoned,
-       verdict: (if ($gaps | length) > 0 then "unknown" elif ($faults | length) > 0 then "unfit" else "fit" end),
-       reasons: (if ($gaps | length) > 0 then $gaps else $faults end),
+       # A voter its peers have found cut off is unfit on their readings, whatever its own probe has failed to report: being cut off is what keeps that probe from reporting.
+       verdict: (if $m.cut_off_by != null then "unfit" elif ($gaps | length) > 0 then "unknown" elif ($faults | length) > 0 then "unfit" else "fit" end),
+       reasons: (if $m.cut_off_by == null and ($gaps | length) > 0 then $gaps else $faults end),
        link: $m.link,
        link_source: $m.link_source,
        samples: $m.samples,
@@ -238,37 +249,39 @@ $config as $c
 | ($all | map(select(.voter))) as $voter_nodes
 
 # Why no swap may start now whatever the hosts' fitness: the epic's conditions on the cluster as a whole, as `gates`, which hold for a swap by command as well as by decision, and the cooldown after a membership change, which only a decision waits out. A voter a swap in progress is taking out (`ignored_voters`) is held to none of the gates on its own health, and its peers may lack their connection to it. It is still an etcd member until k3s removes it, whether or not its Node still says EtcdIsVoter (a server stepped down to etcd-only runs no kubelet), so the members etcd lists include it.
-# How many members each voter's fresh probe report says etcd lists, by voter, null for a voter with no fresh report or no reading: a rollback is settled once every voter lists the target and no more.
-| ($voter_names | map({key: ., value: (if ($probes[.].samples[-1].t // 0) >= ($now - $stale_seconds) then $probes[.].samples[-1].etcd.known_members else null end)}) | from_entries) as $known_members
-| ($c.ignored_voters // []) as $ignored
-| ($voter_names | map(select(. as $v | $ignored | index($v) | not))) as $judged
-# A voter a swap is taking out that no longer says EtcdIsVoter has left etcd once every voter it does not ignore reports, fresh, that etcd lists as many members as there are voters: each voter is a member, so those members are the voters and nothing else. Its Node's etcd label and the absence of k3s's removed-node-name annotation say nothing then, since a server that is still running sets the label again and k3s clears the annotation when a server rejoins under a new name (pkg/etcd/metadata_controller.go and member_controller.go); counting it there would expect a member etcd does not have, for ever.
-| (($judged | length) > 0 and ($judged | all(. as $v | $known_members[$v] == ($voters | length)))) as $etcd_lists_the_voters
-| ([$all[] | select(.name as $n | $ignored | index($n)) | select(.labelled and (.removed | not))]) as $ignored_labelled
-| (if $etcd_lists_the_voters then $ignored_labelled | map(select(.voter | not) | .name) else [] end) as $departed
-| ($ignored_labelled | map(select(.name as $n | $departed | index($n) | not))) as $ignored_members
-| ($ignored_members | map(select(.voter | not)) | length) as $held_members
-| (($voters | length) + $held_members) as $members_expected
-# The voters expected, as the controller was told, less a departed voter, which it counted as one of the swap's two.
-| ($c.expected_voters - ($departed | length)) as $expected_voters
-| ([
-    (if $members_expected != $expected_voters then "there are \($members_expected) voters, not the \(if $expected_voters == $c.target then "target \($c.target)" else "expected \($expected_voters) (the target \($c.target) and the new voter a swap holds)" end)" else empty end),
-    ($all[] | select(.name as $n | $ignored | index($n) | not) | select(.labelled and (.voter | not)) | if .removed then "node \(.name) is a member k3s has removed: it still carries the etcd label" else "node \(.name) is a member but not a voter: it carries the etcd label without \(voter_condition)=True" end),
-    ($voter_nodes[] | select(.name as $n | $ignored | index($n) | not) | select(.regrade_level != null) | "voter \(.name) is at regrade level \(.regrade_level), below full"),
-    ($voter_nodes[] | select(.name as $n | $ignored | index($n) | not) | select(.ready | not) | "voter \(.name) is not Ready"),
-    ($judged[] as $v | $probes[$v].samples[-1] as $last | $last.etcd as $e
-       | if $last == null or $last.t < ($now - $stale_seconds) then "voter \($v) has no probe report in the last \($stale_seconds) s"
-         elif $e == null then "etcd's state on voter \($v) is unknown"
-         elif ($e.has_leader | not) then "voter \($v) reports no leader"
-         elif $e.is_learner then "voter \($v) is a learner"
-         elif $e.known_members != $members_expected then "voter \($v) knows \($e.known_members) members, not the \($members_expected) voters: a learner or a member that has not started"
-         elif $e.active_peers > ($members_expected - 1) or $e.active_peers < ($members_expected - 1 - ($ignored_members | length)) then "voter \($v) is connected to \($e.active_peers) of its \($members_expected - 1) peers"
-         else empty end)
-  ]) as $gates
-| ([
+# The gates with $ignored left out of the health checks, with the membership figures they rest on, as {gates, known_members, departed}.
+| def gate_state($ignored):
+    # How many members each voter's fresh probe report says etcd lists, by voter, null for a voter with no fresh report or no reading: a rollback is settled once every voter lists the target and no more.
+    ($voter_names | map({key: ., value: (if ($probes[.].samples[-1].t // 0) >= ($now - $stale_seconds) then $probes[.].samples[-1].etcd.known_members else null end)}) | from_entries) as $known_members
+  | ($voter_names | map(select(. as $v | $ignored | index($v) | not))) as $judged
+  # A voter a swap is taking out that no longer says EtcdIsVoter has left etcd once every voter it does not ignore reports, fresh, that etcd lists as many members as there are voters: each voter is a member, so those members are the voters and nothing else. Its Node's etcd label and the absence of k3s's removed-node-name annotation say nothing then, since a server that is still running sets the label again and k3s clears the annotation when a server rejoins under a new name (pkg/etcd/metadata_controller.go and member_controller.go); counting it there would expect a member etcd does not have, for ever.
+  | (($judged | length) > 0 and ($judged | all(. as $v | $known_members[$v] == ($voters | length)))) as $etcd_lists_the_voters
+  | ([$all[] | select(.name as $n | $ignored | index($n)) | select(.labelled and (.removed | not))]) as $ignored_labelled
+  | (if $etcd_lists_the_voters then $ignored_labelled | map(select(.voter | not) | .name) else [] end) as $departed
+  | ($ignored_labelled | map(select(.name as $n | $departed | index($n) | not))) as $ignored_members
+  | ($ignored_members | map(select(.voter | not)) | length) as $held_members
+  | (($voters | length) + $held_members) as $members_expected
+  # The voters expected, as the controller was told, less a departed voter, which it counted as one of the swap's two.
+  | ($c.expected_voters - ($departed | length)) as $expected_voters
+  | ([
+      (if $members_expected != $expected_voters then "there are \($members_expected) voters, not the \(if $expected_voters == $c.target then "target \($c.target)" else "expected \($expected_voters) (the target \($c.target) and the new voter a swap holds)" end)" else empty end),
+      ($all[] | select(.name as $n | $ignored | index($n) | not) | select(.labelled and (.voter | not)) | if .removed then "node \(.name) is a member k3s has removed: it still carries the etcd label" else "node \(.name) is a member but not a voter: it carries the etcd label without \(voter_condition)=True" end),
+      ($voter_nodes[] | select(.name as $n | $ignored | index($n) | not) | select(.regrade_level != null) | "voter \(.name) is at regrade level \(.regrade_level), below full"),
+      ($voter_nodes[] | select(.name as $n | $ignored | index($n) | not) | select(.ready | not) | "voter \(.name) is not Ready"),
+      ($judged[] as $v | $probes[$v].samples[-1] as $last | $last.etcd as $e
+         | if $last == null or $last.t < ($now - $stale_seconds) then "voter \($v) has no probe report in the last \($stale_seconds) s"
+           elif $e == null then "etcd's state on voter \($v) is unknown"
+           elif ($e.has_leader | not) then "voter \($v) reports no leader"
+           elif $e.is_learner then "voter \($v) is a learner"
+           elif $e.known_members != $members_expected then "voter \($v) knows \($e.known_members) members, not the \($members_expected) voters: a learner or a member that has not started"
+           elif $e.active_peers > ($members_expected - 1) or $e.active_peers < ($members_expected - 1 - ($ignored_members | length)) then "voter \($v) is connected to \($e.active_peers) of its \($members_expected - 1) peers"
+           else empty end)
+    ]) as $gates
+  | {gates: $gates, known_members: $known_members, departed: $departed};
+
+([
     (if $cooldown_until != null and $now < $cooldown_until then "the membership changed at \($changed_at), and the cooldown lasts until \($cooldown_until)" else empty end)
   ]) as $cooldown_blocks
-| ($gates + $cooldown_blocks) as $blocks
 
 # Which hosts' unfit verdicts each node accounts for, by node.
 | ([$hosts[] | .name as $h | .attributed_to[] | {node: ., host: $h}] | group_by(.node) | map({key: .[0].node, value: map(.host)}) | from_entries) as $attribution
@@ -276,6 +289,11 @@ $config as $c
 # The swap. A slow link makes both of its ends unfit, since a voter is unfit when its round trip to any other voter is, so the voter to replace is the one at fault: the unfit voter the most hosts' unfit verdicts are attributed to, the worst-ranked among those with as many. It goes out only if it is eligible and not pinned; when it is not, replacing a voter that shares a slow link with it would fix nothing, so nothing is swapped. The best fit eligible standby that ranks above it comes in, judged against the voters that would remain.
 | ([$hosts[] | select(.role == "voter" and .verdict == "unfit") | . + {accounts_for: ($attribution[.name] // [] | length)}] | sort_by(.rank) | reverse | sort_by(-.accounts_for) | first) as $culprit
 | (if $culprit != null and $culprit.eligible and ($culprit.pinned | not) then $culprit else null end) as $out
+# The gates leave out, beside the voters a swap in progress ignores, a voter its peers have found cut off when it is the one to go, or the one a swap in progress is taking out: its own health is what it is going out for, and holding a swap to it would keep a cut-off voter in for as long as it stays cut off. The other voters are still held to every gate, and a swap still holds at most one more voter than the target.
+| (($c.ignored_voters // []) + ([$out.name, $c.outgoing_voter] | map(select(. != null and $cut_off[.] != null))) | unique) as $ignored
+| gate_state($ignored) as $gate_state
+| $gate_state.gates as $gates
+| ($gates + $cooldown_blocks) as $blocks
 | ([$hosts[] | select(.role == "standby" and .eligible and (.cordoned | not))
     | (if $out == null then .m else (.m | without($out.name)) end) as $m
     | select((gaps($m) | length) == 0 and (faults($m) | length) == 0)
@@ -301,7 +319,7 @@ $config as $c
              unfit_rtt_ms: $unfit_rtt_ms, fit_rtt_ms: $fit_rtt_ms, wal_fsync_limit_ms: wal_fsync_limit_ms, backend_commit_limit_ms: backend_commit_limit_ms,
              window_samples: window_samples, sample_seconds: $c.sample_seconds, window_seconds: $window_seconds, cooldown_seconds: $cooldown_seconds,
              quota_bytes: $quota_bytes},
-    membership: {voters: $voter_names, known_members: $known_members, departed: $departed, changed_at: $changed_at, cooldown_until: $cooldown_until},
+    membership: {voters: $voter_names, known_members: $gate_state.known_members, departed: $gate_state.departed, changed_at: $changed_at, cooldown_until: $cooldown_until},
     hosts: ($hosts | map({key: .name, value: del(.name, .rank, .m)}) | from_entries),
     attribution: $attribution,
     ranking: ($hosts | map(select(.verdict == "fit")) | sort_by(.rank) | map(.name)),
