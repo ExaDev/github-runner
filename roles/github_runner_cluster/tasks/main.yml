@@ -104,6 +104,10 @@
   # After host_network.yml, whose reads of the node's container and the Docker host's addresses it uses, and before anything changes on the host or .env is templated. See tasks/etcd_lan.yml.
   ansible.builtin.include_tasks: etcd_lan.yml
 
+- name: Check the node's own kubelet image GC and eviction figures
+  # See tasks/kubelet_settings.yml.
+  ansible.builtin.include_tasks: kubelet_settings.yml
+
 - name: Size this host's Colima VM from the inventory, one node at a time through the quorum guard
   # After the runtime is up and the topology decided, both of which the resize reads. See tasks/colima_size.yml.
   ansible.builtin.include_tasks: colima_size.yml

@@ -108,6 +108,18 @@ argument_specs:
         type: path
         default: /proc/pressure/memory
         description: The kernel's memory pressure, which the role reads to refuse memory-pressure regrading on a native host whose kernel has none. Not a setting, and a variable only so the tests can point it at a stand-in.
+      github_runner_cluster_kubelet_image_gc_high_percent:
+        type: str
+        default: ""
+        description: A Compose node's kubelet image GC high threshold, a whole per cent of the filesystem holding Docker's data, for a server or an agent whose disk carries much other data. Set with the low threshold and the eviction figure, or leave all three empty for the kubelet's own. Refused on a Colima node, whose figures the role derives.
+      github_runner_cluster_kubelet_image_gc_low_percent:
+        type: str
+        default: ""
+        description: The kubelet image GC low threshold, a whole per cent below the high one, which GC frees down to. Set with the other two or not at all.
+      github_runner_cluster_kubelet_eviction_available:
+        type: str
+        default: ""
+        description: The free space below which the kubelet evicts pods, for both nodefs.available and imagefs.available, as a percentage or a quantity such as 5% or 2Gi. Set with the two thresholds or not at all.
       github_runner_cluster_colima_disk_write_rate_gib_per_hour:
         type: float
         default: 86.6

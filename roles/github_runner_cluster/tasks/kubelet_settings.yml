@@ -1,0 +1,42 @@
+---
+# Checks a Compose node's own kubelet image GC and eviction figures (github_runner_cluster_kubelet_image_gc_high_percent, _low_percent and github_runner_cluster_kubelet_eviction_available) before the role changes anything on the host. After the runtime is up, which says whether this host is a Colima one, and before its VM is sized. All unset is the default and passes.
+
+- name: Check the node's own kubelet figures
+  when: github_runner_cluster_kubelet_settings_set | bool
+  block:
+    - name: Fail if only some of the kubelet's image GC thresholds and eviction figure are set
+      # The entrypoint writes the three into one drop-in and refuses to start on a partial set.
+      ansible.builtin.assert:
+        that:
+          - github_runner_cluster_kubelet_image_gc_high_percent | string | length > 0
+          - github_runner_cluster_kubelet_image_gc_low_percent | string | length > 0
+          - github_runner_cluster_kubelet_eviction_available | string | length > 0
+        quiet: true
+        fail_msg: >-
+          github_runner_cluster_kubelet_image_gc_high_percent, github_runner_cluster_kubelet_image_gc_low_percent and
+          github_runner_cluster_kubelet_eviction_available are set together or not at all. Nothing was changed.
+
+    - name: Fail if a kubelet figure is malformed or the thresholds are out of order
+      ansible.builtin.assert:
+        that:
+          - (github_runner_cluster_kubelet_image_gc_high_percent | string) is match('^(100|[1-9]?[0-9])\\Z')
+          - (github_runner_cluster_kubelet_image_gc_low_percent | string) is match('^(100|[1-9]?[0-9])\\Z')
+          - (github_runner_cluster_kubelet_image_gc_low_percent | int) < (github_runner_cluster_kubelet_image_gc_high_percent | int)
+          - (github_runner_cluster_kubelet_eviction_available | string) is match('^[0-9]+(\\.[0-9]+)?(%|Ki|Mi|Gi|Ti|k|M|G|T)?\\Z')
+        quiet: true
+        fail_msg: >-
+          github_runner_cluster_kubelet_image_gc_low_percent ('{{ github_runner_cluster_kubelet_image_gc_low_percent }}') and
+          github_runner_cluster_kubelet_image_gc_high_percent ('{{ github_runner_cluster_kubelet_image_gc_high_percent }}') must be
+          whole numbers from 0 to 100 with the low one below the high one, and github_runner_cluster_kubelet_eviction_available
+          ('{{ github_runner_cluster_kubelet_eviction_available }}') must be a percentage or a quantity such as 5% or 2Gi.
+          Nothing was changed.
+
+    - name: Fail if a Colima node is given its own kubelet figures
+      ansible.builtin.assert:
+        that: not (ansible_facts['system'] == 'Darwin' and github_runner_cluster_effective_runtime.kind == 'colima')
+        quiet: true
+        fail_msg: >-
+          This host runs Colima, whose node's kubelet figures the role derives from what the host can back
+          (tasks/colima_storage.yml). Unset github_runner_cluster_kubelet_image_gc_high_percent,
+          github_runner_cluster_kubelet_image_gc_low_percent and github_runner_cluster_kubelet_eviction_available for it.
+          Nothing was changed.
