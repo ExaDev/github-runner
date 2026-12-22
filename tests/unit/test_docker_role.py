@@ -244,6 +244,17 @@ class DockerRoleTest(RoleTestCase):
         self.assertEqual((self.stub / "containers" / "node3-role-actuator-1.state").read_text(), "running")
         self.assertEqual(recap(result.stdout, "node3")["changed"], 2, "the stop and the copy are reported")
 
+    def test_the_entrypoint_is_written_once_and_a_rerun_changes_nothing(self) -> None:
+        first = self.tasks("node_files", limit="node1")
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertEqual(recap(first.stdout, "node1")["changed"], 1)
+        written = self.stub / "volumes" / "node1_node-files" / "node-entrypoint.sh"
+        self.assertEqual(written.read_text(), (ROLE / "files" / "k3s" / "node-entrypoint.sh").read_text())
+        self.assertEqual(written.stat().st_mode & 0o777, 0o755)
+        again = self.tasks("node_files", limit="node1")
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertEqual(recap(again.stdout, "node1")["changed"], 0, again.stdout)
+
     def test_what_earlier_versions_bind_mounted_goes_only_once_no_container_mounts_it(self) -> None:
         for host in ("node1", "node2"):
             self.legacy_file(host).parent.mkdir(parents=True)
