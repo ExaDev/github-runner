@@ -1,3 +1,16 @@
+## [3.22.1](https://github.com/ExaDev/github-runner/compare/v3.22.0...v3.22.1) (2026-12-22)
+
+### Bug Fixes
+
+* **arc:** keep a scope's runner pods apart across its scale sets ([48cd9de](https://github.com/ExaDev/github-runner/commit/48cd9ded76d9c7cfbd05b9e50993a80ba1271b90))
+* **cluster:** bound a Colima node's image storage by the host's free space ([55c36c4](https://github.com/ExaDev/github-runner/commit/55c36c41b7eea9e00b0abec0eab61024c5d6aceb))
+* **fleet-role:** count only current members as a voter's connected peers ([0979de3](https://github.com/ExaDev/github-runner/commit/0979de31fc3233177a7c4b425c8a02f111d9ac6f)), closes [#259](https://github.com/ExaDev/github-runner/issues/259)
+* **github_runner_arc:** end the spread task's name with its template ([6ad0514](https://github.com/ExaDev/github-runner/commit/6ad0514d6f8667aba7bf8ef012f9c974181f1568))
+
+### Styles
+
+* **arc:** end the spread task's name on one template ([5dc9e70](https://github.com/ExaDev/github-runner/commit/5dc9e7018109ef99a9a24123785200898d92cf83))
+
 ## [3.22.0](https://github.com/ExaDev/github-runner/compare/v3.21.0...v3.22.0) (2026-12-22)
 
 ### Features
