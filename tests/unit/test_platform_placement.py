@@ -31,6 +31,7 @@ PLACED_OTHERWISE = (
     ("install_psi_reporter.yml", "DaemonSet"),
     ("node-cache-pruner.yaml.j2", "DaemonSet"),  # each eligible node
     ("pull-secret-renewal.yaml.j2", "CronJob"),  # eligible nodes, covered by test_pull_secret_source
+    ("reconciler.yaml.j2", "CronJob"),  # eligible nodes, off the voters where it can be, covered by test_reconciler_arc
     ("registry-cache.yaml.j2", "Deployment"),  # github_runner_arc_registry_cache_node_selector
     ("runner-reaper.yaml.j2", "CronJob"),  # eligible nodes, covered by test_runner_reaper_role
 )

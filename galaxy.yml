@@ -41,6 +41,7 @@ build_ignore:
   - pull-secret-renewer
   - node-recovery
   - fleet-role
+  - reconciler
   - tool-images
   - scripts
   - Dockerfile
