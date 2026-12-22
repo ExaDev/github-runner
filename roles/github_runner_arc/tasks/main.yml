@@ -55,6 +55,13 @@
         github_runner_arc_org_first_profile: "{{ github_runner_arc_local.profiles | selectattr('scope', 'equalto', org | exadev.github_runner.arc_scope) | first }}"
       when: github_runner_arc_manage_image_pull_secret | bool and github_runner_arc_image_pull_secret_source == 'app'
 
+    - name: Wait for the cluster's API before checking the voters' tolerations
+      ansible.builtin.include_tasks: wait_for_api.yml
+
+    # Before the taints, labels and installs, so a profile refused here changes nothing.
+    - name: Refuse a privileged profile that tolerates an etcd voter's taint
+      ansible.builtin.include_tasks: check_voter_tolerations.yml
+
     - name: Wait for the cluster's API before applying node taints
       ansible.builtin.include_tasks: wait_for_api.yml
 

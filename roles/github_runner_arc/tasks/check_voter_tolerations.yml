@@ -1,0 +1,36 @@
+---
+# Refuses, before the role taints, labels or installs anything, a profile of this host whose runner pods are privileged (Docker-in-Docker or an image build) that tolerates a taint an etcd voter carries (plugins/filter/arc.py's arc_privileged_pod and arc_voter_toleration_errors): a voter's taint keeps the node for runner pods trusted with its etcd member, and a privileged job can take the node down. Voters are read from the live Nodes, so a vote the role controller has moved is followed. Read-only, so it also runs under --check.
+
+- name: Read the nodes, to find the etcd voters
+  kubernetes.core.k8s_info:
+    kind: Node
+  register: github_runner_arc_voter_nodes
+  until: github_runner_arc_voter_nodes is not failed or github_runner_arc_voter_nodes is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
+
+- name: Start the list of profiles with privileged runner pods
+  ansible.builtin.set_fact:
+    github_runner_arc_privileged_profiles: []
+
+# A profile without a values file gets the role's own template, which is privileged only in the chart's dind container mode; a values file is read as render_scale_set_values.yml reads it, before the role's overlay, which adds no privileged container.
+- name: Find the profiles whose runner pods are privileged
+  ansible.builtin.set_fact:
+    github_runner_arc_privileged_profiles: "{{ github_runner_arc_privileged_profiles + [profile.label] }}"
+  loop: "{{ github_runner_arc_local.profiles }}"
+  loop_control:
+    loop_var: profile
+    label: "{{ profile.label }}"
+  when: >-
+    (profile.settings.container_mode | default('')) == 'dind'
+    or (profile.values_file | length > 0
+        and (lookup('ansible.builtin.template', profile.values_file if profile.values_file is abs else github_runner_arc_values_dir ~ '/' ~ profile.values_file)
+             | from_yaml | default({}, true) | exadev.github_runner.arc_privileged_pod))
+
+- name: Fail when a profile with privileged runner pods tolerates an etcd voter's taint
+  ansible.builtin.fail:
+    msg: "{{ github_runner_arc_voter_toleration_problems }}"
+  vars:
+    github_runner_arc_voter_toleration_problems: >-
+      {{ github_runner_arc_local.profiles | exadev.github_runner.arc_voter_toleration_errors(github_runner_arc_privileged_profiles, github_runner_arc_voter_nodes.resources) }}
+  when: github_runner_arc_voter_toleration_problems | length > 0

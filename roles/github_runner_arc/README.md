@@ -123,7 +123,7 @@ The filter behind it is `exadev.github_runner.arc_max_runners`.
 
 A measured ceiling counts the whole of the room on every node its profile's runner pods may use, leaving every scale set's runner pods out of what it subtracts. Two measured profiles that may both use a node would each count all of it, and together let more runner pods start than it holds, so the role refuses that before it installs anything (the `exadev.github_runner.arc_measured_overlap_errors` filter), naming the profiles and the nodes they share. How one node's room should be divided between scale sets whose pods differ in size is a choice the cluster's figures do not make, so the role does not guess one. Give each measured profile its own nodes: a `node_selector` for the label of the nodes it is pinned to, and, for the others, nodes it cannot use, for example by a `NoSchedule` taint on the pinned nodes that only the pinned profile's `tolerations` match. A profile with its own `max_runners` is not measured and not compared, which is how a fleet divides one set of nodes between scale sets on purpose. Every profile in the cluster is compared, including those another host installs.
 
-The autoscaled profiles share one pool, whose ceiling the autoscaler works out from the nodes every pooled scale set's runner pods can be placed on, so they must set the same `node_selector` and `tolerations`; validation refuses them otherwise.
+The autoscaled profiles share one pool, whose memory and pressure the autoscaler reads from the nodes they are selected to, so they must set the same `node_selector`; validation refuses them otherwise. They may set different `tolerations`: the autoscaler's ceiling counts each node for the pooled scale sets whose runner pods can be placed on it, sized by the largest of their requests, so a tainted node that some of them may not use adds its room for the others (see [Nodes for chosen profiles only](#nodes-for-chosen-profiles-only)). A slot that a set which cannot use that node takes leaves its pod `Pending`, and the autoscaler lowers the pool on an unschedulable runner pod until room frees elsewhere. When one pooled profile sets `sizing`, its measurement bounds the whole pool's ceiling from the nodes its own tolerations allow, so the pooled profiles must then set the same `tolerations` too.
 
 ## Nodes for chosen profiles only
 
@@ -138,7 +138,7 @@ github_runner_arc_node_taints:
       value: "true"
       effect: NoSchedule
 
-# each pooled profile, all with the same tolerations
+# each pooled profile the node should take; a privileged one (Docker-in-Docker, image builds) leaves it off
 github_runner_arc_orgs:
   - name: ExampleOrg
     scale_set_profiles:
@@ -154,7 +154,9 @@ The role applies the taints through the API, before it labels nodes, so a regist
 
 Each host of the cluster that installs ARC applies the mapping it resolves and removes the owned taints it leaves out, so validation refuses hosts of one cluster that resolve different mappings; keep it in the cluster's group_vars.
 
-`NoSchedule` keeps new pods without the toleration off the node and leaves running ones; `NoExecute` also evicts them. Only runner pods get a profile's tolerations, never its listener. The node cache pruner, the node pressure reporter and the role controller's probe tolerate every taint, so they still run there. The autoscaled profiles must already share their `tolerations` (see [Profiles on different nodes](#profiles-on-different-nodes)), and the autoscaler's ceiling counts the node only when every pooled scale set's runner pods tolerate its taints, as measured sizing does for each profile's own.
+`NoSchedule` keeps new pods without the toleration off the node and leaves running ones; `NoExecute` also evicts them. Only runner pods get a profile's tolerations, never its listener. The node cache pruner, the node pressure reporter and the role controller's probe tolerate every taint, so they still run there. The autoscaled profiles need not share their `tolerations` (see [Profiles on different nodes](#profiles-on-different-nodes)): the autoscaler's ceiling counts the node for the pooled scale sets whose runner pods tolerate its taints, as measured sizing does for each profile's own.
+
+**A privileged profile never tolerates an etcd voter's taint.** A voter's taint keeps the node for runner pods trusted with its etcd member, and a privileged container (the chart's Docker-in-Docker sidecar, `container_mode: dind`, or any container whose `securityContext.privileged` is true, as an image build's is) can reach the node's kernel, devices and filesystem, so a job in one can take the node down, and the vote with it. Before it taints, labels or installs anything, the role reads the nodes, takes every node carrying `node-role.kubernetes.io/etcd=true` (k3s's label for an etcd member, so a vote the role controller moves is followed) as a voter, and refuses a profile of the host whose values run a privileged container while its `tolerations` match one of a voter's `NoSchedule` or `NoExecute` taints (`tasks/check_voter_tolerations.yml`, the `exadev.github_runner.arc_privileged_pod` and `arc_voter_toleration_errors` filters). The same taint on a node that is not a voter may be tolerated. This guards a voter's taint only: an untainted voter carrying the eligibility label takes every profile's runner pods, privileged or not, so taint every voter that should take only some.
 
 ## The work volume in memory
 
