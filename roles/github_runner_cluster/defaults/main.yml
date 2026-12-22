@@ -391,8 +391,13 @@ github_runner_cluster_colima_sysctl_file: /etc/sysctl.d/90-github-runner-br-netf
 github_runner_cluster_colima_vm_command: "{{ ['docker', 'run', '--rm', '--interactive', '--privileged', '--pid=host', github_runner_cluster_network_probe_image, 'nsenter', '-t', '1', '-m', '-u', '-n', '-i', '--'] }}"
 # Derived, never set directly: the Colima home the profile lives in, as a path: github_runner_cluster_runtime_colima_home (runtime.yml) when it names one, else Colima's own default, ~/.colima of the connecting user.
 github_runner_cluster_runtime_colima_dir: "{{ github_runner_cluster_runtime_colima_home if github_runner_cluster_runtime_colima_home | length > 0 else ansible_facts['env']['HOME'] ~ '/.colima' }}"
+# Not settings: the directory of the kernel's binfmt_misc entries, and, per node architecture as `uname -m` reports it, the entries that would emulate programs the node's own kernel runs natively. binfmt_misc takes precedence over the kernel's loader, so an enabled one puts every such program under qemu (tasks/colima_binfmt.yml, tasks/native/binfmt.yml). 32-bit ARM is left out of aarch64, since not every aarch64 processor runs it.
+github_runner_cluster_binfmt_misc_dir: /proc/sys/fs/binfmt_misc
+github_runner_cluster_own_arch_binfmt_handlers:
+  x86_64: [qemu-i386, qemu-x86_64]
+  aarch64: [qemu-aarch64]
 # Not settings: the binfmt_misc entry Colima registers for 32-bit x86 programs, and the command that switches it off (tasks/colima_binfmt.yml). Colima's binfmt setting runs `binfmt --install 386,<foreign architecture>` at every start (core.SetupBinfmt in abiosoft/colima core/core.go), so an x86_64 VM also gets a qemu-i386 handler for its own architecture's 32-bit programs, which binfmt_misc then runs under emulation instead of natively. The command is the after-boot provision script the role adds to the profile, which Colima runs as the VM's user.
-github_runner_cluster_colima_i386_binfmt_entry: /proc/sys/fs/binfmt_misc/qemu-i386
+github_runner_cluster_colima_i386_binfmt_entry: "{{ github_runner_cluster_binfmt_misc_dir }}/qemu-i386"
 github_runner_cluster_colima_i386_binfmt_off: "test ! -e {{ github_runner_cluster_colima_i386_binfmt_entry }} || echo 0 | sudo tee {{ github_runner_cluster_colima_i386_binfmt_entry }} > /dev/null"
 # The default route guard the role installs in a Colima VM (tasks/colima_route_guard.yml): how often it runs, and the names of its script and its systemd unit. The interval is a setting; the names are constants, variables only so the tests can narrow them.
 github_runner_cluster_colima_route_guard_interval_seconds: 30

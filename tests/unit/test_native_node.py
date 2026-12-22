@@ -502,6 +502,49 @@ class NativeRoleTest(NativeRoleHarness):
         config = yaml.safe_load(self.file("github_runner_cluster_native_config_dir", "agent.yaml").read_text())
         self.assertEqual(config["node-name"], "laptop-renamed")
 
+    def binfmt_entries(self, *names: str) -> dict[str, Path]:
+        directory = self.paths["github_runner_cluster_binfmt_misc_dir"]
+        directory.mkdir(parents=True, exist_ok=True)
+        entries = {name: directory / name for name in names}
+        for entry in entries.values():
+            entry.write_text("enabled\n")
+        return entries
+
+    def test_no_native_node_keeps_an_enabled_handler_for_its_own_architecture_family(self) -> None:
+        entries = self.binfmt_entries("qemu-i386", "qemu-x86_64", "qemu-aarch64", "qemu-arm")
+        result = self.run_role()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual({name: entry.read_text().strip() for name, entry in entries.items()}, {"qemu-i386": "0", "qemu-x86_64": "0", "qemu-aarch64": "enabled", "qemu-arm": "enabled"})
+
+    def test_a_native_node_switches_its_own_handlers_off_again_after_every_boot_and_registration(self) -> None:
+        result = self.run_role()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        unit = self.file("github_runner_cluster_native_unit_dir", "github-runner-own-arch-binfmt.service").read_text()
+        directory = self.paths["github_runner_cluster_binfmt_misc_dir"]
+        self.assertIn("After=systemd-binfmt.service", unit)
+        self.assertIn("PartOf=systemd-binfmt.service", unit)
+        entries = self.binfmt_entries("qemu-i386", "qemu-x86_64", "qemu-arm")
+        commands = [line.removeprefix("ExecStart=/bin/sh -c ").strip("'") for line in unit.splitlines() if line.startswith("ExecStart=")]
+        self.assertEqual(len(commands), 2)
+        self.assertTrue(all(str(directory) in command for command in commands))
+        for command in commands:
+            subprocess.run(["sh", "-c", command], check=True)
+        self.assertEqual({name: entry.read_text().strip() for name, entry in entries.items()}, {"qemu-i386": "0", "qemu-x86_64": "0", "qemu-arm": "enabled"})
+        self.assertIn("systemctl enable --now github-runner-own-arch-binfmt", self.calls())
+
+    def test_every_architecture_a_native_node_supports_names_its_own_handlers(self) -> None:
+        handlers = DEFAULTS["github_runner_cluster_own_arch_binfmt_handlers"]
+        self.assertEqual(handlers, {"x86_64": ["qemu-i386", "qemu-x86_64"], "aarch64": ["qemu-aarch64"]})
+        for architecture in handlers:
+            cluster_native.cluster_native_k3s_asset(architecture)
+
+    def test_a_check_run_reports_an_own_architecture_handler_and_leaves_it(self) -> None:
+        entry = self.binfmt_entries("qemu-i386")["qemu-i386"]
+        result = self.run_role(check=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"echo 0 > {entry}", result.stdout)
+        self.assertEqual(entry.read_text().strip(), "enabled")
+
     def test_a_second_run_changes_nothing(self) -> None:
         self.assertEqual(self.run_role().returncode, 0)
         before = len(self.calls())

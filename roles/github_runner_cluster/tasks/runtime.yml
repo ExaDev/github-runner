@@ -5,7 +5,7 @@
 #
 # On a Colima host it also makes the VM load br_netfilter and set the bridge sysctls now and at every VM boot (tasks/colima_kernel.yml), whatever the autostart setting says.
 #
-# On a Colima host whose VM is x86_64 it also switches off the VM's qemu-i386 binfmt_misc entry now and after every start, so 32-bit x86 programs run natively (tasks/colima_binfmt.yml), whatever the autostart setting says.
+# On a Colima host it also switches off the VM's binfmt_misc entries for the VM's own architecture family, so its programs run natively, and in an x86_64 VM keeps qemu-i386 off after every start (tasks/colima_binfmt.yml), whatever the autostart setting says.
 #
 # On every macOS host it also installs, or with github_runner_cluster_vm_priority off removes, the root launchd daemon that keeps the host's Virtualization.framework VM processes at a negative nice value (tasks/vm_priority.yml).
 #
@@ -126,7 +126,7 @@
     - github_runner_cluster_effective_runtime.kind == 'colima'
     - github_runner_cluster_runtime_up | bool
 
-- name: Make an x86_64 Colima VM run 32-bit x86 programs natively
+- name: Make the Colima VM run its own architecture's programs natively
   # Colima registers a qemu-i386 handler even in a VM of that architecture, and under it Wine never finishes creating a prefix. See tasks/colima_binfmt.yml.
   ansible.builtin.include_tasks: colima_binfmt.yml
   when:

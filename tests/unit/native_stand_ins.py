@@ -97,6 +97,7 @@ class NativeRoleHarness(unittest.TestCase):
             "github_runner_cluster_native_data_dir": self.root / "var" / "lib" / "rancher" / "k3s",
             "github_runner_cluster_native_run_dir": self.root / "run",
             "github_runner_cluster_native_psi_file": self.root / "proc" / "pressure" / "memory",
+            "github_runner_cluster_binfmt_misc_dir": self.root / "proc" / "sys" / "fs" / "binfmt_misc",
             "github_runner_cluster_native_apt_keyring": self.root / "usr" / "share" / "keyrings" / "tailscale-archive-keyring.gpg",
             "github_runner_cluster_native_apt_source": self.root / "etc" / "apt" / "sources.list.d" / "tailscale.list",
         }
