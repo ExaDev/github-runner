@@ -121,6 +121,17 @@ class WatchdogPlistTest(unittest.TestCase):
         self.assertNotIn("UserName", self.render())
 
 
+class ProcessTypeTest(unittest.TestCase):
+    """Whatever a launchd job starts keeps the job's ProcessType for life, so the Colima VM, its Lima host agent and its network bridge (socket_vmnet) all run in the tier of the job that started them: the job that starts the profile, and the watchdog, which starts it again. A Background job's processes run in the darwin background tier, which on Apple silicon runs only on the efficiency cores; a bridge held there can delay every frame into the VM, and etcd's heartbeats with them. A Standard job is still clamped to the utility quality of service. Interactive is the tier launchd.plist(5) gives with no resource limits."""
+
+    def test_the_jobs_that_start_the_vm_run_unconfined(self) -> None:
+        for template, label in (("colima-launchd.plist.j2", "the start job"), ("colima-watchdog-launchd.plist.j2", "the watchdog")):
+            for role_vars in ({}, {"docker_context": "colima-node"}):
+                with self.subTest(job=label, **role_vars):
+                    plist = plistlib.loads(render_plist(plist_template=template, **role_vars))
+                    self.assertEqual(plist["ProcessType"], "Interactive")
+
+
 class GuardTest(unittest.TestCase):
     def test_the_vm_needs_the_module_and_both_bridge_sysctls_on(self) -> None:
         self.assertEqual(DEFAULTS["github_runner_cluster_colima_kernel_module"], "br_netfilter")
@@ -188,6 +199,9 @@ class GuardTest(unittest.TestCase):
             steps = [("compose" if step.get("ansible.builtin.include_tasks") in ("start_servers.yml", "start_agent.yml") else step.get("ansible.builtin.include_tasks")) or ("compose" if "community.docker.docker_compose_v2" in step else None) for step in block["block"]]
             with self.subTest(role=role):
                 self.assertLess(steps.index("compose"), steps.index("end_checks.yml"))
+                # A closing check can fail on something only the owner can put right, so nothing that configures the host comes after it.
+                after = [step for step in block["block"][steps.index("end_checks.yml") + 1 :] if "ansible.builtin.meta" not in step]
+                self.assertEqual(after, [])
 
 
 @unittest.skipIf(shutil.which(ANSIBLE_PLAYBOOK) is None, "ansible-playbook is not installed")
