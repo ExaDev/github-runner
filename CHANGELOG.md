@@ -1,3 +1,14 @@
+## [3.20.2](https://github.com/ExaDev/github-runner/compare/v3.20.1...v3.20.2) (2026-12-22)
+
+### Bug Fixes
+
+* **github_runner_cluster:** refuse to take a voter away while another server has only just started ([d31b31a](https://github.com/ExaDev/github-runner/commit/d31b31ad0fe761dfb1f3cc40bd764c401cadbbaf))
+
+### Tests
+
+* give the role's tests what the stability check reads ([762524a](https://github.com/ExaDev/github-runner/commit/762524abee2aa79c6358ebd76caffa37b4cf0331))
+* **mesh:** run the scenarios with a short stability window and check the default refuses ([f9083ce](https://github.com/ExaDev/github-runner/commit/f9083ce037402d50e6873a9a8787fbd6d4507972))
+
 ## [3.20.1](https://github.com/ExaDev/github-runner/compare/v3.20.0...v3.20.1) (2026-12-21)
 
 ### Bug Fixes
