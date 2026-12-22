@@ -1,3 +1,9 @@
+## [4.0.1](https://github.com/ExaDev/github-runner/compare/v4.0.0...v4.0.1) (2026-12-22)
+
+### Bug Fixes
+
+* **role-controller:** probe the k3s supervisor port, not etcd's peer port ([1707d6e](https://github.com/ExaDev/github-runner/commit/1707d6ef8be143f3878a536e425c80b0ea3fdd26))
+
 ## [4.0.0](https://github.com/ExaDev/github-runner/compare/v3.22.4...v4.0.0) (2026-12-22)
 
 ### ⚠ BREAKING CHANGES
