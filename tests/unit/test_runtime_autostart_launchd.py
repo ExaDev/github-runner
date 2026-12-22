@@ -332,7 +332,7 @@ class VmnetTierTest(RoleFixture):
         self.assertEqual(failed_task(result.stdout), "Fail while the profile's network bridge runs in the background tier")
         self.assertIn("failed: [node1] (item=4242)", result.stdout)
         message = " ".join(result.stdout.split())
-        for words in ("socket_vmnet (pid 4242)", "TASK_APPTYPE_DAEMON_BACKGROUND, darwin BG YES", "colima stop --profile node", f"sudo launchctl kickstart system/{self.LABEL}"):
+        for words in ("socket_vmnet (pid 4242)", "TASK_APPTYPE_DAEMON_BACKGROUND, darwin BG YES", "DOCKER_CONFIG=/var/empty colima stop --profile node", f"sudo launchctl kickstart system/{self.LABEL}"):
             self.assertIn(words, message)
         self.assertEqual([change for change in self.changes() if " colima " in f" {change} "], [])
         self.assertEqual(self.taskinfo_calls(), [call for call in self.taskinfo_calls() if call.endswith(" taskinfo 4242")])

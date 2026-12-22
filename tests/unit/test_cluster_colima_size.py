@@ -18,6 +18,8 @@ from typing import Any
 
 import yaml
 
+from docker_context_store import read_contexts, write_contexts
+
 ROOT = Path(__file__).resolve().parents[2]
 ROLE = ROOT / "roles" / "github_runner_cluster"
 RUN = ROOT / "tests" / "colima_size" / "run.yml"
@@ -310,6 +312,8 @@ class LeaseFilterTest(unittest.TestCase):
 STUB = """#!{python}
 import json, os, sys
 from datetime import datetime, timezone
+sys.path.insert(0, "{tests}")
+import docker_context_store
 stub = os.environ["STUB"]
 tool = os.path.basename(sys.argv[0])
 args = sys.argv[1:]
@@ -341,6 +345,7 @@ if tool == "colima":
     profile = args[args.index("--profile") + 1]
     state = vm(profile)
     if args[0] == "stop":
+        docker_context_store.colima("stop", "colima-" + profile)
         state["status"] = "Stopped"
         save(state)
     elif args[0] == "start":
@@ -352,6 +357,7 @@ if tool == "colima":
             state["memory"] = int(args[args.index("--memory") + 1]) * 1024 ** 3
         if "--cpus" in args:
             state["cpus"] = int(args[args.index("--cpus") + 1])
+        docker_context_store.colima("start", "colima-" + profile)
         state["status"] = "Running"
         save(state)
         write("", "restarted-" + profile)
@@ -464,8 +470,11 @@ class ColimaSizeRoleTest(unittest.TestCase):
         self.colima_home = self.work / "colima"
         self.bin.mkdir()
         for tool in ("docker", "colima"):
-            (self.bin / tool).write_text(STUB.replace("{mirror}", MIRROR).replace("{python}", sys.executable))
+            (self.bin / tool).write_text(STUB.replace("{mirror}", MIRROR).replace("{python}", sys.executable).replace("{tests}", str(Path(__file__).resolve().parent)))
             (self.bin / tool).chmod(0o755)
+        # The user's Docker CLI configuration, which `colima stop` and `colima start` change as docker_context_store.py describes.
+        self.docker_config = self.work / "docker-config"
+        write_contexts(self.docker_config, "colima-server1", "colima-server1", "desktop-linux")
         self.write("servers", json.dumps(self.SERVERS))
         for host in (*self.SERVERS, "agent1"):
             self.vm(host)
@@ -521,6 +530,7 @@ class ColimaSizeRoleTest(unittest.TestCase):
             "COLIMA_HOME": str(self.colima_home),
             # The VM's process while a profile runs: this test's own, which lives as long as the test does.
             "STUB_VM_PID": str(os.getpid()),
+            "DOCKER_CONFIG": str(self.docker_config),
             "ANSIBLE_COLLECTIONS_PATH": str(ROOT / "playbooks" / "collections"),
             "ANSIBLE_LOCALHOST_WARNING": "false",
             "ANSIBLE_INVENTORY_UNPARSED_WARNING": "false",
@@ -588,6 +598,19 @@ class ColimaSizeRoleTest(unittest.TestCase):
         # The Lease was the fleet-regrade one, given back with nobody holding it.
         self.assertEqual((self.lease()["metadata"]["name"], self.lease()["metadata"]["namespace"]), ("fleet-regrade", "kube-system"))
         self.assertEqual(self.lease()["spec"]["holderIdentity"], "")
+
+    def test_the_users_current_docker_context_is_the_same_after_a_resize_and_after_one_whose_start_fails(self) -> None:
+        # colima stop removes the profile's context, which makes `default` current, and a start with --activate=false leaves `default` current.
+        for current in ("colima-server1", "desktop-linux"):
+            for fails in (True, False):
+                with self.subTest(current=current, start_fails=fails):
+                    write_contexts(self.docker_config, current, "colima-server1", "desktop-linux")
+                    self.vm("server1")
+                    flag = self.stub / "colima-start-fails"
+                    flag.write_text("") if fails else flag.unlink(missing_ok=True)
+                    result = self.run_role(limit="server1", github_runner_cluster_colima_memory_gib=8)
+                    self.assertEqual(result.returncode != 0, fails, result.stdout + result.stderr)
+                    self.assertEqual(read_contexts(self.docker_config), (current, ["colima-server1", "desktop-linux"]))
 
     def test_the_cluster_is_checked_before_the_cordon_and_again_before_the_stop(self) -> None:
         self.run_role(limit="server1", github_runner_cluster_colima_memory_gib=8)

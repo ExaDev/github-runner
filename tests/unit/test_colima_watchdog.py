@@ -6,10 +6,13 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+
+from docker_context_store import read_contexts, write_contexts
 
 ROOT = Path(__file__).resolve().parents[2]
 FILES = ROOT / "roles" / "github_runner_cluster" / "files"
@@ -31,8 +34,8 @@ echo "colima $*" >> "$STUB_CALLS"
 case "$1" in
   list) exec sleep 30 ;;
   ssh) [ "${STUB_GUEST:-1}" = hang ] && exec sleep 30; exit "${STUB_GUEST:-1}" ;;
-  stop) case "$*" in *--force*) exit 0 ;; *) exit "${STUB_STOP:-0}" ;; esac ;;
-  start) exit "${STUB_START:-0}" ;;
+  stop) "$STUB_PYTHON" "$STUB_CONTEXT_STORE" stop colima-node; case "$*" in *--force*) exit 0 ;; *) exit "${STUB_STOP:-0}" ;; esac ;;
+  start) [ "${STUB_START:-0}" = 0 ] || exit "$STUB_START"; "$STUB_PYTHON" "$STUB_CONTEXT_STORE" start colima-node ;;
 esac
 """
 PS = """#!/bin/sh
@@ -55,6 +58,9 @@ class Watchdog(unittest.TestCase):
         for name in ("colima-watchdog.sh", "run_bounded.pl", "colima_vm.pl"):
             shutil.copy(FILES / name, self.install / name)
         self.state = self.work / "state"
+        # The user's Docker CLI configuration, which `colima stop` and `colima start` change as docker_context_store.py describes.
+        self.docker_config = self.work / "docker-config"
+        write_contexts(self.docker_config, "colima-node", "colima-node", "desktop-linux")
         self.home = self.work / "colima"
         self.instance = self.home / "_lima" / "colima-node"
         self.instance.mkdir(parents=True)
@@ -75,6 +81,9 @@ class Watchdog(unittest.TestCase):
             "WATCHDOG_PROBE_TIMEOUT": "5",
             "WATCHDOG_KILL_GRACE": "1",
             "STUB_CALLS": str(self.calls),
+            "STUB_PYTHON": sys.executable,
+            "STUB_CONTEXT_STORE": str(Path(__file__).resolve().parent / "docker_context_store.py"),
+            "DOCKER_CONFIG": str(self.docker_config),
             "STUB_PS": HOST_AGENT,
             "STUB_ENDPOINT": SOCKET.format(home=self.home),
             **overrides,
@@ -134,6 +143,24 @@ class WhenItActs(Watchdog):
         result = self.run_until_acting(STUB_START="1")
         self.assertEqual(result.returncode, 1)
         self.assertEqual(len(self.restarts()), 1)
+
+
+class TheUsersDockerContext(Watchdog):
+    """colima stop removes the profile's Docker context, which makes `default` current, and a start with --activate=false leaves `default` current, so a restart must keep the user's configuration out of the stop. The watchdog runs with DOCKER_CONTEXT set, which says nothing of the context the user's configuration has as current."""
+
+    def test_the_current_context_is_the_same_after_a_restart_whichever_it_is(self) -> None:
+        for current in ("colima-node", "desktop-linux"):
+            for stop in ("0", "1"):
+                with self.subTest(current=current, stop=stop):
+                    shutil.rmtree(self.state, True)
+                    write_contexts(self.docker_config, current, "colima-node", "desktop-linux")
+                    result = self.run_until_acting(STUB_STOP=stop, DOCKER_CONTEXT="colima-node")
+                    self.assertIn("restarted", result.stdout)
+                    self.assertEqual(read_contexts(self.docker_config), (current, ["colima-node", "desktop-linux"]))
+
+    def test_the_current_context_survives_a_start_that_fails(self) -> None:
+        self.assertEqual(self.run_until_acting(STUB_START="1", DOCKER_CONTEXT="colima-node").returncode, 1)
+        self.assertEqual(read_contexts(self.docker_config), ("colima-node", ["colima-node", "desktop-linux"]))
 
 
 class WhenItLeavesTheVmAlone(Watchdog):

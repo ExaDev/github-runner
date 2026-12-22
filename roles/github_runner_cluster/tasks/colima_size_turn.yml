@@ -117,9 +117,10 @@
       when: github_runner_cluster_colima_size_live | bool
 
     - name: Stop the Colima profile
+      # With the stop environment, which keeps the stop from removing the profile's Docker context (github_runner_cluster_runtime_stop_environment in defaults/main.yml).
       ansible.builtin.command:
         argv: [colima, stop, --profile, "{{ github_runner_cluster_effective_runtime.colima_profile }}"]
-      environment: "{{ github_runner_cluster_runtime_environment }}"
+      environment: "{{ github_runner_cluster_runtime_stop_environment }}"
       changed_when: true
       timeout: "{{ github_runner_cluster_native_ready_timeout | int }}"
 

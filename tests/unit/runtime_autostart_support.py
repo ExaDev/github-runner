@@ -17,6 +17,7 @@ from typing import Any
 
 import yaml
 
+from docker_context_store import write_contexts
 
 ROOT = Path(__file__).resolve().parents[2]
 ROLE = ROOT / "roles" / "github_runner_cluster"
@@ -47,7 +48,10 @@ def ansible_env() -> dict[str, str]:
 # Stands in for docker, colima, launchctl, plutil, sudo, ps and taskinfo, which are all this one script under seven names. State is files in $RUNTIME_STUB: runtime-up (the Docker daemon answers), colima-listed-running (the profile's VM runs, mirrored to its Lima instance under the Colima home, $COLIMA_HOME or $RUNTIME_HOME/.colima: vz.pid naming the live process $RUNTIME_VM_PID while it runs, and a lima.yaml), session (the user has a login session), loaded (the agent is loaded in it), daemon-loaded (the daemon is loaded into the system domain, which only root can change; the watchdog's and the VM priority daemon's flags carry a watchdog- or vm-priority- prefix), <container>.state (what docker ps prints), colima-start-fails; every call is appended to calls.log with the Docker context it ran with. `colima list` and `colima status` hang, and so does `colima ssh` for anything but the probe `true`, as they do while the VM's Lima host agent does not answer: the role reads the profile from its instance files and runs commands in the VM through `docker run ... nsenter ... --`, which reaches the VM while its Docker daemon answers. The Colima VM is the directory vm in $RUNTIME_STUB: its files are under vm/files, /proc/sys/net/bridge exists under vm/files only while br_netfilter is loaded, and a sysctl is the file vm/sysctl/<key> (a bridge key reads 1 once the module is loaded, as the kernel's default, unless the file says otherwise).
 STUB = """#!{python}
 import os, sys
+sys.path.insert(0, "{tests}")
+import docker_context_store
 stub = os.environ["RUNTIME_STUB"]
+CONTEXT = "colima" if os.environ.get("RUNTIME_PROFILE", "default") == "default" else "colima-" + os.environ["RUNTIME_PROFILE"]
 name = os.path.basename(sys.argv[0])
 args = sys.argv[1:]
 if name == "sudo":
@@ -210,6 +214,7 @@ elif name == "colima" and args[0] in ("list", "status"):
     time.sleep(30)
     sys.exit("colima: ha.sock did not answer")
 elif name == "colima" and args[0] == "stop":
+    docker_context_store.colima("stop", CONTEXT)
     if args[:3] != ["stop", "--profile", os.environ.get("RUNTIME_PROFILE", "default")] or args[3:] not in ([], ["--force"]):
         sys.exit("unexpected colima stop call: " + " ".join(args))
     if args[3:] == [] and exists("clean-stop-hangs"):
@@ -225,6 +230,7 @@ elif name == "colima":
         sys.exit("unexpected colima call: " + " ".join(args))
     if exists("colima-start-fails"):
         sys.exit("colima: the VM did not start")
+    docker_context_store.colima("start", CONTEXT)
     # Starting a profile Colima already lists as running does nothing, so a wedged VM stays wedged.
     if not exists("colima-listed-running"):
         vm_running(True)
@@ -304,8 +310,11 @@ class RoleFixture(unittest.TestCase):
         self.elsewhere = str(self.work / "elsewhere")
         for name in ("docker", "colima", "launchctl", "plutil", "sudo", "ps", "taskinfo"):
             tool = self.bin / name
-            tool.write_text(STUB.format(python=sys.executable))
+            tool.write_text(STUB.format(python=sys.executable, tests=Path(__file__).resolve().parent))
             tool.chmod(0o755)
+        # The user's Docker CLI configuration, which `colima stop` and `colima start` change as docker_context_store.py describes.
+        self.docker_config = self.work / "docker-config"
+        write_contexts(self.docker_config, "colima", "colima", "desktop-linux")
         self.plist = self.home / "Library" / "LaunchAgents" / "com.exadev.github-runner.colima.default.plist"
         # Stands in for /Library/LaunchDaemons, which exists on every Mac; the role's own path is narrowed to it below.
         self.daemons = self.work / "LaunchDaemons"
@@ -348,7 +357,7 @@ class RoleFixture(unittest.TestCase):
         inventory.write_text(yaml.safe_dump({"all": {"hosts": {"node1": host}}}))
         # The stand-ins come first on the playbook's own PATH as well as the tasks', so a tool a task runs without the role's PATH still cannot reach this machine's real launchd, Colima or Docker.
         # RUNTIME_VM_PID is the VM's process while the profile runs: the test's own, which lives as long as the test does.
-        env = ansible_env() | {"RUNTIME_STUB": str(self.stub), "RUNTIME_PROFILE": profile, "RUNTIME_HOME": str(self.home), "RUNTIME_VM_PID": str(os.getpid()), "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}"}
+        env = ansible_env() | {"RUNTIME_STUB": str(self.stub), "RUNTIME_PROFILE": profile, "RUNTIME_HOME": str(self.home), "RUNTIME_VM_PID": str(os.getpid()), "DOCKER_CONFIG": str(self.docker_config), "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}"}
         return subprocess.run([ANSIBLE_PLAYBOOK, "-i", str(inventory), str(RUN), *extra], capture_output=True, text=True, check=False, env=env, cwd=self.work)
 
     def calls(self) -> list[str]:
