@@ -9,7 +9,7 @@ from typing import Any
 
 from ansible.errors import AnsibleFilterError
 
-# `colima start --memory` takes GiB (abiosoft/colima cmd/start.go, the "memory" flag), and `colima list --json` reports the VM's memory in bytes, as Lima does (environment/vm/lima/limautil/instance.go, InstanceInfo.Memory), so a GiB is 2^30 of them.
+# `colima start --memory` takes GiB (abiosoft/colima cmd/start.go, the "memory" flag), and files/colima_vm.pl reports the VM's memory in bytes, as `colima list --json` and Lima do (environment/vm/lima/limautil/instance.go, InstanceInfo.Memory), so a GiB is 2^30 of them.
 BYTES_PER_GIB = 1024**3
 WHOLE_NUMBER = re.compile(r"^[1-9][0-9]*$")
 MEMORY_VARIABLE = "github_runner_cluster_colima_memory_gib"
@@ -107,18 +107,18 @@ def _gib(memory: int) -> str:
 def cluster_colima_resize(listing: Any, profile: Any, memory_gib: Any, cpus: Any) -> dict[str, Any]:
     """Compare the size of a profile's VM with the sizes the inventory sets.
 
-    :param listing: what `colima list --profile <profile> --json` printed: one JSON document per profile and line, with ``name``, ``cpus`` and ``memory`` (bytes). It is the VM Lima runs, which a `colima start` given new sizes while the profile runs does not change (it writes them to the profile's configuration and leaves the VM as it is), so a size already written there but not applied still counts as a change. :param profile: the Colima profile. :param memory_gib: github_runner_cluster_colima_memory_gib, as cluster_colima_size takes it. :param cpus: github_runner_cluster_colima_cpus, likewise. :returns: ``{"changes": [...], "arguments": [...]}``: a sentence part for each size that differs, empty when the VM already has every size set, and the `colima start` arguments of cluster_colima_size. :raises AnsibleFilterError: if a size is not valid, the listing is not Colima's, or it does not name the profile.
+    :param listing: what files/colima_vm.pl printed for the profile, in the shape `colima list --profile <profile> --json` prints: one JSON document per profile and line, with ``name``, ``cpus`` and ``memory`` (bytes), read from the instance's lima.yaml. It is the VM Lima runs, which a `colima start` given new sizes while the profile runs does not change (it writes them to the profile's configuration and leaves the VM as it is), so a size already written there but not applied still counts as a change. :param profile: the Colima profile. :param memory_gib: github_runner_cluster_colima_memory_gib, as cluster_colima_size takes it. :param cpus: github_runner_cluster_colima_cpus, likewise. :returns: ``{"changes": [...], "arguments": [...]}``: a sentence part for each size that differs, empty when the VM already has every size set, and the `colima start` arguments of cluster_colima_size. :raises AnsibleFilterError: if a size is not valid, the listing is not JSON, it does not name the profile, or it gives no memory and CPU count.
     """
     wanted = cluster_colima_size(memory_gib, cpus)
     try:
         records = [json.loads(line) for line in str(listing).splitlines() if line.strip()]
     except ValueError as error:
-        raise AnsibleFilterError(f"`colima list --json` printed something that is not JSON: {error}") from error
+        raise AnsibleFilterError(f"The reading of the Colima VM (files/colima_vm.pl) printed something that is not JSON: {error}") from error
     record = next((item for item in records if isinstance(item, dict) and item.get("name") == profile), None)
     if record is None:
-        raise AnsibleFilterError(f"Colima lists no profile named {profile}, so its size cannot be read (it listed {', '.join(str(item.get('name')) for item in records if isinstance(item, dict)) or 'none'}).")
+        raise AnsibleFilterError(f"Colima has no Lima instance for the profile {profile}, so its size cannot be read (the reading named {', '.join(str(item.get('name')) for item in records if isinstance(item, dict)) or 'none'}).")
     if not isinstance(record.get("memory"), int) or not isinstance(record.get("cpus"), int):
-        raise AnsibleFilterError(f"Colima's listing of the profile {profile} gives no memory and CPU count: {record!r}.")
+        raise AnsibleFilterError(f"The Lima instance of the profile {profile} gives no memory and CPU count in its lima.yaml: {record!r}.")
     changes: list[str] = []
     if wanted["memory_gib"] is not None and record["memory"] != wanted["memory_gib"] * BYTES_PER_GIB:
         changes.append(f"memory from {_gib(record['memory'])} GiB to {wanted['memory_gib']} GiB")

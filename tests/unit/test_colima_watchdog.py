@@ -1,4 +1,4 @@
-"""Tests for files/colima-watchdog.sh, which restarts a Colima VM whose container runtime stopped answering: when it acts, when it leaves the VM alone, and the cap and backoff on restarts. docker, colima and ps are stand-ins on PATH whose answers each test sets through STUB_* variables; run_bounded.pl is the real supervisor."""
+"""Tests for files/colima-watchdog.sh, which restarts a Colima VM whose container runtime stopped answering: when it acts, when it leaves the VM alone, and the cap and backoff on restarts. docker, colima and ps are stand-ins on PATH whose answers each test sets through STUB_* variables; run_bounded.pl and colima_vm.pl are the real ones. The VM is a fixture Lima instance under COLIMA_HOME, and the stand-in colima's `list` hangs, as it does while the VM's Lima host agent does not answer, so the profile's state has to come from the instance files."""
 
 from __future__ import annotations
 
@@ -15,7 +15,8 @@ ROOT = Path(__file__).resolve().parents[2]
 FILES = ROOT / "roles" / "github_runner_cluster" / "files"
 PROFILE = "node"
 SOCKET = "unix://{home}/node/docker.sock"
-RUNNING = '{"name":"node","status":"Running","arch":"aarch64"}\n{"name":"default","status":"Stopped"}'
+# Above the largest pid Linux (2^22) and macOS (99998) give, so it never names a live process.
+DEAD_PID = 2**22 + 1
 HOST_AGENT = "20:00:00 /opt/homebrew/bin/limactl hostagent --pidfile ha.pid --socket ha.sock colima-node"
 
 DOCKER = """#!/bin/sh
@@ -28,8 +29,8 @@ esac
 COLIMA = """#!/bin/sh
 echo "colima $*" >> "$STUB_CALLS"
 case "$1" in
-  list) printf '%s\\n' "$STUB_LIST" ;;
-  ssh) exit "${STUB_GUEST:-1}" ;;
+  list) exec sleep 30 ;;
+  ssh) [ "${STUB_GUEST:-1}" = hang ] && exec sleep 30; exit "${STUB_GUEST:-1}" ;;
   stop) case "$*" in *--force*) exit 0 ;; *) exit "${STUB_STOP:-0}" ;; esac ;;
   start) exit "${STUB_START:-0}" ;;
 esac
@@ -51,12 +52,16 @@ class Watchdog(unittest.TestCase):
             path.chmod(path.stat().st_mode | stat.S_IXUSR)
         self.install = self.work / "install"
         self.install.mkdir()
-        for name in ("colima-watchdog.sh", "run_bounded.pl"):
+        for name in ("colima-watchdog.sh", "run_bounded.pl", "colima_vm.pl"):
             shutil.copy(FILES / name, self.install / name)
         self.state = self.work / "state"
         self.home = self.work / "colima"
-        (self.home / "_lima" / "colima-node").mkdir(parents=True)
-        (self.home / "_lima" / "colima-node" / "ha.pid").write_text("4242\n")
+        self.instance = self.home / "_lima" / "colima-node"
+        self.instance.mkdir(parents=True)
+        (self.instance / "ha.pid").write_text("4242\n")
+        (self.instance / "lima.yaml").write_text("vmType: vz\ncpus: 4\nmemory: 8GiB\n")
+        # The VM's process: the test's own, which lives as long as the test does.
+        (self.instance / "vz.pid").write_text(f"{os.getpid()}\n")
         self.calls = self.work / "calls"
         self.calls.touch()
 
@@ -70,7 +75,6 @@ class Watchdog(unittest.TestCase):
             "WATCHDOG_PROBE_TIMEOUT": "5",
             "WATCHDOG_KILL_GRACE": "1",
             "STUB_CALLS": str(self.calls),
-            "STUB_LIST": RUNNING,
             "STUB_PS": HOST_AGENT,
             "STUB_ENDPOINT": SOCKET.format(home=self.home),
             **overrides,
@@ -84,7 +88,10 @@ class Watchdog(unittest.TestCase):
         return self.run_watchdog(**overrides)
 
     def colima_calls(self) -> list[str]:
-        return [line for line in self.calls.read_text().splitlines() if not line.startswith(("colima list", "colima ssh"))]
+        return [line for line in self.calls.read_text().splitlines() if not line.startswith("colima ssh")]
+
+    def list_calls(self) -> list[str]:
+        return [line for line in self.calls.read_text().splitlines() if line.startswith(("colima list", "colima status"))]
 
     def restarts(self) -> list[int]:
         return [int(line) for line in (self.state / "restarts").read_text().split()]
@@ -111,6 +118,13 @@ class WhenItActs(Watchdog):
         self.assertIn("restarted", result.stdout)
         self.assertEqual(len(self.restarts()), 1)
         self.assertFalse((self.state / "failures").exists())
+
+    def test_a_vm_whose_host_agent_hangs_is_read_from_its_instance_files(self) -> None:
+        # colima list and colima ssh both hang, as they do while the VM's Lima host agent does not answer, and the VM's process still runs: the profile is read as running from its instance files, and the guest probe, bounded, counts as a guest that does not answer.
+        result = self.run_until_acting(STUB_GUEST="hang")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.colima_calls(), ["colima stop --profile node", "colima start --profile node --activate=false"])
+        self.assertEqual(self.list_calls(), [])
 
     def test_a_clean_stop_that_fails_is_followed_by_a_forced_one(self) -> None:
         self.run_until_acting(STUB_STOP="1")
@@ -143,11 +157,27 @@ class WhenItLeavesTheVmAlone(Watchdog):
     def test_a_context_that_points_at_another_profiles_socket(self) -> None:
         self.assert_left_alone(self.run_until_acting(STUB_ENDPOINT="unix:///elsewhere/default/docker.sock"), "does not point at the socket")
 
-    def test_a_profile_colima_lists_as_stopped(self) -> None:
-        self.assert_left_alone(self.run_until_acting(STUB_LIST='{"name":"node","status":"Stopped"}'), "only a profile listed as Running")
+    def test_a_stopped_profile(self) -> None:
+        # A pid file left from before the VM stopped, naming no live process.
+        (self.instance / "vz.pid").write_text(f"{DEAD_PID}\n")
+        self.assert_left_alone(self.run_until_acting(), "the profile's VM is 'Stopped'")
 
-    def test_a_profile_that_is_not_listed(self) -> None:
-        self.assert_left_alone(self.run_until_acting(STUB_LIST='{"name":"default","status":"Running"}'), "not listed")
+    def test_a_profile_without_a_pid_file(self) -> None:
+        (self.instance / "vz.pid").unlink()
+        self.assert_left_alone(self.run_until_acting(), "the profile's VM is 'Stopped'")
+
+    def test_a_profile_with_no_lima_instance(self) -> None:
+        shutil.rmtree(self.instance)
+        self.assert_left_alone(self.run_until_acting(), "no Lima instance")
+
+    def test_an_instance_file_that_cannot_be_read_is_no_verdict_on_the_vm(self) -> None:
+        (self.instance / "lima.yaml").write_text("cpus: 4\nmemory: lots\n")
+        for _ in range(2):
+            self.run_watchdog()
+        result = self.run_watchdog()
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("could not read the profile's Lima instance", result.stdout)
+        self.assertEqual(self.colima_calls(), [])
 
     def test_a_days_old_host_agent_counts_as_old_enough(self) -> None:
         result = self.run_until_acting(STUB_PS="2-03:04:05 /opt/homebrew/bin/limactl hostagent --pidfile ha.pid")

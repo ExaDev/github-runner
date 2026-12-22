@@ -1,4 +1,4 @@
-"""Tests for how the cluster role sizes a Colima node VM from the inventory (tasks/colima_size.yml and tasks/colima_size_turn.yml): the filters that read the profile's size and the fleet-regrade Lease (plugins/filter/cluster_colima.py, plugins/filter/cluster_guard.py), and the tasks run through the role (tests/colima_size/run.yml) against stand-ins for docker and colima, so no real VM, Docker daemon or cluster is reached."""
+"""Tests for how the cluster role sizes a Colima node VM from the inventory (tasks/colima_size.yml and tasks/colima_size_turn.yml): the filters that read the profile's size and the fleet-regrade Lease (plugins/filter/cluster_colima.py, plugins/filter/cluster_guard.py), and the tasks run through the role (tests/colima_size/run.yml) against stand-ins for docker and colima, so no real VM, Docker daemon or cluster is reached. Each profile's VM is also a fixture Lima instance under COLIMA_HOME, which the role reads its size from, and the stand-in `colima list` and `colima status` hang, as they do while a VM's Lima host agent does not answer although the VM runs."""
 
 from __future__ import annotations
 
@@ -38,8 +38,25 @@ colima = load_filter("cluster_colima")
 guard = load_filter("cluster_guard")
 
 
+# Writes a profile's VM as its Lima instance: the size in lima.yaml, as Lima writes it, and vz.pid naming a live process while it runs. Shared by the stand-in (as source, through STUB) and the test's own setup.
+MIRROR = """def mirror(state, home, vm_pid):
+    import os
+    instance = os.path.join(home, "_lima", "colima" if state["name"] == "default" else "colima-" + state["name"])
+    os.makedirs(instance, exist_ok=True)
+    with open(os.path.join(instance, "lima.yaml"), "w") as config:
+        config.write("vmType: vz\\ncpus: %d\\nmemory: %dMiB\\n" % (state["cpus"], state["memory"] // 1024 ** 2))
+    pid = os.path.join(instance, "vz.pid")
+    if state["status"] == "Running":
+        with open(pid, "w") as handle:
+            handle.write(vm_pid + "\\n")
+    elif os.path.exists(pid):
+        os.remove(pid)
+"""
+exec(MIRROR)
+
+
 def listing(name: str = "node", cpus: int = 2, memory_gib: int = 4, status: str = "Running") -> str:
-    """What `colima list --profile <name> --json` prints: one JSON document per line, memory and disk in bytes."""
+    """What files/colima_vm.pl prints for a profile, as `colima list --profile <name> --json` does: one JSON document per line, memory in bytes (the fields the reader gives, and arch, disk and runtime, which only colima prints)."""
     return json.dumps({"name": name, "status": status, "arch": "aarch64", "cpus": cpus, "memory": memory_gib * GIB, "disk": 100 * GIB, "runtime": "docker"}) + "\n"
 
 
@@ -65,8 +82,8 @@ class ColimaSizeFilterTest(unittest.TestCase):
         plan = colima.cluster_colima_resize(listing("other", cpus=8, memory_gib=16) + listing("node", cpus=4, memory_gib=8), "node", 8, 4)
         self.assertEqual(plan["changes"], [])
 
-    def test_a_profile_colima_does_not_list_is_an_error(self) -> None:
-        with self.assertRaisesRegex(colima.AnsibleFilterError, "Colima lists no profile named node"):
+    def test_a_profile_without_a_lima_instance_is_an_error(self) -> None:
+        with self.assertRaisesRegex(colima.AnsibleFilterError, "Colima has no Lima instance for the profile node"):
             colima.cluster_colima_resize(listing("other"), "node", 8, 4)
 
     def test_a_value_that_is_not_a_positive_whole_number_is_refused_with_its_name(self) -> None:
@@ -217,7 +234,7 @@ class LeaseFilterTest(unittest.TestCase):
         self.assertIs(filters["cluster_lease_release"], guard.cluster_lease_release)
 
 
-# Stands in for docker and colima, one script under two names, with state in files under $STUB: vm/<profile>.json is the profile's VM as `colima list --json` prints it, and while its status is not Running the Docker daemon of that profile does not answer and its containers do not run; containers/<container> holds what `docker ps` prints for a container (each host's node container is <host>-k3s, in the profile named for the host, as its node is); nodes.json and pods.json are what kubectl lists, etcd-<container> exists while that server's etcd reports ok, lease.json is the fleet-regrade Lease (no file: NotFound), runners holds how many polls still find a runner pod on the node, restarted-<profile> exists once the VM was started again after a stop, which is when its node's kubelet lease is renewed later than the stop, and started-<profile> holds when its node container started then (long ago until it does), and colima-start-fails makes a start fail. Every call is appended to calls.log as "<DOCKER_CONTEXT or -> <tool> <arguments>".
+# Stands in for docker and colima, one script under two names, with state in files under $STUB: vm/<profile>.json is the profile's VM (name, status, cpus, memory in bytes), mirrored to its Lima instance under $COLIMA_HOME (lima.yaml with the size, and vz.pid naming the live process $STUB_VM_PID while it runs) by every write, and while its status is not Running the Docker daemon of that profile does not answer and its containers do not run; containers/<container> holds what `docker ps` prints for a container (each host's node container is <host>-k3s, in the profile named for the host, as its node is); nodes.json and pods.json are what kubectl lists, etcd-<container> exists while that server's etcd reports ok, lease.json is the fleet-regrade Lease (no file: NotFound), runners holds how many polls still find a runner pod on the node, restarted-<profile> exists once the VM was started again after a stop, which is when its node's kubelet lease is renewed later than the stop, and started-<profile> holds when its node container started then (long ago until it does), and colima-start-fails makes a start fail. `colima list` and `colima status` hang. Every call is appended to calls.log as "<DOCKER_CONTEXT or -> <tool> <arguments>".
 STUB = """#!{python}
 import json, os, sys
 from datetime import datetime, timezone
@@ -238,16 +255,22 @@ with open(path("calls.log"), "a") as log:
     log.write(os.environ.get("DOCKER_CONTEXT", "-") + " " + tool + " " + " ".join(args) + "\\n")
 def vm(profile):
     return json.loads(read("vm", profile + ".json"))
+def save(state):
+    write(json.dumps(state), "vm", state["name"] + ".json")
+    mirror(state, os.environ["COLIMA_HOME"], os.environ["STUB_VM_PID"])
+{mirror}
 def running(profile):
     return vm(profile)["status"] == "Running"
+if tool == "colima" and args[0] in ("list", "status"):
+    import time
+    time.sleep(30)
+    die("colima: the host agent did not answer")
 if tool == "colima":
     profile = args[args.index("--profile") + 1]
     state = vm(profile)
-    if args[0] == "list":
-        print(json.dumps(state))
-    elif args[0] == "stop":
+    if args[0] == "stop":
         state["status"] = "Stopped"
-        write(json.dumps(state), "vm", profile + ".json")
+        save(state)
     elif args[0] == "start":
         if read("colima-start-fails") is not None:
             die("colima: the VM did not start")
@@ -258,7 +281,7 @@ if tool == "colima":
         if "--cpus" in args:
             state["cpus"] = int(args[args.index("--cpus") + 1])
         state["status"] = "Running"
-        write(json.dumps(state), "vm", profile + ".json")
+        save(state)
         write("", "restarted-" + profile)
         write(datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f000Z"), "started-" + profile)
     else:
@@ -366,9 +389,10 @@ class ColimaSizeRoleTest(unittest.TestCase):
         self.stub = self.work / "stub"
         self.bin = self.work / "bin"
         self.stub.mkdir()
+        self.colima_home = self.work / "colima"
         self.bin.mkdir()
         for tool in ("docker", "colima"):
-            (self.bin / tool).write_text(STUB.format(python=sys.executable))
+            (self.bin / tool).write_text(STUB.replace("{mirror}", MIRROR).replace("{python}", sys.executable))
             (self.bin / tool).chmod(0o755)
         self.write("servers", json.dumps(self.SERVERS))
         for host in (*self.SERVERS, "agent1"):
@@ -385,7 +409,9 @@ class ColimaSizeRoleTest(unittest.TestCase):
         path.write_text(text)
 
     def vm(self, profile: str, cpus: int = 2, memory_gib: int = 4, status: str = "Running") -> None:
-        self.write(f"vm/{profile}.json", listing(profile, cpus, memory_gib, status).strip())
+        record = listing(profile, cpus, memory_gib, status).strip()
+        self.write(f"vm/{profile}.json", record)
+        mirror(json.loads(record), str(self.colima_home), str(os.getpid()))
 
     def size(self, profile: str) -> tuple[int, int, str]:
         state = json.loads((self.stub / "vm" / f"{profile}.json").read_text())
@@ -406,7 +432,8 @@ class ColimaSizeRoleTest(unittest.TestCase):
                 "github_runner_cluster_docker_context": f"colima-{name}",
                 "github_runner_cluster_docker_cli_environment": {"DOCKER_CONTEXT": f"colima-{name}"},
                 "github_runner_cluster_effective_runtime": {"kind": "colima", "colima_profile": name},
-                "github_runner_cluster_runtime_environment": {"DOCKER_CONTEXT": f"colima-{name}", "PATH": f"{self.bin}{os.pathsep}/usr/bin{os.pathsep}/bin"},
+                "github_runner_cluster_runtime_environment": {"DOCKER_CONTEXT": f"colima-{name}", "PATH": f"{self.bin}{os.pathsep}/usr/bin{os.pathsep}/bin", "COLIMA_HOME": str(self.colima_home)},
+                "github_runner_cluster_runtime_colima_home": str(self.colima_home),
             }
             for name in (*self.SERVERS, "agent1")
         }
@@ -419,6 +446,9 @@ class ColimaSizeRoleTest(unittest.TestCase):
             **os.environ,
             "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
             "STUB": str(self.stub),
+            "COLIMA_HOME": str(self.colima_home),
+            # The VM's process while a profile runs: this test's own, which lives as long as the test does.
+            "STUB_VM_PID": str(os.getpid()),
             "ANSIBLE_COLLECTIONS_PATH": str(ROOT / "playbooks" / "collections"),
             "ANSIBLE_LOCALHOST_WARNING": "false",
             "ANSIBLE_INVENTORY_UNPARSED_WARNING": "false",
@@ -452,7 +482,8 @@ class ColimaSizeRoleTest(unittest.TestCase):
         result = self.run_role(limit="server1", github_runner_cluster_colima_memory_gib=4, github_runner_cluster_colima_cpus=2)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.mutating(), [])
-        self.assertEqual(self.calls(), ["colima-server1 colima list --profile server1 --json"])
+        # The size is read from the instance files, so nothing is called at all.
+        self.assertEqual(self.calls(), [])
         self.assertEqual(self.recap(result, "server1")["changed"], 0)
 
     def test_a_server_is_drained_resized_through_colima_and_uncordoned_holding_the_lease(self) -> None:

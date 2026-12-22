@@ -7,6 +7,7 @@ import plistlib
 import re
 import time
 import unittest
+from pathlib import Path
 
 from runtime_autostart_support import UID, RoleFixture
 
@@ -95,9 +96,9 @@ class WedgedRuntimeTest(RoleFixture):
                 self.state("session")
                 if not variables:
                     self.state("context-unknown")
-                result = self.run_role(github_runner_cluster_colima_home="/elsewhere", github_runner_cluster_runtime="colima", **variables)
+                result = self.run_role(github_runner_cluster_colima_home=self.elsewhere, github_runner_cluster_runtime="colima", **variables)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assert_colima_ran_in("/elsewhere")
+                self.assert_colima_ran_in(self.elsewhere)
                 self.assertEqual(self.stops(), [])
 
     def test_a_context_that_cannot_be_read_never_leads_to_a_stop_and_the_report_says_so(self) -> None:
@@ -171,7 +172,8 @@ class WedgedRuntimeTest(RoleFixture):
     def test_a_colima_home_that_is_not_where_the_context_points_never_leads_to_a_stop(self) -> None:
         # The variable names another Colima home than the one the Docker context's socket is in: the probes measured one runtime and a stop would act on another's profile. (A context whose endpoint is no Colima socket at all fails earlier, in the filter that reads the home from it.)
         self.listed_running()
-        result = self.run_role(github_runner_cluster_colima_home="/elsewhere", **self.FAST)
+        self.vm_running(Path(self.elsewhere))
+        result = self.run_role(github_runner_cluster_colima_home=self.elsewhere, **self.FAST)
         self.assert_left_alone(result, "does not point at the socket of the profile")
 
     def test_with_the_stop_switched_off_a_confirmed_wedge_fails_naming_the_switch(self) -> None:
@@ -199,7 +201,8 @@ class WedgedRuntimeTest(RoleFixture):
         self.assertEqual(self.stops(), [])
 
     def test_a_running_runtime_is_neither_listed_nor_stopped(self) -> None:
-        self.state("session", "runtime-up", "colima-listed-running")
+        self.state("session", "runtime-up")
+        self.vm_running()
         result = self.run_role()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.stops(), [])

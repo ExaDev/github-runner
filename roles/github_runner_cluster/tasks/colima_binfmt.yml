@@ -15,7 +15,7 @@
   when: github_runner_cluster_colima_binfmt_arch.stdout | trim == 'x86_64'
   vars:
     github_runner_cluster_colima_binfmt_config_path: >-
-      {{ github_runner_cluster_runtime_colima_home or (ansible_facts['env']['HOME'] ~ '/.colima') }}/{{ github_runner_cluster_effective_runtime.colima_profile }}/colima.yaml
+      {{ github_runner_cluster_runtime_colima_dir }}/{{ github_runner_cluster_effective_runtime.colima_profile }}/colima.yaml
     github_runner_cluster_colima_binfmt_provision:
       mode: after-boot
       script: "{{ github_runner_cluster_colima_i386_binfmt_off }}"

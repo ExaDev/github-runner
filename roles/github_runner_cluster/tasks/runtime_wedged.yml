@@ -1,9 +1,9 @@
 ---
-# Reached on a Colima host whose container runtime did not answer. A profile that Colima lists as stopped is only started (runtime.yml). A profile it lists as running is either booting, slow, or stuck, and a start does nothing for it, so the VM could stay down for ever. This file ends such a VM with colima stop, and only when every one of these holds:
+# Reached on a Colima host whose container runtime did not answer. A profile whose VM is stopped is only started (runtime.yml). One whose VM runs is either booting, slow, or stuck, and a start does nothing for it, so the VM could stay down for ever. This file ends such a VM with colima stop, and only when every one of these holds:
 #
 # 1. github_runner_cluster_runtime_force_stop_wedged is on;
 # 2. docker info still fails on every one of github_runner_cluster_runtime_probe_attempts further tries, each given github_runner_cluster_runtime_probe_timeout seconds (files/run_bounded.pl ends one that has not finished, with TERM and then KILL after github_runner_cluster_runtime_kill_grace seconds, so a program that ignores signals cannot hold the run) and github_runner_cluster_runtime_probe_delay seconds apart, so a host that is only loaded or a dockerd that is restarting answers somewhere in that window and nothing is stopped;
-# 3. a command run in the guest (colima ssh -- true) fails within github_runner_cluster_runtime_probe_timeout seconds, so a guest that works while its Docker daemon does not is left alone;
+# 3. a command run in the guest (colima ssh -- true) fails within github_runner_cluster_runtime_probe_timeout seconds, so a guest that works while its Docker daemon does not is left alone. This probe needs the VM's Lima host agent and stays on colima ssh, since the Docker daemon, the other route into the VM, is what has already failed; a hung agent makes it time out, which counts as a failure;
 # 4. the VM's host agent has been running for more than github_runner_cluster_runtime_boot_grace seconds, read from the elapsed time of the live process the pid file in the profile's Lima instance directory names (and only if the program it runs is Lima's host agent, named by the basename limactl and the argument hostagent), so a VM that is still booting is left alone. A missing file, a dead pid, another program or an unreadable time means the agent's age is unknown and does not count as old, whatever the file's date;
 # 5. the Docker context the probes used can be read and points at the socket of the profile that would be stopped (<colima home>/<profile>/docker.sock), so a failing probe of one runtime never stops another's VM and a context that cannot be read never proves anything.
 #
@@ -11,24 +11,24 @@
 #
 # Needs github_runner_cluster_runtime_environment and github_runner_cluster_runtime_colima_home from runtime.yml; it reads the context's endpoint itself, because a host that names its Colima home may have no context to read.
 
-- name: Read whether Colima lists the profile as running
-  # colima list prints one JSON object per profile, whatever profile is asked for.
+- name: Read whether the profile's VM is running
+  # From the profile's Lima instance files (files/colima_vm.pl, which prints the line `colima list --json` would), not through colima: `colima list` hangs while the VM's Lima host agent does not answer, although the VM runs, and this is the case that has to be read.
   ansible.builtin.command:
-    argv: [colima, list, --json]
-  environment: "{{ github_runner_cluster_runtime_environment }}"
-  register: github_runner_cluster_runtime_colima_list
+    argv: [perl, -e, "{{ lookup('ansible.builtin.file', 'colima_vm.pl') }}", "{{ github_runner_cluster_effective_runtime.colima_profile }}"]
+  environment: "{{ github_runner_cluster_runtime_environment | combine({'COLIMA_HOME': github_runner_cluster_runtime_colima_dir}) }}"
+  register: github_runner_cluster_runtime_colima_vm
   changed_when: false
   check_mode: false
 
-- name: Note whether the profile is listed as running
+- name: Note whether the profile's VM is running
   ansible.builtin.set_fact:
-    github_runner_cluster_runtime_listed_running: >-
-      {{ github_runner_cluster_runtime_colima_list.stdout_lines | map('from_json')
+    github_runner_cluster_runtime_vm_running: >-
+      {{ github_runner_cluster_runtime_colima_vm.stdout_lines | map('from_json')
          | selectattr('name', 'equalto', github_runner_cluster_effective_runtime.colima_profile)
          | selectattr('status', 'equalto', 'Running') | list | length > 0 }}
 
-- name: Look into a profile that is listed as running
-  when: github_runner_cluster_runtime_listed_running | bool
+- name: Look into a profile whose VM is running
+  when: github_runner_cluster_runtime_vm_running | bool
   block:
     - name: Ask the Docker daemon again, a bounded number of times
       # files/run_bounded.pl bounds each try: macOS has no timeout command, docker info has no timeout of its own, and a timer set before exec does not stop a Go program (docker, colima), which ignores SIGALRM.
@@ -113,7 +113,7 @@
           # Colima keeps one Lima instance per profile under <colima home>/_lima: colima for the default profile, colima-<profile> for another.
           ansible.builtin.slurp:
             src: >-
-              {{ (github_runner_cluster_runtime_colima_home if github_runner_cluster_runtime_colima_home | length > 0 else ansible_facts['env']['HOME'] ~ '/.colima')
+              {{ github_runner_cluster_runtime_colima_dir
               ~ '/_lima/' ~ ('colima' if github_runner_cluster_effective_runtime.colima_profile == 'default' else 'colima-' ~ github_runner_cluster_effective_runtime.colima_profile)
               ~ '/ha.pid' }}
           register: github_runner_cluster_runtime_agent_pid
@@ -145,7 +145,7 @@
             github_runner_cluster_runtime_context_socket_ok: >-
               {{ github_runner_cluster_runtime_context_endpoint.rc == 0
                  and github_runner_cluster_runtime_context_endpoint.stdout | trim
-                 == 'unix://' ~ (github_runner_cluster_runtime_colima_home if github_runner_cluster_runtime_colima_home | length > 0 else ansible_facts['env']['HOME'] ~ '/.colima')
+                 == 'unix://' ~ github_runner_cluster_runtime_colima_dir
                     ~ '/' ~ github_runner_cluster_effective_runtime.colima_profile ~ '/docker.sock' }}
 
         - name: Decide whether the VM is wedged
@@ -155,7 +155,7 @@
                  and github_runner_cluster_runtime_agent_age | int > github_runner_cluster_runtime_boot_grace | int
                  and github_runner_cluster_runtime_context_socket_ok | bool }}
             github_runner_cluster_runtime_wedged_report: >-
-              Colima lists profile {{ github_runner_cluster_effective_runtime.colima_profile }} as running, but docker info failed on {{ github_runner_cluster_runtime_probe_attempts }} tries
+              The VM of Colima profile {{ github_runner_cluster_effective_runtime.colima_profile }} is running, but docker info failed on {{ github_runner_cluster_runtime_probe_attempts }} tries
               {{ github_runner_cluster_runtime_probe_delay }} seconds apart; a command in the guest {{ 'failed' if github_runner_cluster_runtime_guest.rc != 0 else 'succeeded' }};
               the VM's host agent has been running {{ 'for more than ' ~ github_runner_cluster_runtime_boot_grace ~ ' seconds' if github_runner_cluster_runtime_agent_age | int > github_runner_cluster_runtime_boot_grace | int
               else ('for less than ' ~ github_runner_cluster_runtime_boot_grace ~ ' seconds' if github_runner_cluster_runtime_agent_age | int >= 0 else 'for a time that could not be read') }};
