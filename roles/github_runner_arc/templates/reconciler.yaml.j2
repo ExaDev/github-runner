@@ -1,0 +1,141 @@
+{# The in-cluster reconciler (see tasks/install_reconciler.yml, scripts/reconcile.sh and docs/reconciler.md): its ServiceAccount, the binding to cluster-admin (which also covers reading and patching its status ConfigMap), and the CronJob. The namespace is ensured, and the ConfigMap created, separately, since applying an empty ConfigMap again would wipe the recorded status. #}
+{% set name = 'reconciler' %}
+{% set labels = {'app.kubernetes.io/name': name, 'app.kubernetes.io/part-of': 'github-runner'} %}
+{% set namespace = github_runner_arc_platform_namespace %}
+{% set git_dir = '/var/run/reconciler-git' %}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ name | to_json }}
+  namespace: {{ namespace | to_json }}
+  labels: {{ labels | to_json }}
+---
+{# cluster-admin, because the playbook it runs installs CRDs, ClusterRoles, ClusterRoleBindings, PriorityClasses, namespaces, Helm releases across namespaces and node labels and taints: no narrower role covers the ARC role's own work. #}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: github-runner-reconciler
+  labels: {{ labels | to_json }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ name | to_json }}
+    namespace: {{ namespace | to_json }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-admin
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ name | to_json }}
+  namespace: {{ namespace | to_json }}
+  labels: {{ labels | to_json }}
+spec:
+  schedule: {{ github_runner_arc_reconciler_schedule | to_json }}
+  # Never two passes at once: a pass still applying when the next is due makes that one skip its slot.
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      # A failed pass is not retried within its Job: the failure is recorded and visible, and the next scheduled pass tries the commit again.
+      backoffLimit: 0
+      activeDeadlineSeconds: {{ github_runner_arc_reconciler_deadline_seconds | int }}
+      template:
+        metadata:
+          labels: {{ labels | to_json }}
+        spec:
+          serviceAccountName: {{ name | to_json }}
+          restartPolicy: Never
+          priorityClassName: {{ github_runner_arc_platform_priority_class_name | to_json }}
+{% if github_runner_arc_platform_node_selector | length > 0 %}
+          nodeSelector: {{ github_runner_arc_platform_node_selector | to_json }}
+{% endif %}
+          # Off the etcd voters where another node can take it: a pass downloads collections and runs Ansible, which a voter's etcd should not compete with. Preferred rather than required, so a cluster of voters alone still reconciles.
+          affinity:
+            nodeAffinity:
+              preferredDuringSchedulingIgnoredDuringExecution:
+                - weight: 100
+                  preference:
+                    matchExpressions:
+                      - key: node-role.kubernetes.io/etcd
+                        operator: DoesNotExist
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            # Makes the mounted Secrets readable by that group, and by nobody else.
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: reconcile
+              image: {{ github_runner_arc_reconciler_image | to_json }}
+              env:
+                - name: RECONCILE_REPOSITORY
+                  value: {{ github_runner_arc_reconciler_repository | to_json }}
+                - name: RECONCILE_BRANCH
+                  value: {{ github_runner_arc_reconciler_branch | to_json }}
+                - name: RECONCILE_PLAYBOOK
+                  value: {{ github_runner_arc_reconciler_playbook | to_json }}
+                - name: RECONCILE_REQUIREMENTS
+                  value: {{ github_runner_arc_reconciler_requirements | to_json }}
+                - name: RECONCILE_LIMIT
+                  value: {{ github_runner_arc_reconciler_limit | to_json }}
+                - name: RECONCILE_INVENTORY
+                  value: {{ github_runner_arc_reconciler_inventory | to_json }}
+                - name: RECONCILE_RESYNC_SECONDS
+                  value: {{ github_runner_arc_reconciler_resync_seconds | string | to_json }}
+                - name: RECONCILE_CHECK_MODE
+                  value: {{ github_runner_arc_reconciler_check_mode | bool | lower | to_json }}
+                - name: RECONCILE_NAMESPACE
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.namespace
+                - name: RECONCILE_STATUS_CONFIGMAP
+                  value: {{ github_runner_arc_reconciler_status_configmap | to_json }}
+                - name: RECONCILE_GIT_KEY_DIR
+                  value: {{ git_dir | to_json }}
+                # The 1Password adapter's service-account route: op reads the token from the environment, with no desktop app and no prompt.
+                - name: OP_SERVICE_ACCOUNT_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ github_runner_arc_reconciler_op_secret | to_json }}
+                      key: token
+                # The checkout, the collections, Ansible's own files and the adapter's read cache all go to the pod's scratch volume, so nothing outlives the pass.
+                - name: HOME
+                  value: /tmp
+                - name: TMPDIR
+                  value: /tmp
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 256Mi
+                limits:
+                  cpu: "1"
+                  memory: 1Gi
+              volumeMounts:
+                - name: git
+                  mountPath: {{ git_dir | to_json }}
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: git
+              secret:
+                secretName: {{ github_runner_arc_reconciler_git_secret | to_json }}
+                # A repository readable without a key needs no Secret.
+                optional: true
+                # 0440: owner and group read; the script copies the key to a file only its user can read, which ssh requires.
+                defaultMode: 288
+            - name: tmp
+              # On disk rather than in memory: the checkout and the collections are larger than a pass's memory should hold.
+              emptyDir:
+                sizeLimit: 2Gi

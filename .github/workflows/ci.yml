@@ -356,9 +356,30 @@ jobs:
         # The tools and files the pods need, the jq modules under the image's own jq, the probe's check mode through the regrade core the image carries, and one pass of the controller against a kubectl that answers an empty cluster. Nothing reaches a cluster.
         run: tests/fleet_role/image-smoke.sh fleet-role:ci
 
+  reconciler-image:
+    name: Reconciler image build
+    needs: verified
+    if: ${{ !cancelled() && needs.verified.outputs.skip != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v3
+      # Built and not pushed, from the same Dockerfile and context the release workflow builds it from, so a package that will not install or a checksum that no longer matches fails the pull request and not the release.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: reconciler/Dockerfile
+          push: false
+          load: true
+          tags: reconciler:ci
+      - name: Run what the pods run
+        # The tools the playbook needs on its control node, and one pass of scripts/reconcile.sh from the image against stand-ins for git and kubectl. Nothing reaches a cluster or a repository.
+        run: tests/reconciler/image-smoke.sh reconciler:ci
+
   required-checks:
     name: Required Checks
-    needs: [shellcheck, actionlint, yamllint, hadolint, ansible-syntax-check, unit-test-plan, unit-tests, unit-test-timings, ansible-lint, collection-build, commitlint, fleet-role-image]
+    needs: [shellcheck, actionlint, yamllint, hadolint, ansible-syntax-check, unit-test-plan, unit-tests, unit-test-timings, ansible-lint, collection-build, commitlint, fleet-role-image, reconciler-image]
     # Always runs, even if a dependency failed or was skipped, so it can report that failure itself rather than being skipped - a required check that's silently absent blocks a PR indefinitely instead of failing it visibly.
     if: always()
     runs-on: ubuntu-latest

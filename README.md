@@ -19,7 +19,7 @@ Prerequisites on the host: Docker (or Colima) with the Compose plugin, any relea
    - `RUNNER_IMAGE`, and either `RUNNER_VALUES_FILE` (a Helm values template) or `RUNNER_MAX_RUNNERS` (the ARC role's own template with that many runners at most).
    - `GHCR_PULL_USERNAME`, `GHCR_PULL_TOKEN`: a registry credential, such as a GHCR personal access token with `read:packages` scope, to pull the runner image and the fleet-health platform's own images.
    - `HEARTBEAT_GH_TOKEN`, `HEARTBEAT_GIST_ID`: see [Heartbeat](docs/heartbeat.md) below.
-3. **Build and push the runner images.** A fleet spanning both `arm64` and `amd64` hosts needs a real multi-arch push, not a plain `docker build`: `docker buildx build --platform linux/arm64,linux/amd64 --push -t ghcr.io/exadev/github-runner:latest .` for the main runner image (see [Build, test, and smoke-test](docs/build-and-test.md) for why this is currently the only working path, not just a manual fallback), plus the same for each of the fleet's other images (`heartbeat`, `autoscaler`, `pull-secret-renewer`, `node-recovery` and `fleet-role`; [Build, test, and smoke-test](docs/build-and-test.md) gives each command): they run as in-cluster pods that can land on either architecture, so each needs pulling from either too.
+3. **Build and push the runner images.** A fleet spanning both `arm64` and `amd64` hosts needs a real multi-arch push, not a plain `docker build`: `docker buildx build --platform linux/arm64,linux/amd64 --push -t ghcr.io/exadev/github-runner:latest .` for the main runner image (see [Build, test, and smoke-test](docs/build-and-test.md) for why this is currently the only working path, not just a manual fallback), plus the same for each of the fleet's other images (`heartbeat`, `autoscaler`, `pull-secret-renewer`, `node-recovery`, `fleet-role` and `reconciler`; [Build, test, and smoke-test](docs/build-and-test.md) gives each command): they run as in-cluster pods that can land on either architecture, so each needs pulling from either too.
 4. **Bootstrap everything:**
    ```bash
    ./bootstrap.sh
@@ -54,6 +54,7 @@ ARC's `gha-runner-scale-set` on a k3s cluster (embedded-etcd HA across three `se
 - [Autoscaler](docs/autoscaler.md): the combined `maxRunners` ceiling, pressure handling, dry-run default, Helm upgrades of scale sets.
 - [Node recovery](docs/node-recovery.md): what happens when a node's host stops, pruning, the recovery image.
 - [Role controller and voter swap](docs/role-controller.md): the probe, fitness rules, regrading, the swap procedure and its status.
+- [In-cluster reconciler](docs/reconciler.md): deploying the ARC half from inside the cluster on a merge to the fleet's repository, off by default.
 
 ## Conventions
 
@@ -97,7 +98,7 @@ Each entry is a trap with a diagnosis and fix in [docs/non-obvious-behaviour.md]
 
 ## References
 
-Further detail lives in `docs/`: [ansible.md](docs/ansible.md) (roles, server election, profiles, host prerequisites, Unraid, capabilities, registry cache), [build-and-test.md](docs/build-and-test.md) (builds, smoke tests, canaries, lint), [releases.md](docs/releases.md) (release steps and the deploy key), [architecture.md](docs/architecture.md) (design and Tailscale), [heartbeat.md](docs/heartbeat.md) (health gist and alerts), [autoscaler.md](docs/autoscaler.md), [node-recovery.md](docs/node-recovery.md), [role-controller.md](docs/role-controller.md) (voter regrading and swap), [non-obvious-behaviour.md](docs/non-obvious-behaviour.md) (read when a cluster, mesh or etcd symptom is odd). Each role also has its own README under `roles/`.
+Further detail lives in `docs/`: [ansible.md](docs/ansible.md) (roles, server election, profiles, host prerequisites, Unraid, capabilities, registry cache), [build-and-test.md](docs/build-and-test.md) (builds, smoke tests, canaries, lint), [releases.md](docs/releases.md) (release steps and the deploy key), [architecture.md](docs/architecture.md) (design and Tailscale), [heartbeat.md](docs/heartbeat.md) (health gist and alerts), [autoscaler.md](docs/autoscaler.md), [node-recovery.md](docs/node-recovery.md), [role-controller.md](docs/role-controller.md) (voter regrading and swap), [reconciler.md](docs/reconciler.md) (the in-cluster deploy), [non-obvious-behaviour.md](docs/non-obvious-behaviour.md) (read when a cluster, mesh or etcd symptom is odd). Each role also has its own README under `roles/`.
 
 - [`ExaDev/runner-fallback-action`](https://github.com/ExaDev/runner-fallback-action) — reads the heartbeat gist; its `docs/spec.md` documents the routing algorithm.
 - [`actions/actions-runner-controller`](https://github.com/actions/actions-runner-controller) — upstream ARC project.

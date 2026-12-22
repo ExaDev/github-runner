@@ -489,6 +489,71 @@ argument_specs:
         type: str
         default: /var/lib/rancher/k3s/fleet-role-probe
         description: The directory on the node, on the filesystem k3s keeps its data on, where the probe takes its fdatasync reading.
+      github_runner_arc_reconciler_enabled:
+        type: bool
+        default: false
+        description:
+          - Install the in-cluster reconciler, a CronJob in the platform namespace that runs the fleet repository's playbook through a ServiceAccount bound to cluster-admin whenever the watched branch's commit changes or the resync interval passes. See docs/reconciler.md.
+          - false removes the CronJob, its ServiceAccount, its binding and its status ConfigMap, but never the two Secrets a person created for it.
+      github_runner_arc_reconciler_image:
+        type: str
+        description: Image the reconciler runs, pulled without a pull Secret.
+      github_runner_arc_reconciler_repository:
+        type: str
+        default: ""
+        description: The git URL of the fleet's inventory repository. Required when the reconciler is enabled.
+      github_runner_arc_reconciler_branch:
+        type: str
+        default: main
+        description: The only branch the reconciler fetches and applies.
+      github_runner_arc_reconciler_playbook:
+        type: str
+        default: arc.yml
+        description: The playbook in the repository that a pass runs.
+      github_runner_arc_reconciler_requirements:
+        type: str
+        default: requirements.yml
+        description: The collection requirements file in the repository that a pass installs from.
+      github_runner_arc_reconciler_limit:
+        type: str
+        default: ""
+        description: The inventory host the play runs as, over a local connection inside the pod. Required when the reconciler is enabled.
+      github_runner_arc_reconciler_inventory:
+        type: str
+        default: ""
+        description: The inventory in the repository; empty lets the repository's ansible.cfg decide.
+      github_runner_arc_reconciler_schedule:
+        type: str
+        default: "*/5 * * * *"
+        description: The CronJob's schedule, how often a pass looks for a new commit.
+      github_runner_arc_reconciler_resync_seconds:
+        type: int
+        default: 3600
+        description: How long an applied commit stands before a pass applies it again to correct drift.
+      github_runner_arc_reconciler_check_mode:
+        type: bool
+        default: true
+        description: true runs the playbook with --check, so the reconciler only reports what it would change.
+      github_runner_arc_reconciler_op_secret:
+        type: str
+        default: github-runner-reconciler-op
+        description: The Secret holding the 1Password service-account token under the key token, created by a person.
+      github_runner_arc_reconciler_git_secret:
+        type: str
+        default: github-runner-reconciler-git
+        description: The Secret holding the repository's read-only deploy key under ssh-privatekey and known_hosts, created by a person; optional for a repository readable without one.
+      github_runner_arc_reconciler_status_configmap:
+        type: str
+        default: reconciler-status
+        description: The ConfigMap each pass records its commit, mode and result in.
+      github_runner_arc_reconciler_deadline_seconds:
+        type: int
+        default: 3600
+        description: How long one pass may run before it is stopped.
+      github_runner_arc_reconciler_running:
+        type: bool
+        default: false
+        description: Set only by the reconciler on the run it starts, so that run leaves the reconciler as it is. Never set it in an inventory.
       github_runner_arc_runner_reaper_enabled:
         type: bool
         default: false
