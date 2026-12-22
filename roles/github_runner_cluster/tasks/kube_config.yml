@@ -1,0 +1,69 @@
+---
+# Points the connecting user's default kubeconfig (github_runner_cluster_kube_config_path, ~/.kube/config) at the admin kubeconfig the kubeconfig-mirror service keeps on a Compose server (github_runner_cluster_kubeconfig_path), so that a plain `kubectl` on the host reaches the cluster instead of falling back to localhost:8080. A symlink, not a copy, so it follows every kubeconfig the mirror publishes. The role owns the path only while it is absent or already that symlink: a regular file or a symlink to anything else is the user's own, left as it is with a warning naming it. On a host whose node is an agent, which has no mirror and so no kubeconfig of its own, the role's own symlink is removed (it would name a server that no longer runs there) and anything else is left alone. Included by tasks/main.yml for a Compose node only; a native server's admin kubeconfig is root's alone (templates/native/server.yaml.j2).
+
+- name: Read what the default kubeconfig path holds now
+  ansible.builtin.stat:
+    path: "{{ github_runner_cluster_kube_config_path }}"
+    follow: false
+    get_checksum: false
+  register: github_runner_cluster_kube_config_stat
+  when: github_runner_cluster_kube_config_link | bool
+
+- name: Work out whether the default kubeconfig path is the role's to manage
+  # lnk_target is the link's own text, which the role wrote; lnk_source is that path resolved, which differs from it wherever a directory on the way is itself a symlink (/var to /private/var on macOS).
+  ansible.builtin.set_fact:
+    github_runner_cluster_kube_config_owned: >-
+      {{ not github_runner_cluster_kube_config_stat.stat.exists
+         or (github_runner_cluster_kube_config_stat.stat.islnk
+             and github_runner_cluster_kube_config_stat.stat.lnk_target == github_runner_cluster_kubeconfig_path) }}
+  when: github_runner_cluster_kube_config_link | bool
+
+- name: Link the default kubeconfig path to the cluster's kubeconfig on a server
+  when:
+    - github_runner_cluster_kube_config_link | bool
+    - github_runner_cluster_docker_role == "server"
+  block:
+    - name: Read whether the default kubeconfig's directory exists
+      ansible.builtin.stat:
+        path: "{{ github_runner_cluster_kube_config_path | dirname }}"
+      register: github_runner_cluster_kube_config_dir_stat
+      when: github_runner_cluster_kube_config_owned | bool
+
+    - name: Create the default kubeconfig's directory, the connecting user's alone
+      # Only when it is absent, so a directory the user already has keeps its own mode.
+      ansible.builtin.file:
+        path: "{{ github_runner_cluster_kube_config_path | dirname }}"
+        state: directory
+        mode: "0700"
+      when:
+        - github_runner_cluster_kube_config_owned | bool
+        - not github_runner_cluster_kube_config_dir_stat.stat.exists
+
+    - name: Link the default kubeconfig path to the cluster's kubeconfig
+      # force, so that the link is made even before the mirror has written its first copy. It would also replace a regular file, which is why the stat above decides whether the path is the role's: this task runs only when the path is absent or already this link.
+      ansible.builtin.file:
+        src: "{{ github_runner_cluster_kubeconfig_path }}"
+        dest: "{{ github_runner_cluster_kube_config_path }}"
+        state: link
+        force: true
+      when: github_runner_cluster_kube_config_owned | bool
+
+    - name: Warn that the default kubeconfig path is the user's own and is left as it is
+      ansible.builtin.debug:
+        msg: >-
+          Warning: {{ github_runner_cluster_kube_config_path }} on {{ inventory_hostname }} is
+          {{ ('a symlink to ' ~ github_runner_cluster_kube_config_stat.stat.lnk_target) if github_runner_cluster_kube_config_stat.stat.islnk else 'not a symlink' }},
+          not a symlink to {{ github_runner_cluster_kubeconfig_path }}, so the role leaves it as it is and a plain kubectl
+          there does not use the cluster's kubeconfig. Remove it, or point KUBECONFIG at {{ github_runner_cluster_kubeconfig_path }},
+          to use the cluster's; set github_runner_cluster_kube_config_link false to silence this.
+      when: not github_runner_cluster_kube_config_owned | bool
+
+- name: Remove the role's own link from an agent, which has no kubeconfig of its own
+  ansible.builtin.file:
+    path: "{{ github_runner_cluster_kube_config_path }}"
+    state: absent
+  when:
+    - github_runner_cluster_kube_config_link | bool
+    - github_runner_cluster_docker_role == "agent"
+    - github_runner_cluster_kube_config_stat.stat.islnk | default(false)
+    - github_runner_cluster_kube_config_stat.stat.lnk_target == github_runner_cluster_kubeconfig_path

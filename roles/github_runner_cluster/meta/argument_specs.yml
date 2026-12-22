@@ -24,6 +24,13 @@ argument_specs:
         type: str
         default: 300m
         description: The CPU, in millicores (for example 300m), a Compose server's kubelet keeps out of the node's allocatable for k3s (--kubelet-arg=kube-reserved=cpu=<this>), so the scheduler does not promise pods the CPU the weight gives k3s first. Empty passes no reservation. The default is the most CPU k3s's resource profiling measured a server with a workload using.
+      github_runner_cluster_kube_config_link:
+        type: bool
+        default: true
+        description: Whether a Compose server's connecting user gets ~/.kube/config (github_runner_cluster_kube_config_path) as a symlink to the cluster's kubeconfig (github_runner_cluster_kubeconfig_path), so that a plain kubectl on the host reaches the cluster. The link is made only where the path is absent or already that link; a regular file or another symlink is left as it is, with a warning naming it. An agent has its own link removed and nothing else. false leaves the path alone on every host.
+      github_runner_cluster_kube_config_path:
+        type: str
+        description: The connecting user's default kubeconfig that github_runner_cluster_kube_config_link manages, ~/.kube/config in the target's home by default.
       github_runner_cluster_native_start:
         type: bool
         default: true
