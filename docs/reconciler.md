@@ -1,20 +1,47 @@
 # In-cluster reconciler
 
-The reconciler deploys a fleet's ARC half (`playbooks/arc.yml`: the controller, the scale sets, the fleet-health platform) from inside the cluster, so a merge to the fleet's inventory repository deploys without an operator running Ansible from a control node. It is a CronJob in the platform namespace that runs `scripts/reconcile.sh` from the `ghcr.io/exadev/github-runner-reconciler` image; the ARC role installs it when `github_runner_arc_reconciler_enabled` is true, and it is off by default. The design, its failure cases and the options it was chosen over are in [#338](https://github.com/ExaDev/github-runner/issues/338).
+The reconciler deploys a fleet's ARC half (`playbooks/arc.yml`: the controller, the scale sets and the fleet-health platform) from inside the cluster. A merge to the fleet's inventory repository (the repository holding its inventory, `host_vars` and Helm values, which installs this collection) then deploys without anyone running Ansible from a control machine. It is a CronJob named `reconciler` in the platform namespace (`github_runner_arc_platform_namespace`, default `github-runner-platform`), running `scripts/reconcile.sh` from the `ghcr.io/exadev/github-runner-reconciler` image, which every release of this collection builds and publishes. The ARC role installs it when `github_runner_arc_reconciler_enabled` is true; it is off by default. The design, its failure cases and the options it was chosen over are in [#338](https://github.com/ExaDev/github-runner/issues/338).
+
+The host half (`github_runner_cluster`: Compose files, the Colima VM, k3s, Tailscale) is not covered: a pod cannot apply it, so it stays an operator's run of `playbooks/site.yml`.
 
 ## What a pass does
 
 1. Fetches `github_runner_arc_reconciler_branch` of `github_runner_arc_reconciler_repository`, and only that branch, never a pull request's head.
-2. Reads the last attempt from the `reconciler-status` ConfigMap and stops if that attempt applied the same commit in the same mode successfully less than `github_runner_arc_reconciler_resync_seconds` ago. A changed commit, a failed attempt, a change of mode or the resync interval runs the playbook again, so drift is corrected at least once per interval.
+2. Reads the last attempt from its status ConfigMap and stops if that attempt applied the same commit in the same mode successfully less than `github_runner_arc_reconciler_resync_seconds` ago. A new commit, a failed attempt, a change of mode or the end of the resync interval runs the playbook again, so drift is corrected at least once per interval.
 3. Installs the collections the repository's requirements file pins, into the pod's scratch volume.
-4. Runs the playbook with `--limit` on `github_runner_arc_reconciler_limit`, the inventory host whose variables carry the orgs and the platform, over a local connection, with `github_runner_arc_kubeconfig_path` empty, so every `kubernetes.core` task, every `helm` call and the `/readyz` wait use the pod's ServiceAccount. With `github_runner_arc_reconciler_check_mode` true (the default) it runs with `--check` and changes nothing.
-5. Records the commit, the mode, the result, the playbook, the host and the times in the ConfigMap's `status.json`, and fails the Job when the fetch or the playbook failed.
+4. Runs the playbook with `--limit` on `github_runner_arc_reconciler_limit`, over a local connection inside the pod, with `github_runner_arc_kubeconfig_path` empty, so every Kubernetes call uses the pod's ServiceAccount. While `github_runner_arc_reconciler_check_mode` is true (the default) it runs with `--check` and changes nothing.
+5. Records the attempt in the ConfigMap's `status.json` and fails the Job when the fetch or the playbook failed.
 
-Read the last attempt with `kubectl -n github-runner-platform get configmap reconciler-status -o jsonpath='{.data.status\.json}'`, and a pass's output with `kubectl -n github-runner-platform logs job/<job>`.
+## Settings
 
-## The reconciler never updates itself
+Set these in the variables of the inventory host that installs ARC (the host `arc.yml` runs as, usually `host_vars/<host>.yml` in the fleet repository):
 
-A run the reconciler started sets `github_runner_arc_reconciler_running`, and the role then skips `tasks/install_reconciler.yml`, so a pass can never replace its own image or settings with ones that stop it, or remove itself. Its image and settings change only through an operator run of the playbook, which also serves as the break-glass path when the reconciler is broken: any k3s server host holds an admin kubeconfig and can run `arc.yml` against it.
+| Variable | Default | Meaning |
+|---|---|---|
+| `github_runner_arc_reconciler_enabled` | `false` | Install the reconciler; `false` removes the CronJob, its ServiceAccount and binding, and its status ConfigMap (never the two Secrets below). |
+| `github_runner_arc_reconciler_repository` | (none, required) | The fleet repository's git URL: the ssh form (`git@github.com:<owner>/<repo>.git`) when a deploy key is used. |
+| `github_runner_arc_reconciler_limit` | (none, required) | The inventory host the play runs as: this same host's inventory name, so its orgs and platform variables apply. |
+| `github_runner_arc_reconciler_branch` | `main` | The only branch fetched and applied. |
+| `github_runner_arc_reconciler_playbook` | `arc.yml` | The playbook in the repository a pass runs. |
+| `github_runner_arc_reconciler_requirements` | `requirements.yml` | The requirements file in the repository a pass installs collections from. It must pin a release of this collection that includes the reconciler. |
+| `github_runner_arc_reconciler_inventory` | empty | The inventory in the repository; empty lets the repository's `ansible.cfg` decide. |
+| `github_runner_arc_reconciler_check_mode` | `true` | Run with `--check`, reporting only. |
+| `github_runner_arc_reconciler_schedule` | `*/5 * * * *` | How often a pass looks for a new commit. |
+| `github_runner_arc_reconciler_resync_seconds` | `3600` | How long an applied commit stands before it is applied again. |
+| `github_runner_arc_reconciler_deadline_seconds` | `3600` | How long one pass may run before it is stopped. |
+| `github_runner_arc_reconciler_op_secret` | `github-runner-reconciler-op` | The Secret holding the 1Password token. |
+| `github_runner_arc_reconciler_git_secret` | `github-runner-reconciler-git` | The Secret holding the deploy key. |
+| `github_runner_arc_reconciler_status_configmap` | `reconciler-status` | Where each attempt is recorded. |
+| `github_runner_arc_reconciler_image` | this release's image | The image the CronJob runs. |
+
+`github_runner_arc_reconciler_running` is internal: the reconciler sets it on the run it starts, and the role refuses it anywhere else.
+
+```yaml
+# host_vars/<host>.yml in the fleet repository
+github_runner_arc_reconciler_enabled: true
+github_runner_arc_reconciler_repository: git@github.com:example/fleet.git
+github_runner_arc_reconciler_limit: <host>
+```
 
 ## Who can change the cluster
 
@@ -22,26 +49,52 @@ The ServiceAccount is bound to `cluster-admin`: the ARC role installs CRDs, Clus
 
 ## Secrets
 
-The 1Password adapter (`roles/github_runner_secrets_onepassword`) uses `OP_SERVICE_ACCOUNT_TOKEN` when it is set, with no desktop app and no prompt; the CronJob sets it from a Secret, so the playbook reads its secrets exactly as on an operator's machine. The ARC half only reads, so the service account needs read access only, to a vault holding only the fleet's items. Its read cache lives in the pod's scratch volume and goes with the pod.
+The 1Password adapter (`roles/github_runner_secrets_onepassword`, whose README covers service accounts) uses `OP_SERVICE_ACCOUNT_TOKEN` when it is set, with no desktop app and no prompt; the CronJob sets it from a Secret, so the playbook reads its secrets exactly as on an operator's machine. The ARC half only reads, so the service account needs read access only, to a vault holding only the fleet's items ([1Password: service accounts](https://developer.1password.com/docs/service-accounts/get-started/)). Its read cache lives in the pod's scratch volume and goes with the pod.
 
-The role never writes the two Secrets the reconciler reads, and never removes them; a person creates them once in the platform namespace:
+The role never writes the two Secrets and never removes them. A person creates them once, in the platform namespace, under the names the two settings above give (shown here with their defaults):
 
 ```bash
-# A 1Password service-account token, read-only on the fleet's vault, from a file only you can read.
+kubectl create namespace github-runner-platform --dry-run=client -o yaml | kubectl apply -f -
+# The 1Password service-account token, from a file only you can read.
 kubectl -n github-runner-platform create secret generic github-runner-reconciler-op --from-file=token=<token file>
-# A read-only deploy key on the fleet repository, and GitHub's host keys (ssh-keyscan github.com, checked against GitHub's published fingerprints).
-kubectl -n github-runner-platform create secret generic github-runner-reconciler-git --from-file=ssh-privatekey=<key file> --from-file=known_hosts=<known_hosts file>
+# A read-only deploy key added to the fleet repository (Settings > Deploy keys, write access off), and GitHub's host keys.
+ssh-keyscan github.com > known_hosts   # compare with https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints
+kubectl -n github-runner-platform create secret generic github-runner-reconciler-git --from-file=ssh-privatekey=<key file> --from-file=known_hosts=known_hosts
 ```
 
-The deploy-key Secret is optional: a repository that can be fetched without a key needs none.
+The deploy-key Secret is optional: a repository that can be fetched without a key needs none, and its URL is then the https one.
 
 ## Turning it on
 
-1. Create the two Secrets.
-2. In the inventory host's variables, set `github_runner_arc_reconciler_enabled: true`, `github_runner_arc_reconciler_repository` (the ssh URL) and `github_runner_arc_reconciler_limit` (that host's inventory name), leaving `github_runner_arc_reconciler_check_mode` true, and run the playbook once from an operator machine.
-3. Read the first pass's status and log: it should have run the current commit with `--check` and succeeded, and its planned changes should match an operator's own `--check`.
-4. Set `github_runner_arc_reconciler_check_mode: false`, merge, and run the playbook once more from an operator machine (the reconciler does not change its own settings). From then on a merge deploys.
+1. Pin a release of this collection that includes the reconciler in the fleet repository's requirements file.
+2. Create the namespace and the two Secrets (above).
+3. Add the settings above to the host's variables, leaving check mode on, and run `arc.yml` once from an operator machine, the same way the fleet runs it today. This run installs the CronJob.
+4. Start a first pass now rather than waiting for the schedule, then read its log and status:
+   ```bash
+   kubectl -n github-runner-platform create job --from=cronjob/reconciler reconciler-first
+   kubectl -n github-runner-platform logs -f job/reconciler-first
+   kubectl -n github-runner-platform get configmap reconciler-status -o jsonpath='{.data.status\.json}'
+   ```
+   A good first pass ends with `"result":"succeeded","check_mode":true` and the commit at the tip of the branch, and the changes its log plans match an operator's own `arc.yml --check`.
+5. Set `github_runner_arc_reconciler_check_mode: false`, merge, and run `arc.yml` once more from an operator machine. This last manual run is needed because the reconciler never changes its own settings (next section). From then on a merge deploys.
+
+Scheduled passes are Jobs named `reconciler-` followed by a number the CronJob derives from the scheduled time; `kubectl -n github-runner-platform get jobs` lists them, newest last. A pass that found nothing to do logs `already applied` and records nothing.
+
+## The reconciler never updates itself
+
+A run the reconciler started sets `github_runner_arc_reconciler_running`, and the role then skips the reconciler's own install, so a pass can never replace its own image or settings with ones that stop it, or remove itself. Its image, schedule, mode and other settings change only through an operator run of `arc.yml`.
+
+## When it is broken
+
+A failed pass changes only what it reached; the releases it did not reach stay as they were. Its Job fails, and the status records `"result":"failed"` (or `fetch-failed` when the repository could not be fetched) with the commit. Then:
+
+1. Suspend it, so it does not keep retrying while you work: `kubectl -n github-runner-platform patch cronjob reconciler -p '{"spec":{"suspend":true}}'`.
+2. Read the failed Job's log. A bad commit is rolled back by reverting it on the branch. A broken reconciler (image, Secrets, settings) is fixed in the host's variables or the Secrets.
+3. Run `arc.yml` from an operator machine. Any k3s server host holds an admin kubeconfig and can run it, so this does not depend on one particular machine. This run also reinstalls the CronJob from the current settings.
+4. Resume it: `kubectl -n github-runner-platform patch cronjob reconciler -p '{"spec":{"suspend":false}}'`. The role's own apply leaves `suspend` as it found it.
+
+Run `arc.yml` by hand only with the CronJob suspended: `concurrencyPolicy: Forbid` keeps two passes apart, but not a pass and a manual run.
 
 ## Placement
 
-The CronJob takes the platform's node selector and PriorityClass, like the platform's other workloads, and prefers a node without k3s's etcd label, so a pass does not compete with a voter's etcd where another node can take it. `concurrencyPolicy: Forbid` keeps two passes from overlapping; an operator run at the same time as a pass is not excluded, so pause the CronJob (`kubectl -n github-runner-platform patch cronjob reconciler -p '{"spec":{"suspend":true}}'`) while running one by hand.
+The CronJob takes the platform's node selector (`github_runner_arc_node_label_key`) and PriorityClass, like the platform's other workloads, and prefers a node without k3s's etcd label, so a pass does not compete with a voter's etcd where another node can take it.
