@@ -1,3 +1,10 @@
+## [4.1.0](https://github.com/ExaDev/github-runner/compare/v4.0.3...v4.1.0) (2026-12-22)
+
+### Features
+
+* **arc:** let pooled profiles tolerate taints per profile ([70bd2ef](https://github.com/ExaDev/github-runner/commit/70bd2ef71a44bbe159308071440ccdbe057d13ac))
+* **cluster:** reserve a server's k3s memory out of allocatable ([f6b44a2](https://github.com/ExaDev/github-runner/commit/f6b44a2b64c90d4ce6f24209faa8ec01382bbdf4))
+
 ## [4.0.3](https://github.com/ExaDev/github-runner/compare/v4.0.2...v4.0.3) (2026-12-22)
 
 ### Bug Fixes
