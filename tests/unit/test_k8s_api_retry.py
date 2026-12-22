@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from arc_role import locked_steps
 
 ROOT = Path(__file__).resolve().parents[2]
 ARC = ROOT / "roles" / "github_runner_arc"
@@ -88,11 +89,13 @@ class TransientTest(unittest.TestCase):
         self.assertFalse(transient({"failed": True, "msg": "One or more items failed", "results": [TRANSIENT["k8s refused"]]}))
 
 
-# Stands in for kubectl: `get --raw /readyz` connects to the API stand-in at STUB_PORT and prints what kubectl prints for a refused connection when nothing listens there, and "ok" once something does. With STUB_FORBIDDEN set it is refused by the API instead. Each call is counted in STUB_LOG.
+# Stands in for kubectl: `get --raw /readyz` connects to the API stand-in at STUB_PORT and prints what kubectl prints for a refused connection when nothing listens there, and "ok" once something does. With STUB_FORBIDDEN set it is refused by the API instead. Each call is counted in STUB_LOG once its outcome is settled, so a test that opens the port after seeing N calls knows those N were refused.
 FAKE_KUBECTL = """#!/usr/bin/env python3
-import os, socket, sys
-with open(os.environ["STUB_LOG"], "a") as log:
-    log.write(" ".join(sys.argv[1:]) + " KUBECONFIG=" + os.environ.get("KUBECONFIG", "") + "\\n")
+import atexit, os, socket, sys
+def record():
+    with open(os.environ["STUB_LOG"], "a") as log:
+        log.write(" ".join(sys.argv[1:]) + " KUBECONFIG=" + os.environ.get("KUBECONFIG", "") + "\\n")
+atexit.register(record)
 if sys.argv[1:4] != ["get", "--raw", "/readyz"]:
     sys.exit("unexpected arguments: " + " ".join(sys.argv[1:]))
 if os.environ.get("STUB_FORBIDDEN"):
@@ -325,9 +328,8 @@ class WiringTest(unittest.TestCase):
                         self.assertIsNone(re.search(r"""(query|lookup)\(\s*['"]kubernetes\.core\.""", path.read_text()))
 
     def test_each_arc_phase_that_talks_to_the_cluster_starts_by_waiting_for_its_api(self) -> None:
-        [install] = [task for task in yaml.safe_load((ARC / "tasks" / "main.yml").read_text()) if task.get("name") == "Install into the cluster"]
-        included = [task.get("ansible.builtin.include_tasks") for task in install["block"]]
-        phases = ["check_existing_secrets.yml", "mint_app_pull_token.yml", "taint_nodes.yml", "label_nodes.yml", "install_priority_class.yml", "install_node_recovery.yml", "install_fleet_role.yml", "install_platform.yml", "install_crds.yml", "install_controller.yml", "install_node_cache_pruner.yml", "install_registry_cache.yml", "install_org.yml", "remove_departed_scale_sets.yml", "record_deployed_state.yml"]
+        included = [task.get("ansible.builtin.include_tasks") for task in locked_steps()]
+        phases = ["check_existing_secrets.yml", "mint_app_pull_token.yml", "taint_nodes.yml", "label_nodes.yml", "install_priority_class.yml", "install_node_recovery.yml", "install_fleet_role.yml", "install_reconciler.yml", "install_platform.yml", "install_crds.yml", "install_controller.yml", "install_node_cache_pruner.yml", "install_registry_cache.yml", "install_org.yml", "remove_departed_scale_sets.yml", "record_deployed_state.yml"]
         for phase in phases:
             with self.subTest(phase=phase):
                 self.assertEqual(included[included.index(phase) - 1], "wait_for_api.yml")
