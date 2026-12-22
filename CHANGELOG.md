@@ -1,3 +1,9 @@
+## [3.22.4](https://github.com/ExaDev/github-runner/compare/v3.22.3...v3.22.4) (2026-12-22)
+
+### Bug Fixes
+
+* **autoscaler:** raise a saturated set when the floors alone reach the ceiling ([c5cf2d1](https://github.com/ExaDev/github-runner/commit/c5cf2d15381305fed105ede6b8b2271b569433ca))
+
 ## [3.22.3](https://github.com/ExaDev/github-runner/compare/v3.22.2...v3.22.3) (2026-12-22)
 
 ### Bug Fixes
