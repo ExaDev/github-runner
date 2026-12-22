@@ -1,3 +1,9 @@
+## [4.2.0](https://github.com/ExaDev/github-runner/compare/v4.1.1...v4.2.0) (2026-12-22)
+
+### Features
+
+* **role-controller:** report the path into each voter from the other nodes ([51904f6](https://github.com/ExaDev/github-runner/commit/51904f6e0db398788d08d6a8ae805d6b761e6205))
+
 ## [4.1.1](https://github.com/ExaDev/github-runner/compare/v4.1.0...v4.1.1) (2026-12-22)
 
 ### Bug Fixes
