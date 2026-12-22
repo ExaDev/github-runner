@@ -1,7 +1,7 @@
 ---
 # Keeps the taints the role owns (github_runner_arc_node_taints, keys under github_runner_arc_node_taint_prefix) on the nodes, for one phase (github_runner_arc_node_taint_phase): apply gives each node in the mapping exactly its listed owned taints, and runs before label_nodes.yml so a newly listed node is never labelled and untainted, when the scheduler could place a listener there that NoSchedule would never evict; release removes every owned taint from each node outside the mapping, and runs after label_nodes.yml for the same reason on a node leaving both. No other taint is touched. See arc_node_taint_patches in plugins/filter/arc.py.
 
-- name: "Node taints ({{ github_runner_arc_node_taint_phase }}): read the nodes"
+- name: "Node taints: read the nodes, {{ github_runner_arc_node_taint_phase }}"
   kubernetes.core.k8s_info:
     kind: Node
   register: github_runner_arc_node_taint_nodes
@@ -9,18 +9,18 @@
   retries: "{{ github_runner_arc_api_retries }}"
   delay: "{{ github_runner_arc_api_delay }}"
 
-- name: "Node taints ({{ github_runner_arc_node_taint_phase }}): work out each node's patch"
+- name: "Node taints: work out each node's patch, {{ github_runner_arc_node_taint_phase }}"
   ansible.builtin.set_fact:
     github_runner_arc_node_taint_plan: "{{ github_runner_arc_node_taint_nodes.resources | exadev.github_runner.arc_node_taint_patches(github_runner_arc_node_taints, github_runner_arc_node_taint_prefix, github_runner_arc_node_taint_phase) }}"
 
-- name: "Node taints ({{ github_runner_arc_node_taint_phase }}): every node in the mapping exists"
+- name: "Node taints: every node in the mapping exists, {{ github_runner_arc_node_taint_phase }}"
   ansible.builtin.assert:
     that: github_runner_arc_node_taint_plan.missing | length == 0
     fail_msg: "github_runner_arc_node_taints names nodes the cluster does not have: {{ github_runner_arc_node_taint_plan.missing | join(', ') }}."
     quiet: true
 
 # Each patch replaces the node's taints whole, after testing they are still the ones read, so a taint something else added in between is never lost: the test then fails this task, which is not retried, and a rerun reads the node again.
-- name: "Node taints ({{ github_runner_arc_node_taint_phase }}): patch each node"
+- name: "Node taints: patch each node, {{ github_runner_arc_node_taint_phase }}"
   kubernetes.core.k8s_json_patch:
     kind: Node
     name: "{{ item.name }}"
