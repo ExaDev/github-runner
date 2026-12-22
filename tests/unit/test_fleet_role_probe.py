@@ -42,6 +42,7 @@ from fleet_role_support import (
     entry,
     node,
     sample,
+    times,
 )
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "fleet-role-probe.sh"
@@ -898,6 +899,17 @@ class RingTest(ProbeCase):
         self.assertEqual([s["restarted"] for s in samples[:2]], [True, False])
         patches = [c for c in (json.loads(line) for line in self.cluster.calls.read_text().splitlines()) if c[0] == "patch"]
         self.assertEqual(len(patches), len(samples) + 2)
+
+    def test_a_patch_the_api_refuses_loses_none_of_the_window_a_new_process_read(self) -> None:
+        # The window is the previous pod's, read once when this one starts; without it a host is unknown until another window has filled.
+        refusals = self.cluster.dir / "refusals"
+        refusals.write_text("1")
+        earlier = [sample(at) for at in times(5)]
+        self.cluster.set_probes({"me": {**entry(earlier), "fsync_at": int(time.time())}})
+        samples = self.loop(6, FAKE_FAIL_PATCHES=str(refusals))
+        self.assertEqual(refusals.read_text(), "0")
+        self.assertGreaterEqual(len(samples), 6, "no sample was recorded after the refusal")
+        self.assertEqual(samples[:5], earlier)
 
     def test_a_patch_the_api_refuses_fails_a_single_sample_run(self) -> None:
         refusals = self.cluster.dir / "refusals"

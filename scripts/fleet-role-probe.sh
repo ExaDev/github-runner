@@ -127,6 +127,8 @@ report() {
   # This node's entry is read from the ConfigMap once, when the process starts, and kept from then on: the probe is the only writer of its key, and two API calls a sample (the nodes, then the patch) are all a probe on a poor path can be asked to make in a period.
   if [ "$entry_loaded" != true ]; then
     entry="$(kubectl get configmap "$PROBE_CONFIGMAP" -n "$NAMESPACE" -o json | jq -c --arg node "$NODE_NAME" '(.data[$node] // "null") | fromjson')" || return 1
+    # Kept as read, so that a pass that publishes nothing loses none of the window.
+    kept_entry="$entry"
     entry_loaded=true
   else
     entry="$kept_entry"
@@ -194,7 +196,7 @@ report() {
   jq --arg node "$NODE_NAME" '{data: {($node): tojson}}' <<< "$new_entry" > "$patch"
   kubectl patch configmap "$PROBE_CONFIGMAP" -n "$NAMESPACE" --type merge --patch-file "$patch" > /dev/null || { rm -f "$patch"; return 1; }
   rm -f "$patch"
-  # Kept only once published, so a patch that failed is read again from the ConfigMap and not taken as written.
+  # Kept only once published, so a sample whose patch failed is not taken as written.
   kept_entry="$new_entry"
 }
 
