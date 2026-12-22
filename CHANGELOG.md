@@ -1,3 +1,9 @@
+## [4.3.1](https://github.com/ExaDev/github-runner/compare/v4.3.0...v4.3.1) (2026-12-22)
+
+### Bug Fixes
+
+* **cluster:** end a killed VM's leftover network bridge before a Colima profile starts ([f454b42](https://github.com/ExaDev/github-runner/commit/f454b420ece1d5e16bcadffbf5fc9d773b5c50f5))
+
 ## [4.3.0](https://github.com/ExaDev/github-runner/compare/v4.2.1...v4.3.0) (2026-12-22)
 
 ### Features
