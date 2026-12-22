@@ -1193,11 +1193,8 @@ class VoterTolerationTest(unittest.TestCase):
         self.assertEqual(arc.arc_voter_toleration_errors([self.profile("-dind", [])], ["Example-dind"], [self.VOTER]), [])
 
     def test_the_role_refuses_it_before_it_taints_or_installs_anything(self) -> None:
-        import yaml
-
         tasks = Path(PLUGIN).parents[2] / "roles" / "github_runner_arc" / "tasks"
-        [install] = [task for task in yaml.safe_load((tasks / "main.yml").read_text()) if task.get("name") == "Install into the cluster"]
-        included = [task.get("ansible.builtin.include_tasks") for task in install["block"]]
+        included = [task.get("ansible.builtin.include_tasks") for task in locked_steps()]
         self.assertLess(included.index("check_voter_tolerations.yml"), included.index("taint_nodes.yml"))
         check = (tasks / "check_voter_tolerations.yml").read_text()
         self.assertIn("arc_privileged_pod", check)
