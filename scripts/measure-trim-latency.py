@@ -28,6 +28,8 @@ from typing import Callable, Dict, List, Optional, Sequence, TextIO, Tuple
 WAL = "etcd_disk_wal_fsync_duration_seconds"
 COMMIT = "etcd_disk_backend_commit_duration_seconds"
 METRICS_URL = "http://127.0.0.1:2381/metrics"
+COMMAND_TIMEOUT_SECONDS = 120
+SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 SECTOR = 512
 GIB = 1024**3
 KIB = 1024
@@ -138,7 +140,13 @@ Run = Callable[[Sequence[str]], str]
 
 
 def run_command(argv: Sequence[str]) -> str:
-    done = subprocess.run(list(argv), check=False, capture_output=True, text=True, timeout=120)
+    try:
+        # In a session of its own, so that a Ctrl-C at the terminal stops this script and not the command putting the state back.
+        done = subprocess.run(list(argv), check=False, capture_output=True, text=True, timeout=COMMAND_TIMEOUT_SECONDS, start_new_session=True)
+    except FileNotFoundError:
+        raise SystemExit(f"{argv[0]} is not on PATH.") from None
+    except subprocess.TimeoutExpired:
+        raise SystemExit(f"{' '.join(argv)} did not answer in {COMMAND_TIMEOUT_SECONDS} s.") from None
     if done.returncode != 0:
         raise SystemExit(f"{' '.join(argv)} failed ({done.returncode}): {done.stderr.strip()}")
     return done.stdout
@@ -158,6 +166,8 @@ class Voter:
     mount: str = field(init=False)
 
     def __post_init__(self) -> None:
+        if not os.path.isfile(self.datadisk):
+            raise SystemExit(f"There is no data disk at {self.datadisk}; name this host's with --datadisk (under _lima/_disks in the profile's Colima home).")
         root = self.run([*self.docker, "info", "--format", "{{.DockerRootDir}}"]).strip()
         self.device = self.guest("df", "--output=source", root).split()[-1]
         # The disk is also bind-mounted in parts, Docker's own data among them; the mount to change is the one of its root.
@@ -190,6 +200,20 @@ class Voter:
             self.run(command)
         if (self.timer(), self.discard()) != (option.timer, option.discard):
             raise SystemExit(f"The VM did not take the state for {option.name}.")
+
+    def restore(self, initial: Option) -> None:
+        """Put the state found back, each part whatever became of the other, with signals ignored meanwhile."""
+        for number in SIGNALS:
+            signal.signal(number, signal.SIG_IGN)
+        problems = []
+        for command in self.commands(initial):
+            try:
+                self.run(command)
+            except SystemExit as error:
+                problems.append(str(error))
+        if problems:
+            raise SystemExit("The state found is NOT back; run the commands printed at the start. " + " ".join(problems))
+        print("The state found is back.", flush=True)
 
     def read(self) -> Reading:
         # One container in the node container's network, where etcd's metrics listener is; /proc/diskstats is the VM's in any container.
@@ -277,16 +301,18 @@ def measure_all(voter: Voter, arguments: argparse.Namespace, output: Optional[Te
     initial = Option("the state found", timer=voter.timer(), discard=voter.discard())
     windows = plan(arguments.rounds)
     print(f"{voter.device} at {voter.mount}: timer {'running' if initial.timer else 'stopped'}, {'discard' if initial.discard else 'no discard'}.")
-    print(f"Windows of {arguments.window:g} s, each after {arguments.settle:g} s to settle: {', '.join(option.name for option in windows)}.")
+    minutes = len(windows) * (arguments.window + arguments.settle) / 60
+    print(f"Windows of {arguments.window:g} s, each after {arguments.settle:g} s to settle, about {minutes:.0f} minutes in all: {', '.join(option.name for option in windows)}.")
     print("To put the state found back by hand:")
     for command in voter.commands(initial):
-        print("  " + " ".join(command))
+        print("  " + " ".join(command), flush=True)
     if not arguments.apply:
         print("Nothing was changed. Run again with --apply to measure.")
         return []
     settled = Option("settling", timer=True, discard=False)
     rows: List[Dict[str, object]] = []
     try:
+        print("Times are in ms; worst is the highest p99 of any slice; file is the data disk's file on this host.")
         print(show(HEADINGS), flush=True)
         for option in windows:
             voter.apply(settled)
@@ -299,8 +325,7 @@ def measure_all(voter: Voter, arguments: argparse.Namespace, output: Optional[Te
                 output.write(json.dumps(result) + "\n")
                 output.flush()
     finally:
-        voter.apply(initial)
-        print("The state found is back.")
+        voter.restore(initial)
     for line in summary(rows):
         print(line)
     return rows
@@ -329,7 +354,7 @@ def parse(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 
 def main() -> None:
     arguments = parse()
-    for number in (signal.SIGTERM, signal.SIGHUP):
+    for number in SIGNALS:
         signal.signal(number, interrupted)
     docker = ["docker", *(["--context", arguments.context] if arguments.context else [])]
     voter = Voter(docker, arguments.image, arguments.container, arguments.unit, arguments.datadisk)
