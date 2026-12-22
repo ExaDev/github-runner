@@ -74,6 +74,9 @@
     org_keys=$(jq -n --argjson prev "$org_keys" --arg name '{{ org.private_key_op_reference }}' --arg key "$key_{{ loop.index }}" '$prev + {($name): $key}')
     {% endfor %}
     jq -n --argjson secrets "$secrets" --argjson org_keys "$org_keys" '$secrets + {org_private_keys: $org_keys}'
+  args:
+    # pipefail is bash's; /bin/sh is dash on Debian and Ubuntu, which refuses it.
+    executable: /bin/bash
   delegate_to: localhost
   environment: "{{ github_runner_secrets_onepassword_op_environment }}"
   changed_when: false
