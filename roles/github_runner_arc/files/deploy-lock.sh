@@ -41,7 +41,7 @@ case "$action" in
     if current="$(read_lease)"; then
       IFS='|' read -r version held_by expires <<< "$current"
       if [ -n "$held_by" ] && [ "${expires:-0}" -gt "$now" ]; then
-        fail "another run holds Lease $namespace/$name: $held_by, until epoch $expires. Wait for it to finish; if that run is dead, delete the Lease (kubectl -n $namespace delete lease $name) and run again."
+        fail "another run holds Lease $namespace/$name: $held_by, for up to $((expires - now)) more seconds. Wait for it to finish; if that run is dead, delete the Lease (kubectl -n $namespace delete lease $name) and run again."
       fi
       manifest "$holder" "$((now + seconds))" "$seconds" "$version" | kubectl replace -f - > /dev/null 2>&1 \
         || fail "Lease $namespace/$name changed while it was being taken; another run took it first"
