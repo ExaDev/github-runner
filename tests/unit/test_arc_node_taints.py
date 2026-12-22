@@ -227,7 +227,8 @@ class PlacementTest(unittest.TestCase):
 
     def test_the_pruner_and_the_pressure_reporter_tolerate_an_owned_taint(self) -> None:
         psi = next(task for task in yaml.safe_load((ROLE / "tasks" / "install_psi_reporter.yml").read_text()) if "block" in task)
-        [daemonset] = [task["kubernetes.core.k8s"]["definition"] for task in psi["block"] if task.get("kubernetes.core.k8s", {}).get("definition", {}).get("kind") == "DaemonSet"]
+        definitions = [task.get("kubernetes.core.k8s", {}).get("definition") for task in psi["block"]]
+        [daemonset] = [definition for definition in definitions if isinstance(definition, dict) and definition.get("kind") == "DaemonSet"]
         self.assertTrue(arc._tolerates(daemonset["spec"]["template"]["spec"]["tolerations"], OWNED))
         pruner = (ROLE / "templates" / "node-cache-pruner.yaml.j2").read_text()
         tolerations = yaml.safe_load(pruner[pruner.index("      tolerations:") : pruner.index("      containers:")])["tolerations"]
