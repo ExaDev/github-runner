@@ -1,3 +1,15 @@
+## [3.22.3](https://github.com/ExaDev/github-runner/compare/v3.22.2...v3.22.3) (2026-12-22)
+
+### Bug Fixes
+
+* **cluster:** keep a voter's k3s off the host's virtiofs share ([5609cdd](https://github.com/ExaDev/github-runner/commit/5609cdd4f022d98e72be6d8ca53d8f3909d56b2d))
+* **cluster:** pass node-volume.sh put's content in the environment ([6276144](https://github.com/ExaDev/github-runner/commit/6276144af6e83a30ee63fcd8b79eadf86fe76d06))
+* **cluster:** skip the static pod volume cleanup on a native node ([5d7ada4](https://github.com/ExaDev/github-runner/commit/5d7ada45e195afd7f9c5fffc377a0b6b59e29b88))
+
+### Tests
+
+* **mesh:** read the role directory from the fleet-role volume ([75e3497](https://github.com/ExaDev/github-runner/commit/75e349775acacf8de4dbd7a2f6be07643abc8124))
+
 ## [3.22.2](https://github.com/ExaDev/github-runner/compare/v3.22.1...v3.22.2) (2026-12-22)
 
 ### Bug Fixes
