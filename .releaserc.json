@@ -1,6 +1,6 @@
 {
   "repositoryUrl": "git@github.com:ExaDev/github-runner.git",
-  "branches": ["main"],
+  "branches": ["main", { "name": "3.x", "range": "3.x", "channel": "3.x" }],
   "plugins": [
     [
       "@semantic-release/commit-analyzer",
