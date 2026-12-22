@@ -327,16 +327,14 @@ carry_out() {
 
 # --- The vote-only state, which stands apart from a swap: it moves no vote and takes no Lease. ---
 
-# Says who set the taint, when and why, then sets it, so a node is never tainted without its reason.
-act_hold() {
+# Sets (with the note $2) or lifts (with $2 `null`) the vote-only taint of node $1. The taint and its note go in one patch, so neither is ever there without the other, and only a taint of this key and effect is replaced. The resourceVersion makes the patch fail when the node has changed since it was read here, rather than put back a taint list that is out of date.
+write_vote_only() {
   local node=$1 note=$2
-  kube annotate --overwrite node "$node" "${vote_only_annotation}=${note}" || return 1
-  kube taint nodes "$node" "${vote_only_taint_key}=${vote_only_taint_value}:${vote_only_taint_effect}"
-}
-
-act_release() {
-  kube taint nodes "$1" "${vote_only_taint_key}:${vote_only_taint_effect}-" || return 1
-  kube annotate node "$1" "${vote_only_annotation}-"
+  kubectl_ get node "$node" --output json > "$work/node.json" || return 1
+  jq --arg key "$vote_only_taint_key" --arg value "$vote_only_taint_value" --arg effect "$vote_only_taint_effect" --arg annotation "$vote_only_annotation" --argjson note "$note" '
+    {metadata: {resourceVersion: .metadata.resourceVersion, annotations: {($annotation): (if $note == null then null else ($note | tojson) end)}},
+     spec: {taints: ([(.spec.taints // [])[] | select(.key != $key or .effect != $effect)] + (if $note == null then [] else [{key: $key, value: $value, effect: $effect}] end))}}' "$work/node.json" > "$work/node-patch.json" || return 1
+  kube patch node "$node" --type merge --patch-file "$work/node-patch.json"
 }
 
 # Works out the state from the Nodes and probes the pass has read, and sets and lifts the taint. Leaves what to publish in $work/vote-only.json. A node whose change fails is asked for again by the next pass, which reads the taint itself.
@@ -349,10 +347,10 @@ run_vote_only() {
     node=$(jq -r '.node' <<< "$action")
     if [ "$(jq -r '.kind' <<< "$action")" = hold ]; then
       log "vote-only: ${node} keeps its vote and takes no new pod: $(jq -r '.reasons | join("; ")' <<< "$action")"
-      act_hold "$node" "$(jq -c --arg by "$vote_only_taint_value" '{by: $by, since, reasons}' <<< "$action")" || { failed=1; log "vote-only: ${node} could not be tainted; the next pass tries again"; }
+      write_vote_only "$node" "$(jq -c --arg by "$vote_only_taint_value" '{by: $by, since, reasons}' <<< "$action")" || { failed=1; log "vote-only: ${node} could not be tainted; the next pass tries again"; }
     else
       log "vote-only: ${node} takes new pods again"
-      act_release "$node" || { failed=1; log "vote-only: ${node}'s taint could not be lifted; the next pass tries again"; }
+      write_vote_only "$node" null || { failed=1; log "vote-only: ${node}'s taint could not be lifted; the next pass tries again"; }
     fi
   done < <(jq -c '.actions[]' "$work/vote-only.json")
   while IFS= read -r action; do log "$action"; done < <(jq -r '.hosts | to_entries[] | select(.value.held and (.value.waiting | length) > 0) | "vote-only: \(.key) waits for \(.value.waiting | join("; "))"' "$work/vote-only.json")

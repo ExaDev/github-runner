@@ -120,7 +120,10 @@ FAKE_KUBECTL = textwrap.dedent(
         print(json.dumps({"items": items}))
         sys.exit(0)
     if args[:2] == ["get", "node"]:
-        print(json.dumps(node_named(args[2])))
+        node = node_named(args[2])
+        node["metadata"].setdefault("resourceVersion", "1")
+        save()
+        print(json.dumps(node))
         sys.exit(0)
     if args[:2] == ["get", "configmap"]:
         key = flag("-n", "--namespace") + "/" + args[2]
@@ -198,6 +201,25 @@ FAKE_KUBECTL = textwrap.dedent(
                     sys.stderr.write("error: '%s' already has a value (%s), and --overwrite is false\\n" % (key, target[key]))
                     sys.exit(1)
                 target[key] = value
+        save()
+        sys.exit(0)
+    if args[:2] == ["patch", "node"]:
+        node = node_named(args[2])
+        patch = json.load(open(flag("--patch-file")))
+        metadata = node["metadata"]
+        current = metadata.get("resourceVersion", "1")
+        if patch["metadata"].get("resourceVersion", current) != current:
+            sys.stderr.write("Error from server (Conflict): the object has been modified\\n")
+            sys.exit(1)
+        annotations = metadata.setdefault("annotations", {})
+        for key, value in patch["metadata"].get("annotations", {}).items():
+            if value is None:
+                annotations.pop(key, None)
+            else:
+                annotations[key] = value
+        if "spec" in patch:
+            node.setdefault("spec", {}).update(patch["spec"])
+        metadata["resourceVersion"] = str(int(current) + 1)
         save()
         sys.exit(0)
     if verb in ("cordon", "uncordon"):

@@ -242,10 +242,11 @@ class ControllerCase(unittest.TestCase):
     def arrange(self, **nodes: dict[str, Any]) -> None:
         self.cluster.nodes = [node(name, voter=True, eligible=True, **nodes.get(name, {})) for name in "abc"]
 
-    def pass_(self, expected: int = 0, **env: str) -> str:
+    def pass_(self, expected: int | None = 0, **env: str) -> str:
         self.cluster.set_probes({name: entry([{**sample(at, tcp={peer: 1.0 for peer in self.late if peer != name}), "late_ms": late} for at in times(WINDOW_SAMPLES)]) for name, late in self.late.items()})
         completed = self.cluster.run("fleet-role.sh", **{**CONTROLLER_ENV, **env})
-        self.assertEqual(completed.returncode, expected, completed.stdout + completed.stderr)
+        if expected is not None:
+            self.assertEqual(completed.returncode, expected, completed.stdout + completed.stderr)
         return completed.stdout
 
     def of(self, name: str) -> dict[str, Any]:
@@ -254,6 +255,9 @@ class ControllerCase(unittest.TestCase):
 
     def taints(self, name: str) -> list[dict[str, Any]]:
         return self.of(name)["spec"].get("taints", [])
+
+    def node_writes(self) -> int:
+        return sum(json.loads(line)[:2] == ["patch", "node"] for line in self.cluster.calls.read_text().splitlines())
 
     def verbs(self) -> list[str]:
         return [json.loads(line)[0] for line in self.cluster.calls.read_text().splitlines()]
@@ -284,7 +288,7 @@ class PassTest(ControllerCase):
         self.assertEqual((published["since"], published["reasons"]), (note["since"], note["reasons"]))
         self.pass_()
         self.assertEqual(self.cluster.status()["vote_only"]["a"]["since"], note["since"])
-        self.assertEqual(self.verbs().count("taint"), 1)
+        self.assertEqual(self.node_writes(), 1)
 
     def test_the_status_command_says_which_servers_are_held_why_and_what_lifts_it(self) -> None:
         self.arrange()
@@ -311,7 +315,8 @@ class PassTest(ControllerCase):
         self.arrange(a={"cordoned": True})
         self.pass_()
         self.assertTrue(self.of("a")["spec"]["unschedulable"])
-        self.assertFalse({"taint", "uncordon", "annotate"} & set(self.verbs()))
+        self.assertNotIn("uncordon", self.verbs())
+        self.assertEqual(self.node_writes(), 0)
 
     def test_a_host_whose_probe_says_nothing_yet_keeps_the_state(self) -> None:
         self.arrange()
@@ -346,10 +351,26 @@ class PassTest(ControllerCase):
         self.pass_()
         self.assertEqual(self.taints("d"), [])
 
+    def test_no_failed_write_leaves_the_taint_without_its_note_or_the_note_without_its_taint(self) -> None:
+        # Whatever a pass writes with, a reader never finds half of a hold or of a lift, and the next pass finishes what failed.
+        for failing in ("patch node", "taint nodes", "annotate node", "annotate --overwrite"):
+            for held, late in ((False, 4 * HEARTBEAT_MS), (True, 0.0)):
+                with self.subTest(failing=failing, held=held):
+                    self.arrange()
+                    if held:
+                        self.of("a")["spec"]["taints"] = [TAINT]
+                        self.of("a")["metadata"]["annotations"] = {KEY: '{"since":1}'}
+                    self.late["a"] = late
+                    completed = self.pass_(expected=None, FAKE_FAIL_CALLS=failing)
+                    self.assertEqual(TAINT in self.taints("a"), KEY in self.of("a")["metadata"].get("annotations", {}), completed)
+                    self.pass_()
+                    self.assertEqual(TAINT in self.taints("a"), not held)
+                    self.assertEqual(KEY in self.of("a")["metadata"].get("annotations", {}), not held)
+
     def test_a_taint_that_cannot_be_set_fails_the_pass_after_the_status_is_published_and_is_tried_again(self) -> None:
         self.arrange()
         self.late["a"] = 4 * HEARTBEAT_MS
-        self.pass_(expected=1, FAKE_FAIL_CALLS="taint nodes")
+        self.pass_(expected=1, FAKE_FAIL_CALLS="patch node")
         self.assertIn("a", self.cluster.status()["vote_only"])
         self.assertEqual(self.taints("a"), [])
         self.pass_()
