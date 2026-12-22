@@ -162,6 +162,8 @@ class PrunerTest(unittest.TestCase):
     def environment(self, root: Path, bin_dir: Path, state: Path, pods: list[dict[str, Any]] | None, wanted: list[str] | None, extra: dict[str, str]) -> dict[str, str]:
         return {
             **os.environ,
+            # The pruner's container sets no locale, so its globs sort by byte; a language locale sorts ".hidden" after "a-store".
+            "LC_ALL": "C",
             "PATH": f"{bin_dir}:{os.environ['PATH']}",
             "REAL_DU": shutil.which("du") or "du",
             "REAL_RMDIR": shutil.which("rmdir") or "rmdir",
