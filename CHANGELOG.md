@@ -1,3 +1,9 @@
+## [4.3.2](https://github.com/ExaDev/github-runner/compare/v4.3.1...v4.3.2) (2026-12-22)
+
+### Bug Fixes
+
+* **cluster:** have the watchdog start a stopped Colima VM and report a missing address ([98f5d7e](https://github.com/ExaDev/github-runner/commit/98f5d7eb468f72702ae56f6fca8fc3cdc3117444))
+
 ## [4.3.1](https://github.com/ExaDev/github-runner/compare/v4.3.0...v4.3.1) (2026-12-22)
 
 ### Bug Fixes
