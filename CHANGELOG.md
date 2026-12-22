@@ -1,3 +1,9 @@
+## [4.2.1](https://github.com/ExaDev/github-runner/compare/v4.2.0...v4.2.1) (2026-12-22)
+
+### Bug Fixes
+
+* **cluster:** keep the user's Docker context when the role stops a Colima VM ([a678849](https://github.com/ExaDev/github-runner/commit/a678849af7819b1223373a658c49e4acf0310e33))
+
 ## [4.2.0](https://github.com/ExaDev/github-runner/compare/v4.1.1...v4.2.0) (2026-12-22)
 
 ### Features
