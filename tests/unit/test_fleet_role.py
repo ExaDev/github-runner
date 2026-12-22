@@ -710,6 +710,84 @@ class CutOffTest(ControllerCase):
         self.assertIsNone(status["decision"]["swap"])
 
 
+class PathIntoVoterTest(ControllerCase):
+    """The path into each voter's VM, read from the other nodes' connects to it at the address its etcd member listens on for peers. A host can be idle and its VM's network bridge still hold every frame into the VM; the host and the node in the VM see nothing, so only another node's readings show it. A reading is late at a heartbeat or more, a tenth of the election timeout (etcd's tuning guide), and a connect that never completed is recorded as the election timeout, so it is late too. The path is `slow` when every node that reads it finds one reading in ten late, as many as put a late heartbeat in the average election timeout, or more than one connect that never completed, each as long as a follower waits before it calls an election. It is `clear` once any of them finds a tail under a heartbeat."""
+
+    HEARTBEAT_MS = ELECTION_TIMEOUT_MS / 10
+    # The fewest late readings in a window that make a path slow: one for each election timeout's worth of heartbeats.
+    LATE_ENOUGH = WINDOW_SAMPLES // 10
+
+    def toward(self, voter: str, readings: list[float], *, observers: tuple[str, ...] = ("a", "b", "c", "d")) -> list[Host]:
+        """The healthy fleet, with these nodes' connects to `voter` taking these readings, one per sample."""
+        names = ["a", "b", "c", "d"]
+        return healthy(**{name: {"tcp": {peer: (readings if peer == voter and name in observers else 5.0) for peer in names if peer != name}} for name in names if name != voter})
+
+    def verdict(self, hosts: list[Host], voter: str = "a") -> tuple[bool, bool]:
+        path = self.pass_(hosts)["paths"][voter]
+        return path["slow"], path["clear"]
+
+    def late(self, count: int) -> list[float]:
+        return [5.0] * (WINDOW_SAMPLES - count) + [self.HEARTBEAT_MS] * count
+
+    def test_a_path_that_is_quick_between_bursts_of_seconds_is_slow(self) -> None:
+        # A bridge that holds its frames in bursts: most connects take a few milliseconds, and in each burst they take seconds or never complete. The median of these readings is a quick one.
+        quiet = [1.0, 2.0, 5.0, 3.0]
+        bursts = {5: [ELECTION_TIMEOUT_MS * 0.8] * 4, 11: [ELECTION_TIMEOUT_MS] * 4, 14: [ELECTION_TIMEOUT_MS] * 12, 20: [self.HEARTBEAT_MS * 2] * 4}
+        readings: list[float] = []
+        for stretch in range(WINDOW_SAMPLES):
+            readings += bursts.get(stretch, quiet)
+        readings = readings[:WINDOW_SAMPLES]
+        self.assertLess(sorted(readings)[WINDOW_SAMPLES // 2], self.HEARTBEAT_MS)
+        self.assertEqual(self.verdict(self.toward("a", readings)), (True, False))
+
+    def test_a_second_connect_that_never_completes_makes_a_path_slow(self) -> None:
+        self.assertEqual(self.verdict(self.toward("a", [5.0] * (WINDOW_SAMPLES - 2) + [ELECTION_TIMEOUT_MS] * 2)), (True, False))
+
+    def test_one_reading_in_ten_late_is_slow_and_fewer_is_not(self) -> None:
+        self.assertEqual(self.verdict(self.toward("a", self.late(self.LATE_ENOUGH))), (True, False))
+        self.assertEqual(self.verdict(self.toward("a", self.late(self.LATE_ENOUGH - 1))), (False, False))
+
+    def test_a_single_outlier_leaves_the_path_clear(self) -> None:
+        self.assertEqual(self.verdict(self.toward("a", [5.0] * (WINDOW_SAMPLES - 1) + [ELECTION_TIMEOUT_MS])), (False, True))
+
+    def test_a_slow_path_is_not_clear_until_its_tail_is(self) -> None:
+        self.assertEqual(self.verdict(self.toward("a", self.late(2))), (False, False))
+        self.assertEqual(self.verdict(self.toward("a", self.late(1))), (False, True))
+
+    def test_a_clean_path_is_clear(self) -> None:
+        status = self.pass_(healthy())
+        self.assertEqual({name: (p["slow"], p["clear"]) for name, p in status["paths"].items()}, {name: (False, True) for name in ("a", "b", "c")})
+
+    def test_a_node_on_a_slow_path_of_its_own_does_not_make_the_voters_it_reads_slow(self) -> None:
+        # b's bridge delays its own connects out as well as the others' into it: b reads every voter late, and the others read only b late.
+        bursts = self.late(WINDOW_SAMPLES // 2)
+        hosts = healthy(**{name: {"tcp": {peer: (bursts if "b" in (name, peer) else 5.0) for peer in ("a", "b", "c", "d") if peer != name}} for name in ("a", "b", "c", "d")})
+        paths = self.pass_(hosts)["paths"]
+        self.assertEqual({name: (p["slow"], p["clear"]) for name, p in paths.items()}, {"a": (False, True), "b": (True, False), "c": (False, True)})
+
+    def test_one_node_alone_does_not_make_a_path_slow(self) -> None:
+        # With one node reading it, the delay may as well be on that node's own path.
+        hosts = self.toward("a", self.late(WINDOW_SAMPLES))
+        for host in hosts:
+            if host.name in ("c", "d"):
+                host.stale_by = STALE_AFTER_SAMPLES * SAMPLE_SECONDS + 30
+        path = self.pass_(hosts)["paths"]["a"]
+        self.assertEqual((path["slow"], path["clear"], list(path["by"])), (False, False, ["b"]))
+
+    def test_a_node_with_less_than_a_window_of_readings_is_not_counted(self) -> None:
+        hosts = self.toward("a", self.late(WINDOW_SAMPLES))
+        for host in hosts:
+            if host.name != "a":
+                host.samples = WINDOW_SAMPLES - 1
+        path = self.pass_(hosts)["paths"]["a"]
+        self.assertEqual((path["slow"], path["clear"], path["by"]), (False, False, {}))
+
+    def test_the_status_gives_what_each_node_reads(self) -> None:
+        path = self.pass_(self.toward("a", self.late(self.LATE_ENOUGH)))["paths"]["a"]
+        self.assertEqual(path["heartbeat_ms"], self.HEARTBEAT_MS)
+        self.assertEqual(path["by"], {name: {"readings": WINDOW_SAMPLES, "late": self.LATE_ENOUGH, "p50_ms": 5.0, "p99_ms": self.HEARTBEAT_MS, "slow": True, "clear": False} for name in ("b", "c", "d")})
+
+
 class SizeTest(ControllerCase):
     # The probes' entries together can fill a ConfigMap, a mebibyte, and no one argument to a process may pass 128 KiB on Linux (the stand-in jq of tests/unit/fleet_role_support.py refuses one here).
     CONFIGMAP_LIMIT_BYTES = 1024 * 1024

@@ -96,3 +96,25 @@ def etcd_sample($previous; $now):
 
 # The part of a probe sample's memory reading the regrade core calls over the limit (fleet-regrade-core.sh, is_over): pressure at or above the threshold and MemAvailable below the floor share of MemTotal, both. tests/unit/test_fleet_role.py holds this to the core's own function. $c is the controller's settings (pressure_threshold, available_floor_percent).
 def over_regrade_limit($c): .psi >= $c.pressure_threshold and (.avail_kb * 100) < (.total_kb * $c.available_floor_percent);
+
+# etcd's tuning guide: the election timeout is ten heartbeats, so a heartbeat interval is a tenth of it.
+def heartbeats_per_election: 10;
+
+# One node's TCP connect times to another, an array in milliseconds, judged by what etcd does with a late heartbeat, given the election timeout. A connect that never completed is recorded as the election timeout. `late` counts the readings of a heartbeat or more: a heartbeat held as long arrives when the next one is due. The path is `slow` in either of two cases. One reading in heartbeats_per_election is late, so the average election timeout, which is that many heartbeats, holds a late one. Or the tail is the election timeout: nothing crossed for as long as a follower waits for a heartbeat before it calls an election, more than once, so one lost connect never decides. It is `clear` when the tail is under a heartbeat, so at most one reading in a window is late for any reason. Between the two it is neither. Both are false with fewer than window_samples readings. The median decides nothing: a path that holds its frames in bursts is quick in most readings and still costs etcd its leader.
+def path_reading($election_timeout_ms):
+  ($election_timeout_ms / heartbeats_per_election) as $heartbeat_ms
+  | length as $readings
+  | (map(select(. >= $heartbeat_ms)) | length) as $late
+  | nearest_rank(tail_percentile) as $p99
+  | ($readings >= window_samples) as $enough
+  | {readings: $readings, late: $late, p50_ms: nearest_rank(50), p99_ms: $p99,
+     slow: ($enough and ($late * heartbeats_per_election >= $readings or $p99 >= $election_timeout_ms)),
+     clear: ($enough and $p99 < $heartbeat_ms)};
+
+# The path into node $name, read from every other node's TCP connects to it (a sample's `tcp`, which a probe takes to each voter at the address its etcd member listens on for peers, so the readings cross the path etcd's do, into the node's VM through whatever bridge carries its frames). `by` is path_reading for each node whose last sample is no older than $stale_seconds and whose last window_samples samples all read $name, whatever the membership did among them, since a connect to a node says the same of its path under any membership. What holds the frames on the way into a node holds every reader's, so the path is `slow` only when every reader finds it so, and `clear` when any does: a reader that alone finds it slow is on a slow path of its own. With one reader nothing says which end is slow, so `slow` needs two.
+def inbound_path($probes; $name; $now; $stale_seconds; $election_timeout_ms):
+  ([$probes | to_entries[] | select(.key != $name and (.value.samples[-1].t // 0) >= ($now - $stale_seconds))
+     | {key, value: ([(.value.samples // [])[-window_samples:][] | .tcp[$name] | select(. != null)] | path_reading($election_timeout_ms))}
+     | select(.value.readings >= window_samples)] | from_entries) as $by
+  | {heartbeat_ms: ($election_timeout_ms / heartbeats_per_election), by: $by,
+     slow: (($by | length) > 1 and all($by[]; .slow)), clear: any($by[]; .clear)};

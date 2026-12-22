@@ -322,6 +322,8 @@ $config as $c
     membership: {voters: $voter_names, known_members: $gate_state.known_members, departed: $gate_state.departed, changed_at: $changed_at, cooldown_until: $cooldown_until},
     hosts: ($hosts | map({key: .name, value: del(.name, .rank, .m)}) | from_entries),
     attribution: $attribution,
+    # The path into each voter from the other nodes (inbound_path in scripts/fleet-role-stats.jq), which shows a voter whose VM's network holds its frames while the host and the node in it see nothing.
+    paths: ($voter_names | map({key: ., value: inbound_path($probes; .; $now; $stale_seconds; $c.election_timeout_ms)}) | from_entries),
     ranking: ($hosts | map(select(.verdict == "fit")) | sort_by(.rank) | map(.name)),
     gates: $gates,
     blocks: $blocks,
