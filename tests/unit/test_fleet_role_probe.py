@@ -1,7 +1,7 @@
 """Tests for scripts/fleet-role-probe.sh, one sample of the role controller's per-node probe. The probe reads real host state, and a stand-in with a flatter structure than the real thing has hidden a bug here before (a `find -L` over sysfs passed flat stand-ins and exited 1 on a real host, from a symlink loop), so each reading is taken from the real thing or from a tree that has its structure:
 
 - the link type from a sysfs tree whose symlinks loop the way the kernel's do (device, subsystem, phy80211), and from the real /sys of the machine running the tests;
-- TCP connect times from real listeners, and a connect that fails;
+- TCP connect times from real listeners standing in for the k3s supervisor port, and a connect that fails;
 - etcd's metrics from pages a real etcd 3.6.15 three-member cluster served (tests/fleet_role/etcd-metrics), and from a live local cluster when an etcd binary is on the PATH or named by ETCD_BINARY;
 - the memory signals in the kernel's own file formats, read by the regrade core's own functions;
 - the fdatasync tail from the real fio.
@@ -51,6 +51,8 @@ FIXTURE_SERVER_ID = "d5811b26ae265d01"
 FIXTURE_PEER_IDS = ("2b6d7f19fe480be8", "819450a5536d704f")
 FIXTURE_LEARNER_ID = "c65e62daf70a677b"
 FIXTURE_QUOTA_BYTES = 2 * 1024**3
+# etcd's peer port, which k3s's members listen on and which the probe must never connect to.
+ETCD_PEER_PORT = 2380
 ETCD_BINARY = os.environ.get("ETCD_BINARY") or shutil.which("etcd")
 FIO = shutil.which("fio")
 
@@ -72,6 +74,32 @@ def listener(host: str = "127.0.0.1") -> Iterator[int]:
     thread.start()
     try:
         yield server.server_address[1]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@contextmanager
+def counting_listener(host: str = "127.0.0.1", port: int = 0) -> Iterator[tuple[int, Any]]:
+    """A listener like `listener`, on the given port or a free one, that also counts the connections it accepted; yields the port and a function returning the count."""
+    accepted = 0
+    lock = threading.Lock()
+
+    class Handler(socketserver.BaseRequestHandler):
+        def handle(self) -> None:
+            nonlocal accepted
+            with lock:
+                accepted += 1
+
+    class Server(socketserver.ThreadingTCPServer):
+        allow_reuse_address = True
+        address_family = socket.AF_INET6 if ":" in host else socket.AF_INET
+
+    server = Server((host, port), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server.server_address[1], lambda: accepted
     finally:
         server.shutdown()
         server.server_close()
@@ -168,7 +196,7 @@ class ProbeCase(unittest.TestCase):
             "ELIGIBLE_LABEL": ELIGIBLE_LABEL,
             "REPORT_SECONDS": str(SAMPLE_SECONDS),
             "REPORT_ONCE": "true",
-            "ETCD_PEER_PORT": "1",
+            "SUPERVISOR_PORT": "1",
             "FSYNC_DIR": str(self.fsync_dir),
             "SYS_CLASS_NET": str(self.sys / "class" / "net"),
             "PROC_NET_ROUTE": str(self.route),
@@ -356,9 +384,9 @@ class ConnectTest(ProbeCase):
     def peers(self, address: str = "127.0.0.1") -> list[dict[str, Any]]:
         return [node("peer", voter=True, address=address), node("me", eligible=True)]
 
-    def test_a_connect_to_a_listening_peer_port_is_its_real_time_in_milliseconds(self) -> None:
+    def test_a_connect_to_a_listening_supervisor_port_is_its_real_time_in_milliseconds(self) -> None:
         with listener() as port:
-            completed = self.probe(voters=self.peers(), ETCD_PEER_PORT=str(port))
+            completed = self.probe(voters=self.peers(), SUPERVISOR_PORT=str(port))
         self.assertEqual(completed.returncode, 0, completed.stderr)
         reading = self.newest()["tcp"]["peer"]
         self.assertGreater(reading, 0)
@@ -366,7 +394,7 @@ class ConnectTest(ProbeCase):
 
     def test_a_connect_that_does_not_complete_is_recorded_as_the_election_timeout(self) -> None:
         port = closed_port()
-        completed = self.probe(voters=self.peers(), ETCD_PEER_PORT=str(port))
+        completed = self.probe(voters=self.peers(), SUPERVISOR_PORT=str(port))
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(self.newest()["tcp"]["peer"], ELECTION_TIMEOUT_MS)
 
@@ -381,22 +409,44 @@ class ConnectTest(ProbeCase):
     def test_the_peer_is_dialled_at_its_etcd_member_s_address_not_its_node_ip(self) -> None:
         # A voter whose member moved onto its LAN address (github_runner_cluster_etcd_peers_over_lan) listens for peers there and not on its InternalIP, which stays the mesh address; an address reserved for documentation stands in for that InternalIP, where nothing answers.
         with listener() as port:
-            completed = self.probe(voters=[node("peer", voter=True, address="192.0.2.1", etcd_address="127.0.0.1"), node("me", eligible=True)], ETCD_PEER_PORT=str(port), ELECTION_TIMEOUT_MS="400")
+            completed = self.probe(voters=[node("peer", voter=True, address="192.0.2.1", etcd_address="127.0.0.1"), node("me", eligible=True)], SUPERVISOR_PORT=str(port), ELECTION_TIMEOUT_MS="400")
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertLess(self.newest()["tcp"]["peer"], 400)
 
     def test_an_ipv6_peer_address_is_bracketed(self) -> None:
         try:
             with listener("::1") as port:
-                completed = self.probe(voters=self.peers("::1"), ETCD_PEER_PORT=str(port))
+                completed = self.probe(voters=self.peers("::1"), SUPERVISOR_PORT=str(port))
         except OSError:
             self.skipTest("no IPv6 loopback on this host")
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertLess(self.newest()["tcp"]["peer"], ELECTION_TIMEOUT_MS)
 
+    def test_no_reading_connects_to_etcds_peer_port_only_to_the_supervisors(self) -> None:
+        # etcd logs every connection to its peer port that does not complete a TLS handshake ("rejected connection on peer endpoint"), so a probe that dialled it would put a line in every voter's log each period. A listener stands in for each port at the peer's address, etcd's on its real port; a voter's sample and a standby's are both taken.
+        try:
+            peer_listener = counting_listener(port=ETCD_PEER_PORT)
+            peer_port, peer_connections = peer_listener.__enter__()
+        except OSError:
+            self.skipTest(f"port {ETCD_PEER_PORT} is in use on this host")
+        self.addCleanup(peer_listener.__exit__, None, None, None)
+        with counting_listener() as (supervisor_port, supervisor_connections), metrics_server([page("before")]) as url:
+            for name, voters in (("me", self.peers()), ("peer", [node("peer", voter=True), node("me", voter=True)])):
+                completed = self.probe(name, voters=voters, SUPERVISOR_PORT=str(supervisor_port), ETCD_METRICS_URL=url)
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                self.assertLess(self.newest(name)["tcp"]["me" if name == "peer" else "peer"], ELECTION_TIMEOUT_MS)
+            self.assertEqual(peer_connections(), 0)
+            self.assertEqual(supervisor_connections(), 2, "one connect per peer per sample")
+
+    def test_the_script_names_no_etcd_peer_port(self) -> None:
+        # The static half of the test above: no setting, default or URL in the probe or its DaemonSet names 2380, etcd's peer port.
+        for path in (SCRIPT, Path(__file__).resolve().parents[2] / "roles" / "github_runner_arc" / "templates" / "fleet-role.yaml.j2"):
+            code = "\n".join(line for line in path.read_text().splitlines() if not line.lstrip().startswith(("#", "{#")))
+            self.assertNotRegex(code, r"\b2380\b|ETCD_PEER_PORT", path.name)
+
     def test_a_node_does_not_measure_itself(self) -> None:
         with listener() as port:
-            completed = self.probe("peer", voters=self.peers(), ETCD_PEER_PORT=str(port))
+            completed = self.probe("peer", voters=self.peers(), SUPERVISOR_PORT=str(port))
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(self.newest("peer")["tcp"], {})
 
@@ -407,7 +457,7 @@ class EtcdReadingTest(ProbeCase):
         self.nodes = [node("me", voter=True), node("p1", voter=True), node("p2", voter=True)]
 
     def pass_with(self, url: str) -> subprocess.CompletedProcess[str]:
-        return self.probe(ETCD_METRICS_URL=url, ETCD_PEER_PORT=str(closed_port()))
+        return self.probe(ETCD_METRICS_URL=url, SUPERVISOR_PORT=str(closed_port()))
 
     def test_the_first_sample_records_the_gauges_and_nothing_gained(self) -> None:
         with metrics_server([page("before")]) as url:
@@ -731,7 +781,7 @@ class RingTest(ProbeCase):
         process = subprocess.Popen(
             [str(Path(__file__).resolve().parents[2] / "scripts" / "fleet-role-probe.sh")],
             env=self.cluster.env(
-                NODE_NAME="me", NAMESPACE=NAMESPACE, ELECTION_TIMEOUT_MS=str(ELECTION_TIMEOUT_MS), ELIGIBLE_LABEL=ELIGIBLE_LABEL, REPORT_SECONDS="1", ETCD_PEER_PORT="1", FSYNC_DIR=str(self.fsync_dir),
+                NODE_NAME="me", NAMESPACE=NAMESPACE, ELECTION_TIMEOUT_MS=str(ELECTION_TIMEOUT_MS), ELIGIBLE_LABEL=ELIGIBLE_LABEL, REPORT_SECONDS="1", SUPERVISOR_PORT="1", FSYNC_DIR=str(self.fsync_dir),
                 SYS_CLASS_NET=str(self.sys / "class" / "net"), PROC_NET_ROUTE=str(self.route), FLEET_REGRADE_CORE=str(REGRADE_CORE), NODE_LINK=str(NODE_LINK), LINK_LABEL=LINK_LABEL, PSI_FILE=str(self.psi), MEMINFO_FILE=str(self.meminfo), **env,
             ),
             stdout=subprocess.DEVNULL,
@@ -771,7 +821,7 @@ class RingTest(ProbeCase):
         process = subprocess.Popen(
             [str(SCRIPT)],
             env=self.cluster.env(
-                NODE_NAME="me", NAMESPACE=NAMESPACE, ELECTION_TIMEOUT_MS=str(ELECTION_TIMEOUT_MS), ELIGIBLE_LABEL=ELIGIBLE_LABEL, REPORT_SECONDS="600", ETCD_PEER_PORT="1", FSYNC_DIR=str(self.fsync_dir),
+                NODE_NAME="me", NAMESPACE=NAMESPACE, ELECTION_TIMEOUT_MS=str(ELECTION_TIMEOUT_MS), ELIGIBLE_LABEL=ELIGIBLE_LABEL, REPORT_SECONDS="600", SUPERVISOR_PORT="1", FSYNC_DIR=str(self.fsync_dir),
                 SYS_CLASS_NET=str(self.sys / "class" / "net"), PROC_NET_ROUTE=str(self.route), FLEET_REGRADE_CORE=str(REGRADE_CORE), NODE_LINK=str(NODE_LINK), LINK_LABEL=LINK_LABEL, PSI_FILE=str(self.psi), MEMINFO_FILE=str(self.meminfo), **env,
             ),
             stdout=subprocess.DEVNULL,
@@ -945,7 +995,7 @@ class CheckTest(ProbeCase):
 
     def test_connect_prints_the_milliseconds_to_a_listener(self) -> None:
         with listener() as port:
-            completed = self.check("connect", "127.0.0.1", ETCD_PEER_PORT=str(port))
+            completed = self.check("connect", "127.0.0.1", SUPERVISOR_PORT=str(port))
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertLess(float(completed.stdout), ELECTION_TIMEOUT_MS)
         self.assertGreater(float(completed.stdout), 0)

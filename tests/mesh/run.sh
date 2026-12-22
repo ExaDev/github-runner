@@ -1494,6 +1494,11 @@ scenario_role_controller() {
   # A node in a container sees only its veth, so what each probe reports is the label the role published.
   role_status | jq -e --arg link "$link" '[.hosts[] | .link == $link and .link_source == "label"] | all' >/dev/null || fail "the probes did not report the link the role labelled the nodes with (${link}): $(role_status | jq -c '[.hosts[] | {link, link_source}]')"
 
+  log "No probe connected to etcd's peer port: every server's etcd logged no rejected connection over the window of samples"
+  for index in $(seq 1 $((agent_from - 1))); do
+    if docker logs "$(container "$index")" 2>&1 | grep -F 'rejected connection on peer endpoint'; then fail "$(node_name "$index")'s etcd rejected a connection on its peer port"; fi
+  done
+
   role_controller_slow_voter_named
 
   log "A voter is paused: the controller reports that it would not act"
