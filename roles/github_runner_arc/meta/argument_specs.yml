@@ -243,6 +243,13 @@ argument_specs:
         elements: str
         default: []
         description: Nodes the role removes the eligibility label from, so a node taken off the eligible set runs no more of ARC's pods without its label being removed by hand. A node may not be in both lists.
+      github_runner_arc_node_taints:
+        type: dict
+        default: {}
+        description:
+          - Taints the role keeps on nodes through the Kubernetes API, as a mapping of node name to a list of taints, each with key, effect (NoSchedule, PreferNoSchedule or NoExecute) and optionally value. Applied on every run with no k3s restart, so a registered etcd voter can take only the runner pods of the profiles whose tolerations match them.
+          - Every key must start with node-taint.github-runner.exadev.com/ (github_runner_arc_node_taint_prefix); the role owns those taints, removes them from a node that leaves the mapping, and never touches any other taint.
+          - Every host of a cluster that installs ARC must resolve the same mapping.
       github_runner_arc_ghcr_username:
         type: str
         description: Registry user for the pull Secret. Required when the role writes the pull Secret from a static credential.

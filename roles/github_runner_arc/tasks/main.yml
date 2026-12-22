@@ -55,6 +55,15 @@
         github_runner_arc_org_first_profile: "{{ github_runner_arc_local.profiles | selectattr('scope', 'equalto', org | exadev.github_runner.arc_scope) | first }}"
       when: github_runner_arc_manage_image_pull_secret | bool and github_runner_arc_image_pull_secret_source == 'app'
 
+    - name: Wait for the cluster's API before applying node taints
+      ansible.builtin.include_tasks: wait_for_api.yml
+
+    # Before labelling, so a newly listed node is never eligible and untainted. On every run, mapping empty or not: emptying it is how the role is told to remove every taint it owns.
+    - name: Apply the taints the role owns
+      ansible.builtin.include_tasks: taint_nodes.yml
+      vars:
+        github_runner_arc_node_taint_phase: apply
+
     - name: Wait for the cluster's API before label_nodes
       ansible.builtin.include_tasks: wait_for_api.yml
 
@@ -62,7 +71,16 @@
       ansible.builtin.include_tasks: label_nodes.yml
       when: github_runner_arc_node_label_key | length > 0 and (github_runner_arc_labelled_nodes + github_runner_arc_unlabelled_nodes) | length > 0
 
-    # After the nodes are labelled, since eligibility reads the label, and before anything is installed (the platform measures the autoscaled pool's ceiling, and each scale set its own), so that a refused overlap installs nothing. Only with two or more measured profiles in the cluster, since one cannot overlap anything.
+    - name: Wait for the cluster's API before releasing node taints
+      ansible.builtin.include_tasks: wait_for_api.yml
+
+    # After the labels are removed, so a node leaving both lists is never eligible and untainted.
+    - name: Release the taints the role owns from nodes outside its mapping
+      ansible.builtin.include_tasks: taint_nodes.yml
+      vars:
+        github_runner_arc_node_taint_phase: release
+
+    # After the nodes are labelled and the role's own taints applied and released, since eligibility reads both, and before anything is installed (the platform measures the autoscaled pool's ceiling, and each scale set its own), so that a refused overlap installs nothing. Only with two or more measured profiles in the cluster, since one cannot overlap anything.
     - name: Refuse two measured profiles that count the same node
       ansible.builtin.include_tasks: check_measured_overlap.yml
       when: github_runner_arc_fleet.profiles | selectattr('sizing') | selectattr('sizing.measured') | list | length > 1

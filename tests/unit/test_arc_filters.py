@@ -776,7 +776,9 @@ class ProfilesOnDifferentNodesTest(unittest.TestCase):
         check = included.index("check_measured_overlap.yml")
         self.assertLess(check, included.index("install_platform.yml"))
         self.assertLess(check, included.index("install_org.yml"))
-        self.assertEqual(included.index("label_nodes.yml"), check - 1)
+        # After the nodes' labels and the role's own taints have changed for the last time, which is releasing those taints.
+        self.assertLess(included.index("label_nodes.yml"), check)
+        self.assertEqual(included[check - 1], "taint_nodes.yml")
         [read, refuse] = yaml.safe_load((tasks / "check_measured_overlap.yml").read_text())
         self.assertEqual(read["kubernetes.core.k8s_info"], {"kind": "Node"})
         self.assertIn("exadev.github_runner.arc_measured_overlap_errors", refuse["vars"]["github_runner_arc_overlap_problems"])

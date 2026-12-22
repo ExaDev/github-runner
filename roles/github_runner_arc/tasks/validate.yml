@@ -236,6 +236,34 @@
     label: "{{ item.msg }}"
   when: item.failed | bool
 
+- name: Fail on invalid node taints
+  ansible.builtin.fail:
+    msg: "{{ github_runner_arc_node_taint_problems }}"
+  vars:
+    github_runner_arc_node_taint_problems: "{{ github_runner_arc_node_taints | exadev.github_runner.arc_node_taints_errors(github_runner_arc_node_taint_prefix) }}"
+  when: github_runner_arc_node_taint_problems | length > 0
+
+# Every host that installs ARC keeps the role's own taints, and each removes the ones its own mapping leaves out, so two such hosts of one cluster with different mappings would undo each other's taints on every run. Only hosts that reach the taint tasks are compared: those with orgs or a heartbeat gist (main.yml ends the role on any other), in this host's cluster group as validate.yml's fleet is. A host outside its cluster group cannot tell which hosts share its cluster, so it compares none. Another host's mapping is read from hostvars, so one set as a play variable is not seen there; set it in the cluster's group_vars.
+- name: Fail when hosts of this cluster that install ARC resolve different node taints
+  ansible.builtin.fail:
+    msg: "github_runner_arc_node_taints differs between {{ inventory_hostname }} and {{ github_runner_arc_node_taints_disagreeing | join(', ') }}; every host of the cluster that installs ARC must resolve the same mapping, so set it in the cluster's group_vars."
+  vars:
+    github_runner_arc_cluster_group: "{{ github_runner_cluster_group | default('github_runner_cluster') }}"
+    github_runner_arc_node_taints_installers: >-
+      {%- set found = namespace(hosts=[]) -%}
+      {%- for host in groups.get(github_runner_arc_cluster_group, []) if inventory_hostname in groups.get(github_runner_arc_cluster_group, []) and host != inventory_hostname -%}
+      {%- if hostvars[host].github_runner_arc_orgs | default([]) | length > 0 or hostvars[host].github_runner_arc_heartbeat_gist_id | default('') | length > 0 -%}
+      {%- set found.hosts = found.hosts + [host] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ found.hosts }}
+    github_runner_arc_node_taints_disagreeing: >-
+      {{ github_runner_arc_node_taints_installers | map('extract', hostvars) | map(attribute='github_runner_arc_node_taints', default={}) | zip(github_runner_arc_node_taints_installers)
+         | rejectattr('0', 'equalto', github_runner_arc_node_taints) | map(attribute='1') | list }}
+  when:
+    - github_runner_arc_orgs | length > 0 or github_runner_arc_heartbeat_gist_id | length > 0
+    - github_runner_arc_node_taints_disagreeing | length > 0
+
 # The autoscaler runs from whichever host installs the platform, which need not be the host that installs the autoscaled profile, so these are checked on the platform host against the profiles of every host in its cluster.
 - name: Fail when the autoscaler's pool settings are missing or inconsistent
   ansible.builtin.fail:
