@@ -27,8 +27,9 @@
   <true/>
   <key>AbandonProcessGroup</key>
   <true/>
+  <!-- Interactive, as the job that starts the profile at boot or login is (see colima-launchd.plist.j2): this job starts the profile again when it restarts the VM, and everything it starts keeps its ProcessType for life. -->
   <key>ProcessType</key>
-  <string>Background</string>
+  <string>Interactive</string>
   <key>StandardOutPath</key>
   <string>{{ ansible_facts['env']['HOME'] | e }}/Library/Logs/{{ github_runner_cluster_runtime_watchdog_label | e }}.log</string>
   <key>StandardErrorPath</key>

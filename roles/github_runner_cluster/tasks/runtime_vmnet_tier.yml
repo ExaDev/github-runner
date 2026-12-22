@@ -1,0 +1,34 @@
+---
+# macOS hosts with a Colima runtime only (end_checks.yml includes it). Fails when the network bridge of the node's Colima profile (socket_vmnet, which carries every frame into the VM, etcd's heartbeats among them) runs in the darwin background tier. A process launchd starts keeps its job's ProcessType for life, and on Apple silicon one started by a Background job runs only on the efficiency cores, which is the likely cause, not a proven one, of a bridge delaying frames into a voter's VM by more than a second while the Mac was otherwise idle. The jobs that start the profile are Interactive (templates/colima-launchd.plist.j2), but changing a job does not move a bridge that is already running, and the role never restarts a VM for it: a restart takes the node, and on a voter its etcd member, down while it lasts, which is the owner's call. Read-only, so it runs under --check too.
+
+- name: List the running processes, to find the profile's network bridge
+  ansible.builtin.command:
+    argv: [ps, -axww, -o, "pid=,args="]
+  register: github_runner_cluster_vmnet_listing
+  changed_when: false
+  check_mode: false
+
+- name: Read the tier of the profile's network bridge
+  # taskinfo reads another user's process only as root, and socket_vmnet runs as root.
+  ansible.builtin.command:
+    argv: [taskinfo, "{{ item }}"]
+  become: true
+  loop: "{{ github_runner_cluster_vmnet_listing.stdout | exadev.github_runner.cluster_socket_vmnet_pids(github_runner_cluster_runtime_colima_dir ~ '/' ~ github_runner_cluster_effective_runtime.colima_profile ~ '/daemon/vmnet.sock') }}"
+  register: github_runner_cluster_vmnet_taskinfo
+  changed_when: false
+  check_mode: false
+
+- name: Fail while the profile's network bridge runs in the background tier
+  ansible.builtin.fail:
+    msg: >-
+      socket_vmnet (pid {{ item.item }}), the network bridge of the Colima profile {{ github_runner_cluster_effective_runtime.colima_profile }}, runs in the darwin background tier
+      ({{ (item.stdout | exadev.github_runner.cluster_task_tier).apptype }}, darwin BG {{ 'YES' if (item.stdout | exadev.github_runner.cluster_task_tier).darwin_bg else 'NO' }}),
+      which on Apple silicon runs it only on the efficiency cores and can delay every frame into the VM. It keeps the tier of the launchd job that started the profile;
+      the job is Interactive, and the bridge takes that tier when the job next starts the profile. This role does not restart a running VM: stop the profile
+      (colima stop --profile {{ github_runner_cluster_effective_runtime.colima_profile }}) and start its job again
+      ({{ 'sudo launchctl kickstart system/' if github_runner_cluster_runtime_at_boot | bool else 'launchctl kickstart gui/' ~ ansible_facts['user_uid'] ~ '/' }}{{ github_runner_cluster_runtime_launchd_label }}),
+      at a time the node may be down, then run the role again.
+  loop: "{{ github_runner_cluster_vmnet_taskinfo.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: (item.stdout | exadev.github_runner.cluster_task_tier).background
