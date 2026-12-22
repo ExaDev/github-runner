@@ -377,10 +377,11 @@ class TemplateTest(unittest.TestCase):
 
     def test_the_units_and_configurations_are_templates_the_role_has(self) -> None:
         templates = sorted(path.name for path in (ROLE / "templates" / "native").iterdir())
-        self.assertEqual(templates, ["agent.yaml.j2", "fleet-regrade.service.j2", "fleet-role-actuator.service.j2", "join.yaml.j2", "k3s-agent.service.j2", "k3s.service.j2", "server.yaml.j2"])
+        self.assertEqual(templates, ["agent.yaml.j2", "fleet-regrade.service.j2", "fleet-role-actuator.service.j2", "join.yaml.j2", "k3s-agent.service.j2", "k3s.service.j2", "own-arch-binfmt.service.j2", "server.yaml.j2"])
         config = (ROLE / "tasks" / "native" / "config.yml").read_text()
         for name in ("agent.yaml.j2", "server.yaml.j2", "join.yaml.j2", "native/{{ item }}.service.j2"):
             self.assertIn(name, config)
+        self.assertIn("native/own-arch-binfmt.service.j2", (ROLE / "tasks" / "native" / "binfmt.yml").read_text())
         self.assertEqual((DEFAULTS["github_runner_cluster_native_agent_service"], DEFAULTS["github_runner_cluster_native_server_service"]), ("k3s-agent", "k3s"))
 
     def test_every_secret_task_logs_nothing(self) -> None:
@@ -448,7 +449,7 @@ class NativeRoleTest(NativeRoleHarness):
 
         calls = self.calls()
         self.assertIn(f"apt-get install --yes --no-install-recommends --allow-downgrades tailscale={TAILSCALE_VERSION}", calls)
-        self.assertEqual([call for call in calls if call.startswith("systemctl") and "is-" not in call], ["systemctl enable --now tailscaled", "systemctl daemon-reload", "systemctl enable k3s-agent", "systemctl start k3s-agent"])
+        self.assertEqual([call for call in calls if call.startswith("systemctl") and "is-" not in call], ["systemctl enable --now tailscaled", "systemctl daemon-reload", "systemctl enable --now github-runner-own-arch-binfmt", "systemctl daemon-reload", "systemctl enable k3s-agent", "systemctl start k3s-agent"])
 
     def test_the_unit_runs_the_installed_binary_under_the_wrapper_with_the_hosts_join_name(self) -> None:
         self.assertEqual(self.run_role().returncode, 0)
