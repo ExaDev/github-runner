@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from arc_role import locked_steps
 
 ROOT = Path(__file__).resolve().parents[2]
 ROLE = ROOT / "roles" / "github_runner_arc"
@@ -20,7 +21,6 @@ _SPEC.loader.exec_module(arc)
 VARS: dict[str, Any] = yaml.safe_load((ROLE / "vars" / "main.yml").read_text())
 DEFAULTS: dict[str, Any] = yaml.safe_load((ROLE / "defaults" / "main.yml").read_text())
 SPECS: dict[str, Any] = yaml.safe_load((ROLE / "meta" / "argument_specs.yml").read_text())
-MAIN: list[dict[str, Any]] = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
 VALIDATE = (ROLE / "tasks" / "validate.yml").read_text()
 
 PREFIX = "node-taint.github-runner.exadev.com/"
@@ -194,9 +194,7 @@ class TasksTest(unittest.TestCase):
 
     def test_taints_are_applied_before_labelling_and_released_after_it_on_every_run(self) -> None:
         # Applied first, so a newly listed node is never labelled and untainted, when the scheduler could place a listener there that NoSchedule would never evict; released last, for the same reason on a node leaving both lists. Neither is gated on the mapping: emptying it is how the role is told to remove every taint it owns.
-        [install] = [task for task in MAIN if task.get("name") == "Install into the cluster"]
-        # The role changes the cluster inside a nested block that holds the deploy lock (tasks/deploy_lock.yml).
-        block = next(task for task in install["block"] if "block" in task)["block"]
+        block = locked_steps()
         included = [task.get("ansible.builtin.include_tasks") for task in block]
         phases = [(index, task["vars"]["github_runner_arc_node_taint_phase"]) for index, task in enumerate(block) if task.get("ansible.builtin.include_tasks") == "taint_nodes.yml"]
         self.assertEqual([phase for _, phase in phases], ["apply", "release"])

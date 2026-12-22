@@ -7,6 +7,8 @@ import unittest
 from pathlib import Path
 from typing import Any
 
+from arc_role import locked_steps
+
 PLUGIN = Path(__file__).resolve().parents[2] / "plugins" / "filter" / "arc.py"
 _spec = importlib.util.spec_from_file_location("arc_filters", PLUGIN)
 assert _spec is not None and _spec.loader is not None
@@ -783,8 +785,7 @@ class ProfilesOnDifferentNodesTest(unittest.TestCase):
         import yaml
 
         tasks = Path(PLUGIN).parents[2] / "roles" / "github_runner_arc" / "tasks"
-        [install] = [task for task in yaml.safe_load((tasks / "main.yml").read_text()) if task.get("name") == "Install into the cluster"]
-        included = [task.get("ansible.builtin.include_tasks") for task in install["block"]]
+        included = [task.get("ansible.builtin.include_tasks") for task in locked_steps()]
         check = included.index("check_measured_overlap.yml")
         self.assertLess(check, included.index("install_platform.yml"))
         self.assertLess(check, included.index("install_org.yml"))
