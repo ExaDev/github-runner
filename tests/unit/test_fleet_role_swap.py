@@ -123,11 +123,13 @@ class SwapCase(ControllerCase):
     def kubelet_lease(self, node: str, seconds_ago: float = 0) -> None:
         self.cluster.leases[f"kube-node-lease/{node}"] = {"spec": {"renewTime": iso(seconds_ago)}}
 
-    def previous(self, step: str, since_ago: float = 0, **fields: Any) -> None:
-        """The status the last pass published: the swap at this step since this long ago."""
+    def previous(self, step: str, since_ago: float = 0, changed_ago: float | None = None, **fields: Any) -> None:
+        """The status the last pass published: the swap at this step since this long ago, and the voters as they are, last changed this long ago (never, by default)."""
         now = int(time.time())
         record = {"id": self.id, "out": OUT, "in": IN, "step": step, "started_at": now - 60, "step_since": now - int(since_ago), "deadline": now, "manual": True, "snapshot": None, "outgoing_pending": False, **fields}
-        self.cluster.set_status({"swap": record, "membership": {"voters": [h.name for h in self.hosts if h.voter], "changed_at": None, "cooldown_until": None}})
+        changed_at = None if changed_ago is None else now - int(changed_ago)
+        cooldown_until = None if changed_at is None else changed_at + COOLDOWN_SECONDS
+        self.cluster.set_status({"swap": record, "membership": {"voters": [h.name for h in self.hosts if h.voter], "changed_at": changed_at, "cooldown_until": cooldown_until}})
 
     # --- Running ---
 
@@ -624,8 +626,9 @@ class OutgoingTest(SwapCase):
         self.assertEqual(self.labels(OUT)[LEVEL_LABEL], "etcd-only")
 
     def test_an_outgoing_voter_every_other_voter_cannot_reach_is_cordoned_though_it_says_it_is_ready(self) -> None:
-        # Its kubelet's last word was Ready and its probe has gone silent; the others' connects to it all time out, so the gates do not wait on its report.
+        # Its kubelet's last word was Ready and its probe has gone silent; the others' connects to it all time out, so the gates do not wait on its report. The candidate's promotion changed the membership a minute ago, which those connects say nothing about.
         self.at_candidate_uncordoned()
+        self.previous("gates", changed_ago=60)
         self.hosts[2].stale_by = 10 * SAMPLE_SECONDS
         for host in self.hosts[:2] + self.hosts[3:]:
             host.tcp = {peer.name: (ELECTION_TIMEOUT_MS if peer.name == OUT else 5.0) for peer in self.hosts if peer.name != host.name}
@@ -635,6 +638,7 @@ class OutgoingTest(SwapCase):
 
     def test_an_outgoing_voter_that_is_silent_and_reachable_holds_the_gates(self) -> None:
         self.at_candidate_uncordoned()
+        self.previous("gates", changed_ago=60)
         self.hosts[2].stale_by = 10 * SAMPLE_SECONDS
         self.ok_pass()
         self.assertFalse(self.cordoned(OUT))

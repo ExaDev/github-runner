@@ -243,3 +243,19 @@ class RoleDirectoryTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExitZeroRestartTest(unittest.TestCase):
+    """k3s exits 0 without a word on paths its own code treats as a clean stop (pkg/daemons/executor/embed.go calls os.Exit(0) when an embedded component returns nil or an error wrapping context.Canceled, and a SIGTERM ends it through a cancelled context), and the entrypoint execs it, so the container or unit ends with status 0. Only a restart policy that restarts on success brings the node back."""
+
+    def test_the_node_containers_restart_after_an_exit_with_status_zero(self) -> None:
+        services = yaml.safe_load((ROLE / "files" / "docker-compose.yml").read_text())["services"]
+        for name in ("k3s", "k3s-agent"):
+            with self.subTest(service=name):
+                self.assertIn(services[name]["restart"], ("unless-stopped", "always"))
+
+    def test_the_native_k3s_units_restart_after_an_exit_with_status_zero(self) -> None:
+        for unit in ("k3s.service.j2", "k3s-agent.service.j2"):
+            with self.subTest(unit=unit):
+                settings = (ROLE / "templates" / "native" / unit).read_text().splitlines()
+                self.assertIn("Restart=always", settings)

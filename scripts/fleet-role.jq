@@ -87,11 +87,11 @@ $config as $c
 
 | def window($name): ($probes[$name].samples // []) | map(select(.t >= ($changed_at // 0))) | .[-window_samples:];
 
-  # The voters every other voter has found cut off: each other voter's probe reported in the last stale_after_samples periods and holds a whole window of readings towards it whose tail is the election timeout, the reading a connect that never completes gets, so at least two of its window's connects to it never completed (the tail of a whole window is its second largest reading). Only a host whose own path has failed is cut off from every peer at once; a slow link between two voters shows from those two alone. Read from its peers alone, so it stands when the voter's own probe cannot report, which a host starved of CPU or memory is the first to lose: its connections time out in both directions and so do its calls to the API. By name, with the voters that found it so.
+  # The voters every other voter has found cut off: each other voter's probe reported in the last stale_after_samples periods and holds a whole window of readings towards it, the last window_samples whether or not the membership changed among them, since a connect to a host's supervisor port says the same of it under any membership (a swap's own promotion changes it, and a window measured only since then would leave the voter it is taking out uncounted for a whole window), whose tail is the election timeout, the reading a connect that never completes gets, so at least two of its window's connects to it never completed (the tail of a whole window is its second largest reading). Only a host whose own path has failed is cut off from every peer at once; a slow link between two voters shows from those two alone. Read from its peers alone, so it stands when the voter's own probe cannot report, which a host starved of CPU or memory is the first to lose: its connections time out in both directions and so do its calls to the API. By name, with the voters that found it so.
   ($voter_names | map(. as $v
      | ($voter_names | map(select(. != $v))) as $others
      | ($others | map(select(. as $o | ($probes[$o].samples[-1].t // 0) >= ($now - $stale_seconds)
-                                   and (pair(window($o); $v; null) | .readings >= window_samples and .tcp_ms >= $c.election_timeout_ms)))) as $found
+                                   and (pair(($probes[$o].samples // []) | .[-window_samples:]; $v; null) | .readings >= window_samples and .tcp_ms >= $c.election_timeout_ms)))) as $found
      | select(($others | length) > 0 and ($found | length) == ($others | length))
      | {key: $v, value: $found}) | from_entries) as $cut_off
 
