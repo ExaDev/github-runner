@@ -1,3 +1,22 @@
+## [3.22.0](https://github.com/ExaDev/github-runner/compare/v3.21.0...v3.22.0) (2026-12-22)
+
+### Features
+
+* **arc:** keep the role's own node taints through the API ([77fc74f](https://github.com/ExaDev/github-runner/commit/77fc74fdcbab2b7a57c4d06414bec5232ebf40bf))
+
+### Bug Fixes
+
+* **github_runner_arc:** end each taint task's name with its phase ([6e7f617](https://github.com/ExaDev/github-runner/commit/6e7f617aab2026aefd13ec0f15003813877822b1))
+
+### Documentation
+
+* **arc:** document nodes kept for chosen profiles only ([05cabe2](https://github.com/ExaDev/github-runner/commit/05cabe2e33bcb78c271b33337e6b2e0c164de2c7))
+
+### Tests
+
+* **arc:** guard the role's own node taints ([25eec26](https://github.com/ExaDev/github-runner/commit/25eec2606f95dcb4b9c6745c25ad9c1c8ee34b86))
+* **arc:** read the pressure reporter's DaemonSet among templated definitions ([f29cd80](https://github.com/ExaDev/github-runner/commit/f29cd80287c4633c5cf47c196762006c3230a45f))
+
 ## [3.21.0](https://github.com/ExaDev/github-runner/compare/v3.20.2...v3.21.0) (2026-12-22)
 
 ### Features
