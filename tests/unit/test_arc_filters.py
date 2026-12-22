@@ -1171,6 +1171,17 @@ class VoterTolerationTest(unittest.TestCase):
     def test_a_toleration_of_every_taint_counts(self) -> None:
         self.assertEqual(len(arc.arc_voter_toleration_errors([self.profile("-dind", [{"operator": "Exists"}])], ["Example-dind"], [self.VOTER])), 1)
 
+    def test_a_voters_passing_condition_refuses_nothing(self) -> None:
+        # The same play must not pass or fail by whether a voter is cordoned, not ready or held vote-only when it runs.
+        for taint in (
+            {"key": "node.kubernetes.io/unschedulable", "effect": "NoSchedule"},
+            {"key": "node.kubernetes.io/unreachable", "effect": "NoExecute"},
+            {"key": "github-runner.exadev.com/vote-only", "value": "fleet-role", "effect": "NoSchedule"},
+        ):
+            with self.subTest(key=taint["key"]):
+                voter = node("voter-1", labels={**ELIGIBLE_LABEL, **ETCD_VOTER_LABEL}, taints=[taint])
+                self.assertEqual(arc.arc_voter_toleration_errors([self.profile("-dind", [{"operator": "Exists"}])], ["Example-dind"], [voter]), [])
+
     def test_an_unprivileged_profile_may_tolerate_it(self) -> None:
         self.assertEqual(arc.arc_voter_toleration_errors([self.profile("", [VOTER_TOLERATION])], [], [self.VOTER]), [])
 

@@ -316,6 +316,12 @@ def _tolerates(tolerations: Sequence[Mapping[str, Any]], taint: Mapping[str, Any
     return False
 
 
+def _is_condition_taint(taint: Mapping[str, Any]) -> bool:
+    """Whether taint marks a passing condition of its node, set and lifted by Kubernetes or the role controller, rather than a choice of what the node takes."""
+    key = str(taint.get("key", ""))
+    return key == _VOTE_ONLY_TAINT_KEY or key.startswith(_CONDITION_TAINT_PREFIX)
+
+
 def _node_eligibility(node: Mapping[str, Any], node_selector: Mapping[str, Any], tolerations: Sequence[Mapping[str, Any]] = ()) -> tuple[str, str]:
     """Return why runner pods can never be placed on node (empty when they can), and any passing condition that keeps them off it for now. A taint that one of tolerations matches does not keep them off."""
     labels = (node.get("metadata") or {}).get("labels") or {}
@@ -328,8 +334,7 @@ def _node_eligibility(node: Mapping[str, Any], node_selector: Mapping[str, Any],
         if taint.get("effect") not in _REPELLING_TAINT_EFFECTS or _tolerates(tolerations, taint):
             continue
         description = f"has the taint {taint.get('key')}:{taint.get('effect')}"
-        key = str(taint.get("key", ""))
-        if key != _VOTE_ONLY_TAINT_KEY and not key.startswith(_CONDITION_TAINT_PREFIX):
+        if not _is_condition_taint(taint):
             return description, ""
         conditions.append(description)
     return "", ", ".join(conditions)
@@ -838,7 +843,7 @@ def arc_privileged_pod(values: Mapping[str, Any]) -> bool:
 def arc_voter_toleration_errors(profiles: Sequence[Mapping[str, Any]], privileged: Sequence[str], nodes: Sequence[Mapping[str, Any]]) -> list[str]:
     """Refuse a profile whose runner pods are privileged that tolerates a taint an etcd voter carries.
 
-    A taint on a voter is how a fleet keeps the voter for runner pods it trusts with the node's etcd member. A privileged container can reach the node's kernel, devices and filesystem, so a job in one (a Docker-in-Docker build, an image build) can exhaust or take down the node, and the vote with it. A voter is a node carrying _ETCD_VOTER_LABEL, which k3s sets on every etcd member, read live so that a vote the role controller has moved is followed.
+    A taint on a voter is how a fleet keeps the voter for runner pods it trusts with the node's etcd member. A privileged container can reach the node's kernel, devices and filesystem, so a job in one (a Docker-in-Docker build, an image build) can exhaust or take down the node, and the vote with it. A voter is a node carrying _ETCD_VOTER_LABEL, which k3s sets on every etcd member, read live so that a vote the role controller has moved is followed. A taint for a passing condition (_is_condition_taint) is not such a choice and refuses nothing, so a run does not fail because a voter happens to be cordoned, not ready or held vote-only.
 
     Args:
         profiles: expanded profiles (arc_profiles), each with label and tolerations. privileged: the labels of the profiles whose rendered values arc_privileged_pod finds privileged. nodes: Node objects, as kubernetes.core.k8s_info returns them.
@@ -853,7 +858,7 @@ def arc_voter_toleration_errors(profiles: Sequence[Mapping[str, Any]], privilege
             continue
         for voter in voters:
             for taint in (voter.get("spec") or {}).get("taints") or []:
-                if taint.get("effect") in _REPELLING_TAINT_EFFECTS and _tolerates(profile["tolerations"], taint):
+                if taint.get("effect") in _REPELLING_TAINT_EFFECTS and not _is_condition_taint(taint) and _tolerates(profile["tolerations"], taint):
                     errors.append(
                         f"{profile['label']} runs privileged runner pods (Docker-in-Docker or image builds) and tolerates etcd voter {voter['metadata']['name']}'s taint {taint.get('key')}:{taint.get('effect')}; "
                         "a privileged job can take the node, and its etcd member, down with it, so leave that toleration off this profile"
