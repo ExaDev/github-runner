@@ -1,5 +1,5 @@
 ---
-# Runs some of the cluster role's task files (check_tasks, comma-separated: versions, the default, running_version, compose_files, k3s_cpu, or topology followed by another) through the role itself, for tests/unit/test_cluster_versions.py, test_cluster_k3s_cpu.py and the other tests that pass check_tasks, so that its defaults load as role defaults do in a real run: below the inventory the test writes, and absent from every host's hostvars.
+# Runs some of the cluster role's task files (check_tasks, comma-separated: versions, the default, running_version, compose_files, k3s_reserved, or topology followed by another) through the role itself, for tests/unit/test_cluster_versions.py, test_cluster_k3s_cpu.py and the other tests that pass check_tasks, so that its defaults load as role defaults do in a real run: below the inventory the test writes, and absent from every host's hostvars.
 - name: Run the cluster role's version checks
   hosts: "{{ check_hosts | default('github_runner_cluster') }}"
   connection: local

@@ -77,8 +77,8 @@
 - name: Check etcd's heartbeat interval and election timeout
   ansible.builtin.include_tasks: etcd_timing.yml
 
-- name: Check the CPU a Compose server keeps for k3s
-  ansible.builtin.include_tasks: k3s_cpu.yml
+- name: Check the CPU and memory a server keeps for k3s
+  ansible.builtin.include_tasks: k3s_reserved.yml
 
 - name: Check whether NetworkPolicy is enforced, the same on every host
   ansible.builtin.include_tasks: network_policy.yml

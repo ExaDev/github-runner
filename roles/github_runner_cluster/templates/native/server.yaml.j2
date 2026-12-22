@@ -25,6 +25,16 @@ etcd-arg:
   - {{ ('election-timeout=' ~ github_runner_cluster_etcd_election_timeout) | to_json }}
 {% endif %}
 resolv-conf: {{ (github_runner_cluster_native_run_dir ~ '/' ~ github_runner_cluster_native_server_runtime_dir ~ '/resolv.conf') | to_json }}
+{% if (github_runner_cluster_k3s_kube_reserved_memory ~ github_runner_cluster_k3s_system_reserved_memory) | length > 0 %}
+# The memory the kubelet keeps out of the node's allocatable for k3s and for what else runs on the host (github_runner_cluster_k3s_kube_reserved_memory and github_runner_cluster_k3s_system_reserved_memory), as a Compose server passes it (k3s/node-entrypoint.sh's set_kube_reserved_flags). The CPU reservation is a Compose server's only, beside the cgroup weight a native server does not take.
+kubelet-arg:
+{% if github_runner_cluster_k3s_kube_reserved_memory | length > 0 %}
+  - {{ ('kube-reserved=memory=' ~ github_runner_cluster_k3s_kube_reserved_memory) | to_json }}
+{% endif %}
+{% if github_runner_cluster_k3s_system_reserved_memory | length > 0 %}
+  - {{ ('system-reserved=memory=' ~ github_runner_cluster_k3s_system_reserved_memory) | to_json }}
+{% endif %}
+{% endif %}
 {% if github_runner_cluster_node_taints | length > 0 %}
 node-taint:
 {% for taint in github_runner_cluster_node_taints %}

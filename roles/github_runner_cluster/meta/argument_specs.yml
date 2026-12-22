@@ -1,5 +1,5 @@
 ---
-# The variables that choose and tune the native node mode, those both modes share that are declared here, and the CPU a Compose server keeps for k3s (also checked by tasks/k3s_cpu.yml, which the tests run on its own), checked when the role runs (the main entry point), and those of the VM priority daemon, checked by tasks/vm_priority.yml itself whichever way it is reached (the vm_priority entry point). defaults/main.yml holds each default and the reasoning behind it, and also the Docker path's own variables, which are not declared here: an option that is not declared is not checked.
+# The variables that choose and tune the native node mode, those both modes share that are declared here, and the CPU a Compose server keeps for k3s (also checked by tasks/k3s_reserved.yml, which the tests run on its own), checked when the role runs (the main entry point), and those of the VM priority daemon, checked by tasks/vm_priority.yml itself whichever way it is reached (the vm_priority entry point). defaults/main.yml holds each default and the reasoning behind it, and also the Docker path's own variables, which are not declared here: an option that is not declared is not checked.
 argument_specs:
   main:
     short_description: Brings a host up as a k3s node, in a container under Docker Compose or natively under systemd.
@@ -24,6 +24,14 @@ argument_specs:
         type: str
         default: 300m
         description: The CPU, in millicores (for example 300m), a Compose server's kubelet keeps out of the node's allocatable for k3s (--kubelet-arg=kube-reserved=cpu=<this>), so the scheduler does not promise pods the CPU the weight gives k3s first. Empty passes no reservation. The default is the most CPU k3s's resource profiling measured a server with a workload using.
+      github_runner_cluster_k3s_kube_reserved_memory:
+        type: str
+        default: 1613Mi
+        description: The memory, a Kubernetes quantity in Ki, Mi or Gi, a server's kubelet keeps out of the node's allocatable for k3s (kube-reserved memory), so the scheduler admits only the pods that fit beside etcd and the API server and the kubelet caps the pods' cgroup at what is left. Compose and native servers; empty passes no reservation. The default is the most memory k3s's resource profiling measured a server with a workload and embedded etcd using.
+      github_runner_cluster_k3s_system_reserved_memory:
+        type: str
+        default: ""
+        description: The memory, a Kubernetes quantity in Ki, Mi or Gi, a server's kubelet keeps out of allocatable for what else shares its machine or VM outside Kubernetes (system-reserved memory), set per host from those workloads' measured peak. Empty, the default, passes none.
       github_runner_cluster_native_start:
         type: bool
         default: true

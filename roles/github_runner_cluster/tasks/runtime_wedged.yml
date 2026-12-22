@@ -138,10 +138,9 @@
               {%- if github_runner_cluster_runtime_agent_process.rc == 0 and words | length == 2 and words[1].split()[0].split('/')[-1] == 'limactl' and 'hostagent' in words[1].split()[1:] and words[0] is match('^([0-9]+-)?([0-9]+:)?[0-9]+:[0-9]+$') -%}
               {%- set days_and_rest = words[0].split('-') -%}
               {%- set days = days_and_rest[0] | int if days_and_rest | length > 1 else 0 -%}
-              {%- set parts = (days_and_rest[-1].split(':') | map('int') | list) -%}
+              {%- set parts = days_and_rest[-1].split(':') | map('int') | list -%}
               {%- set clock = parts[-1] + 60 * parts[-2] + (3600 * parts[-3] if parts | length > 2 else 0) -%}
-              {{ days * 86400 + clock }}
-              {%- else -%}-1{%- endif -%}
+              {{ days * 86400 + clock }}{%- else -%}-1{%- endif -%}
             github_runner_cluster_runtime_context_socket_ok: >-
               {{ github_runner_cluster_runtime_context_endpoint.rc == 0
                  and github_runner_cluster_runtime_context_endpoint.stdout | trim
