@@ -52,7 +52,7 @@ class Watchdog(unittest.TestCase):
             path.chmod(path.stat().st_mode | stat.S_IXUSR)
         self.install = self.work / "install"
         self.install.mkdir()
-        for name in ("colima-watchdog.sh", "run_bounded.pl", "colima_vm.pl"):
+        for name in ("colima-watchdog.sh", "run_bounded.pl", "colima_vm.pl", "colima-start.sh"):
             shutil.copy(FILES / name, self.install / name)
         self.state = self.work / "state"
         self.home = self.work / "colima"
@@ -71,6 +71,7 @@ class Watchdog(unittest.TestCase):
             "HOME": str(self.work),
             "COLIMA_HOME": str(self.home),
             "WATCHDOG_PROFILE": PROFILE,
+            "COLIMA_BRIDGE_PID_DIR": str(self.work / "bridge-pids"),
             "WATCHDOG_STATE_DIR": str(self.state),
             "WATCHDOG_PROBE_TIMEOUT": "5",
             "WATCHDOG_KILL_GRACE": "1",
