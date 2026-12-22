@@ -1,3 +1,10 @@
+## [4.0.3](https://github.com/ExaDev/github-runner/compare/v4.0.2...v4.0.3) (2026-12-22)
+
+### Bug Fixes
+
+* **role-controller:** count a voter cut off across a membership change ([9be41ff](https://github.com/ExaDev/github-runner/commit/9be41ffc3981694d222c09835b75316de5e4e2e1))
+* size the Colima VM beside a Tart runner and swap out a voter its peers cannot reach ([b7198ee](https://github.com/ExaDev/github-runner/commit/b7198eeb759604be87ae6aa6d4f36e0edc36b841))
+
 ## [4.0.2](https://github.com/ExaDev/github-runner/compare/v4.0.1...v4.0.2) (2026-12-22)
 
 ### Bug Fixes
