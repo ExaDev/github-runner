@@ -1,9 +1,11 @@
-"""Filters the github_runner_cluster role uses to size a Colima node VM from the inventory (tasks/colima_size.yml): the memory it is to have, set or derived from what the host must keep, which sizes are wanted, and what `colima start` must be given to bring the profile's VM to them; and to bound the node's image and snapshot storage by the disk space its host can back (tasks/colima_storage.yml)."""
+"""Filters the github_runner_cluster role uses to size a Colima node VM from the inventory (tasks/colima_size.yml): the memory it is to have, set or derived from what the host must keep, which sizes are wanted, and what `colima start` must be given to bring the profile's VM to them; and to bound the node's image and snapshot storage by the disk space its host can back, with a scheduled trim that covers its data disk and never runs on two servers at once (tasks/colima_storage.yml)."""
 
 from __future__ import annotations
 
 import json
 import re
+import shlex
+from collections.abc import Mapping
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from typing import Any
 
@@ -282,9 +284,156 @@ def cluster_colima_storage(guest_df: Any, disk_du: Any, host_df: Any, reserve_gi
     result["kubelet_env"] = {"K3S_IMAGE_GC_HIGH_PERCENT": str(high), "K3S_IMAGE_GC_LOW_PERCENT": str(low), "K3S_EVICTION_AVAILABLE": f"{eviction_mib}Mi"}
     return result
 
+TRIM_INTERVAL_VARIABLE = "github_runner_cluster_colima_trim_interval_seconds"
+# The narrowest slot, in seconds, a server's trim gets. A trim cut off at the end of its run is not lost: ext4 marks each block group it finishes as trimmed and the next run passes over it (ext4_try_to_trim_range in linux fs/ext4/mballoc.c), so a slot has to hold steady progress and not a whole disk's first trim.
+TRIM_SLOT_MINIMUM_SECONDS = 30
+# The part of its slot, as a divisor, a trim may start late in: a timer that elapsed while the VM was suspended, or that systemd rebased on its last trigger as it reloaded, fires at once and not on its calendar.
+TRIM_LATE_DIVISOR = 4
+# What a slot keeps free at its end, in seconds: one for the start condition comparing whole seconds, one for the clocks of two servers (etcd warns of a peer whose clock is off by more, rafthttp's probing_status.go), and the rest for the discard in flight when the trim is killed, since ext4 looks for a fatal signal between two extents.
+TRIM_SLOT_MARGIN_SECONDS = 5
+WRITE_RATE_VARIABLE = "github_runner_cluster_colima_disk_write_rate_gib_per_hour"
+SECONDS_PER_MINUTE = 60
+SECONDS_PER_HOUR = 3600
+MINUTES_PER_HOUR = 60
+
+
+def cluster_colima_trim_schedule(topology: Mapping[str, Any], host: str, interval_seconds: Any) -> dict[str, Any]:
+    """Give a host its own slot in the trim interval, so that no two etcd voters trim at the same time.
+
+    Every host that is a server or that the role controller may make one (github_runner_cluster_voter_eligible) has a slot, numbered by its place among them in the topology, which is inventory order; the interval is divided evenly between them, and the slots are counted from the hour in UTC, so every host works out the same grid by itself. A host that never votes takes the slot its place in the whole group falls on, which it may share. Within its slot a trim may start up to late_seconds after the slot begins and is killed run_seconds after it starts, which together end TRIM_SLOT_MARGIN_SECONDS before the next slot.
+
+    :param topology: github_runner_cluster_topology. :param host: the host's inventory name. :param interval_seconds: github_runner_cluster_colima_trim_interval_seconds.
+    :returns: ``{"calendar": str, "interval_seconds": int, "offset_seconds": int, "slot_seconds": int, "late_seconds": int, "run_seconds": int}``, calendar being the systemd calendar expression of the slot's start and offset_seconds how far into the interval that is.
+    :raises AnsibleFilterError: if the interval is not a whole number of minutes that divides an hour (no single calendar expression repeats any other evenly), or is too short to give every such host a slot of TRIM_SLOT_MINIMUM_SECONDS.
+    """
+    text = str(interval_seconds)
+    interval = int(text) if WHOLE_NUMBER.match(text) else 0
+    minutes = interval // SECONDS_PER_MINUTE
+    if minutes == 0 or interval % SECONDS_PER_MINUTE or MINUTES_PER_HOUR % minutes:
+        raise AnsibleFilterError(f"{TRIM_INTERVAL_VARIABLE} is {interval_seconds!r}; it must be a whole number of minutes, in seconds, that divides an hour, so that the trims of all the servers keep to one grid.")
+    hosts = topology["hosts"]
+    voters = [name for name, member in hosts.items() if member["role"] == "server" or member["eligible"]]
+    slots = max(len(voters), 1)
+    slot = interval // slots
+    if slot < TRIM_SLOT_MINIMUM_SECONDS:
+        raise AnsibleFilterError(
+            f"{slots} hosts are or may become servers, and {TRIM_INTERVAL_VARIABLE} ({interval}) gives each {slot} seconds to trim in; no two servers may trim at once and each needs {TRIM_SLOT_MINIMUM_SECONDS}. "
+            f"Raise {TRIM_INTERVAL_VARIABLE}, which raises the disk reserve derived from it."
+        )
+    offset = (voters.index(host) if host in voters else list(hosts).index(host) % slots) * slot
+    late = slot // TRIM_LATE_DIVISOR
+    # A step of a whole hour is no repetition to systemd, which refuses one longer than the component's range.
+    step = f"/{minutes}" if minutes < MINUTES_PER_HOUR else ""
+    return {
+        "calendar": f"*-*-* *:{offset // SECONDS_PER_MINUTE:02d}{step}:{offset % SECONDS_PER_MINUTE:02d} UTC",
+        "interval_seconds": interval,
+        "offset_seconds": offset,
+        "slot_seconds": slot,
+        "late_seconds": late,
+        "run_seconds": slot - late - TRIM_SLOT_MARGIN_SECONDS,
+    }
+
+
+# What `systemctl show` gives as a service's Result when its last run did not fail: it succeeded or never ran, its ExecCondition kept it from starting outside its slot, or it was cut off at the end of its slot, which loses nothing (service_result_table in systemd src/core/service.c). Whether trims that are cut off keep up with what the node writes is for cluster_colima_trim_gap, which measures it.
+TRIM_RESULTS = ("success", "exec-condition", "timeout")
+EXEC_START = re.compile(r"argv\[\]=(.*?) ; ")
+DRY_RUN_LINE = re.compile(r"^(?P<mount>/.*): 0 B \(dry run\) trimmed on (?P<device>\S+)$", re.MULTILINE)
+
+
+def cluster_colima_trim_dry_run(shown: Any, unit: str) -> list[str]:
+    """Check, from systemd's own state, that the trim is scheduled, and give the command that says which filesystems it covers.
+
+    The command is the one systemd has loaded for the service, not the one the role wrote, with fstrim's own --dry-run --verbose added: that goes through the same selection of filesystems and prints one line for each without trimming it (fstrim_all_from_file and fstrim_filesystem in util-linux sys-utils/fstrim.c, the same in 2.39, which Colima's Ubuntu 24.04 image carries, and later).
+
+    :param shown: what `systemctl show --property=Id,ActiveState,SubState,UnitFileState,NeedDaemonReload,NextElapseUSecRealtime,Result,ExecStart <unit>.timer <unit>.service` printed inside the VM. :param unit: the units' name without its suffix.
+    :returns: the arguments of the dry run.
+    :raises AnsibleFilterError: if the timer is not active, not enabled, or has no next run while its service is not running; if either unit's file changed since systemd loaded it, or its last result is a failure; or if the service runs anything other than one fstrim.
+    """
+    blocks = [dict(line.split("=", 1) for line in block.splitlines() if "=" in line) for block in str(shown).split("\n\n")]
+    units = {block.get("Id"): block for block in blocks}
+    timer, service = units.get(f"{unit}.timer"), units.get(f"{unit}.service")
+    if timer is None or service is None:
+        raise AnsibleFilterError(f"`systemctl show` in the VM did not describe {unit}.timer and {unit}.service: {shown!r}.")
+    problems = []
+    if timer.get("ActiveState") != "active":
+        problems.append(f"{unit}.timer is not active ({timer.get('ActiveState')})")
+    if timer.get("UnitFileState") != "enabled":
+        problems.append(f"{unit}.timer is not enabled, so it is gone after the VM restarts")
+    if timer.get("SubState") != "running" and timer.get("NextElapseUSecRealtime", "") in ("", "n/a"):
+        problems.append(f"{unit}.timer has no next run")
+    if timer.get("Result") != "success":
+        problems.append(f"{unit}.timer failed ({timer.get('Result')})")
+    if "yes" in (timer.get("NeedDaemonReload"), service.get("NeedDaemonReload")):
+        problems.append("a unit file changed since systemd loaded it (systemctl daemon-reload)")
+    if service.get("Result") not in TRIM_RESULTS:
+        problems.append(f"the last run of {unit}.service failed ({service.get('Result')}; journalctl -u {unit}.service in the VM says why)")
+    commands = [shlex.split(command) for command in EXEC_START.findall(service.get("ExecStart", ""))]
+    if len(commands) != 1 or commands[0][0].rsplit("/", 1)[-1] != "fstrim":
+        problems.append(f"{unit}.service does not run one fstrim ({service.get('ExecStart', '')!r})")
+    if problems:
+        raise AnsibleFilterError(f"No scheduled trim returns the blocks this node frees to its host: {'; '.join(problems)}.")
+    return [*commands[0], "--dry-run", "--verbose"]
+
+
+def cluster_colima_trim_mount(dry_run: Any, guest_df: Any) -> str:
+    """Check that the scheduled trim covers the data disk, and give the mount it reaches it through.
+
+    The two are matched by device, since fstrim trims a device mounted in several places, as Colima's data disk is, through one of them.
+
+    :param dry_run: what the command of cluster_colima_trim_dry_run printed inside the VM. :param guest_df: what `df -B1 --output=source,size,used,avail <Docker root>` printed inside the VM.
+    :returns: the mount point.
+    :raises AnsibleFilterError: if the trim leaves out the device that holds Docker's data.
+    """
+    device = _df_columns(guest_df, "df -B1 --output=source,size,used,avail", 4)[0]
+    covered = {match["device"]: match["mount"] for match in DRY_RUN_LINE.finditer(str(dry_run))}
+    if device not in covered:
+        reached = ", ".join(f"{name} at {mount}" for name, mount in covered.items()) or "nothing"
+        raise AnsibleFilterError(f"The node's data disk, {device}, is not covered by the scheduled trim, which reaches {reached}, so the blocks the node frees never return to the host.")
+    return covered[device]
+
+
+def cluster_colima_trim_gap(disk_du: Any, guest_df: Any, device_bytes: Any, write_rate_gib_per_hour: Any, schedule: Mapping[str, Any]) -> dict[str, Any]:
+    """Compare what the data disk's file holds on the host with what the guest uses, which is what the trims are for: a trim that runs and covers the disk may still not return the blocks.
+
+    The file may hold more than the guest uses by what ext4 keeps for itself (the device less the size df reports, which leaves its metadata out) and by what the node writes between two trims: each byte written takes at most one fresh block, and a block freed as one trim passes waits for the end of the next, one interval and one slot later.
+
+    :param disk_du: what `du -k <datadisk>` printed on the host. :param guest_df: what `df -B1 --output=source,size,used,avail <Docker root>` printed inside the VM. :param device_bytes: the size of the device under that filesystem, as `lsblk -b` gives it. :param write_rate_gib_per_hour: github_runner_cluster_colima_disk_write_rate_gib_per_hour. :param schedule: what cluster_colima_trim_schedule gave.
+    :returns: ``{"gap_bytes": int, "allowed_bytes": int, "problem": str}``, problem being empty while the gap is no more than allowed.
+    :raises AnsibleFilterError: if a figure is not what its command prints, or the write rate is not set.
+    """
+    rate = _needed(WRITE_RATE_VARIABLE, write_rate_gib_per_hour)
+    guest = _df_columns(guest_df, "df -B1 --output=source,size,used,avail", 4)
+    used = _whole(guest[2], "The guest filesystem's use")
+    metadata = _whole(str(device_bytes).strip(), "The data disk's size (lsblk)") - _whole(guest[1], "The guest filesystem's size")
+    du_fields = str(disk_du).split()
+    allocated = _whole(du_fields[0] if du_fields else "", "The data disk's allocated KiB (du -k)") * KIB
+    seconds = schedule["interval_seconds"] + schedule["slot_seconds"]
+    allowed = metadata + int(rate * BYTES_PER_GIB * seconds / SECONDS_PER_HOUR)
+    gap = allocated - used
+    problem = ""
+    if gap > allowed:
+        problem = (
+            f"The data disk's file holds {_gib_text(allocated)} GiB on the host while the guest uses {_gib_text(used)} GiB: {_gib_text(gap)} GiB apart, where the filesystem's own metadata and "
+            f"{seconds} seconds of writes at {_number(rate)} GiB an hour ({WRITE_RATE_VARIABLE}) explain {_gib_text(allowed)} GiB. The scheduled trims are not returning the blocks the node frees. "
+            "Either they are cut off before they finish (journalctl -u for the trim's service in the VM says so, and a first trim of a large disk catches up over a few runs), or the node writes faster than that."
+        )
+    return {"gap_bytes": gap, "allowed_bytes": allowed, "problem": problem}
+
+
 class FilterModule:
     """Registers the Colima sizing filters with Ansible."""
 
     def filters(self) -> dict[str, Any]:
         """Return the filters this plugin provides."""
-        return {"cluster_colima_memory": cluster_colima_memory, "cluster_colima_tart": cluster_colima_tart, "cluster_colima_budget": cluster_colima_budget, "cluster_colima_size": cluster_colima_size, "cluster_colima_resize": cluster_colima_resize, "cluster_colima_storage": cluster_colima_storage}
+        return {
+            "cluster_colima_memory": cluster_colima_memory,
+            "cluster_colima_tart": cluster_colima_tart,
+            "cluster_colima_budget": cluster_colima_budget,
+            "cluster_colima_size": cluster_colima_size,
+            "cluster_colima_resize": cluster_colima_resize,
+            "cluster_colima_storage": cluster_colima_storage,
+            "cluster_colima_trim_schedule": cluster_colima_trim_schedule,
+            "cluster_colima_trim_dry_run": cluster_colima_trim_dry_run,
+            "cluster_colima_trim_mount": cluster_colima_trim_mount,
+            "cluster_colima_trim_gap": cluster_colima_trim_gap,
+        }
