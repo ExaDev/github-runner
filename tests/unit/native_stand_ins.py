@@ -358,12 +358,13 @@ esac
         return [call for call in self.calls()[since:] if call.startswith("systemctl") and " is-" not in call and "daemon-reload" not in call and not call.startswith("systemctl show ")]
 
     def running_as(self, role: str) -> None:
-        """Leave the host as a run of the role leaves one that runs ``role``: the role file names it, and its unit is enabled and active. For a test whose subject is the next run, so that it need not spend a run of the role getting there; the role writes every file it reads afresh."""
+        """Leave the host as a run of the role leaves one that runs ``role``: the role file names it, and its unit and the own-architecture binfmt unit are enabled and active. For a test whose subject is the next run, so that it need not spend a run of the role getting there; the role writes every file it reads afresh."""
         self.file("github_runner_cluster_native_data_dir", "fleet-role").parent.mkdir(parents=True, exist_ok=True)
         self.file("github_runner_cluster_native_data_dir", "fleet-role").write_text(role)
         unit = "k3s" if role == "server" else "k3s-agent"
-        for state in ("enabled", "active"):
-            (self.state / f"{state}-{unit}").touch()
+        for name in (unit, "github-runner-own-arch-binfmt"):
+            for state in ("enabled", "active"):
+                (self.state / f"{state}-{name}").touch()
 
     def role_file(self) -> str:
         return self.file("github_runner_cluster_native_data_dir", "fleet-role").read_text()

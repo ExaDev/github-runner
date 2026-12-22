@@ -154,7 +154,7 @@ class GuardTest(unittest.TestCase):
         self.assertIn(MODULES_FILE, readme)
         self.assertIn(SYSCTL_FILE, readme)
         self.assertIn("colima_kernel.yml", (ROOT / "docs" / "non-obvious-behaviour.md").read_text())
-        self.assertIn("**Colima 32-bit programs.**", readme)
+        self.assertIn("**Own-architecture emulation.**", readme)
         self.assertIn("colima_binfmt.yml", readme)
         self.assertIn("colima_binfmt.yml", (ROOT / "docs" / "non-obvious-behaviour.md").read_text())
 
