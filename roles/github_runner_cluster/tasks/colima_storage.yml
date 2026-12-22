@@ -1,11 +1,11 @@
 ---
 # Bounds a Colima node's image and snapshot storage by the disk space its host can back. The VM's data disk is a sparse file the guest sees at its full size (Colima's disk setting), so the kubelet, whose image GC and hard eviction measure the guest filesystem, lets runner pods' images and snapshots grow until the host's own disk is full long before the guest's is; and blocks the guest frees stay in the file unless the guest discards them, which Colima does only once, as the VM starts (the `fstrim -a` provision step in abiosoft/colima environment/vm/lima/yaml.go). So, on every Colima host, once the VM answers:
 #
-# 1. installs a systemd timer in the VM that runs `fstrim --all` at boot and then every github_runner_cluster_colima_trim_interval_seconds, the kubelet's own image GC period, so the blocks one GC round frees go back to the host before the next round;
-# 2. reads the guest filesystem holding Docker's data (and with it the k3s data volume) inside the VM, whether its disk can discard, the blocks the data disk holds on the host and the host's free space;
+# 1. installs a systemd timer in the VM that runs `fstrim --all` once every github_runner_cluster_colima_trim_interval_seconds, the kubelet's own image GC period, so the blocks one GC round frees go back to the host before the next round, in a slot of the interval that is this host's alone among the servers, so no two etcd voters trim at once (exadev.github_runner.cluster_colima_trim_schedule);
+# 2. reads the guest filesystem holding Docker's data (and with it the k3s data volume) inside the VM, whether its disk can discard, the blocks the data disk holds on the host and the host's free space; and fails unless the VM's own systemd has that timer enabled, active and due, its last run did not fail, and the command it runs covers that filesystem's disk, which the VM's own weekly fstrim.timer does not (it reads /etc/fstab, which does not list the data disk), and unless the file on the host holds little more than the guest uses, which is what the trims are for;
 # 3. derives the ceiling the guest may hold, and the kubelet's image GC and hard eviction thresholds for it, with exadev.github_runner.cluster_colima_storage (plugins/filter/cluster_colima.py), refusing before anything is written when the host is already below its reserve, the disk is larger than the host backs and cannot discard, or the ceiling is too small to GC within.
 #
-# The thresholds reach k3s through .env and docker-compose.kubelet-config.yml, as a kubelet drop-in the entrypoint writes, so a change recreates the node's container, which the role does in the node's own turn (tasks/start_servers.yml and the quorum guard for a server, tasks/start_agent.yml for an agent), never two voters at once. The ceiling the node runs with is kept in .env as K3S_STORAGE_CEILING_GIB and kept while the host's figures move within the kubelet's own GC band, so a run on a host whose free space moved a little recreates nothing. A host whose runtime is not a Colima profile, or whose runtime is not up (a check run that would have started it), gets no thresholds. Under --check everything is read, a refusal fails as in a real run, and the timer's files and start are reported and not made.
+# The thresholds reach k3s through .env and docker-compose.kubelet-config.yml, as a kubelet drop-in the entrypoint writes, so a change recreates the node's container, which the role does in the node's own turn (tasks/start_servers.yml and the quorum guard for a server, tasks/start_agent.yml for an agent), never two voters at once. The ceiling the node runs with is kept in .env as K3S_STORAGE_CEILING_GIB and kept while the host's figures move within the kubelet's own GC band, so a run on a host whose free space moved a little recreates nothing. A host whose runtime is not a Colima profile, or whose runtime is not up (a check run that would have started it), gets no thresholds. Under --check everything is read, a refusal fails as in a real run, and the timer's files and start are reported and not made; the timer's coverage is then checked only where the timer is already there as the role wants it.
 
 - name: Note whether this host's node storage is bounded here
   ansible.builtin.set_fact:
@@ -15,7 +15,13 @@
 - name: Bound the node's storage by the host's free space
   when: github_runner_cluster_colima_storage_applies | bool
   block:
+    - name: Work out this host's slot in the trim interval
+      ansible.builtin.set_fact:
+        github_runner_cluster_colima_trim_schedule: >-
+          {{ github_runner_cluster_topology | exadev.github_runner.cluster_colima_trim_schedule(inventory_hostname, github_runner_cluster_colima_trim_interval_seconds) }}
+
     - name: Work out the files the VM keeps for the trim timer
+      # The slot holds only if a trim both starts and ends inside it. systemd can start one late (a timer that elapsed while the VM was suspended, or that a daemon-reload rebased on its last trigger, fires at once), so ExecCondition skips a start later than the slot allows, counting from the same UTC grid as OnCalendar; and TimeoutStartSec, which bounds a oneshot service's whole run, kills one that would outlast it, whose finished block groups the next run passes over. CPUWeight is what ranks the trim below the node's container, since Nice and the scheduling policy only rank the processes of one cgroup against each other.
       ansible.builtin.set_fact:
         github_runner_cluster_colima_vm_files:
           - path: "/etc/systemd/system/{{ github_runner_cluster_colima_trim_unit }}.service"
@@ -26,16 +32,22 @@
 
               [Service]
               Type=oneshot
+              ExecCondition=/bin/sh -c 'test $$(( ($$(date +%%s) + {{ github_runner_cluster_colima_trim_schedule.interval_seconds - github_runner_cluster_colima_trim_schedule.offset_seconds }}) %% {{ github_runner_cluster_colima_trim_schedule.interval_seconds }} )) -le {{ github_runner_cluster_colima_trim_schedule.late_seconds }}'
               ExecStart=/usr/sbin/fstrim --all
+              TimeoutStartSec={{ github_runner_cluster_colima_trim_schedule.run_seconds }}s
+              TimeoutStartFailureMode=kill
+              Nice=19
+              CPUSchedulingPolicy=idle
+              CPUWeight=idle
+              IOSchedulingClass=idle
           - path: "/etc/systemd/system/{{ github_runner_cluster_colima_trim_unit }}.timer"
             content: |-
               # Managed by the exadev.github_runner collection's github_runner_cluster role. Do not edit by hand.
               [Unit]
-              Description=Trim the node's filesystems once every kubelet image GC period
+              Description=Trim the node's filesystems in this server's own slot
 
               [Timer]
-              OnBootSec={{ github_runner_cluster_colima_trim_interval_seconds }}s
-              OnUnitActiveSec={{ github_runner_cluster_colima_trim_interval_seconds }}s
+              OnCalendar={{ github_runner_cluster_colima_trim_schedule.calendar }}
               AccuracySec=1s
 
               [Install]
@@ -63,22 +75,86 @@
       changed_when: false
       check_mode: false
 
-    - name: Read whether the guest's disk can discard
-      # DISC-MAX is 0 for a device that takes no discard requests, so blocks the guest frees could never go back to the host.
+    - name: Read whether the guest's disk can discard, and its size
+      # DISC-MAX is 0 for a device that takes no discard requests, so blocks the guest frees could never go back to the host. The size is the device's, which the filesystem's own metadata makes larger than df says.
       ansible.builtin.command:
-        argv: "{{ github_runner_cluster_colima_vm_command + ['lsblk', '-bdno', 'DISC-MAX', (github_runner_cluster_colima_storage_guest.stdout_lines | last).split() | first] }}"
+        argv: "{{ github_runner_cluster_colima_vm_command + ['lsblk', '-bdno', 'DISC-MAX,SIZE', (github_runner_cluster_colima_storage_guest.stdout_lines | last).split() | first] }}"
       environment: "{{ github_runner_cluster_runtime_environment }}"
       register: github_runner_cluster_colima_storage_discard
       changed_when: false
       check_mode: false
 
-    - name: Read the blocks the data disk holds on the host
-      # The sparse file's allocated KiB, not its size, which is the disk setting whatever the guest has written.
+    - name: Note whether the VM's scheduled trim can be checked
+      # A disk that cannot discard has nothing to trim, and the ceiling below refuses it unless the host backs it whole. A check run that would still install or change the timer has nothing to check yet.
+      ansible.builtin.set_fact:
+        github_runner_cluster_colima_trim_checked: >-
+          {{ github_runner_cluster_colima_storage_discard.stdout.split() | first != '0' and github_runner_cluster_colima_vm_timer_settled | bool }}
+
+    - name: Check that the VM's scheduled trim covers the data disk
+      # Everything is read from the VM, never from what the role wrote.
+      when: github_runner_cluster_colima_trim_checked | bool
+      block:
+        - name: Read the trim's timer and service as systemd has them
+          ansible.builtin.command:
+            argv: >-
+              {{ github_runner_cluster_colima_vm_command
+                 + ['systemctl', 'show', '--property=Id,ActiveState,SubState,UnitFileState,NeedDaemonReload,NextElapseUSecRealtime,Result,ExecStart',
+                    github_runner_cluster_colima_trim_unit ~ '.timer', github_runner_cluster_colima_trim_unit ~ '.service'] }}
+          environment: "{{ github_runner_cluster_runtime_environment }}"
+          register: github_runner_cluster_colima_trim_shown
+          changed_when: false
+          check_mode: false
+
+        - name: Read which filesystems the scheduled trim reaches
+          # The service's own command as a dry run, which trims nothing, so it runs under --check too.
+          ansible.builtin.command:
+            argv: "{{ github_runner_cluster_colima_vm_command + (github_runner_cluster_colima_trim_shown.stdout | exadev.github_runner.cluster_colima_trim_dry_run(github_runner_cluster_colima_trim_unit)) }}"
+          environment: "{{ github_runner_cluster_runtime_environment }}"
+          register: github_runner_cluster_colima_trim_reached
+          changed_when: false
+          check_mode: false
+
+        - name: Fail unless the data disk is among them
+          ansible.builtin.set_fact:
+            github_runner_cluster_colima_trim_mount: "{{ github_runner_cluster_colima_trim_reached.stdout | exadev.github_runner.cluster_colima_trim_mount(github_runner_cluster_colima_storage_guest.stdout) }}"
+
+    - name: Read the blocks the data disk holds on the host, once the trims have brought them near what the guest uses
+      # The sparse file's allocated KiB, not its size, which is the disk setting whatever the guest has written. A timer just installed on a disk nothing trimmed before, or a burst of writes, leaves more in the file than the trims allow until the next one, so the read is repeated over two trim intervals, which hold a whole trim wherever this host's slot falls; a check run reads once. A gap that outlasts them is judged below, on a fresh reading of the guest, so running out of tries is not itself the failure.
       ansible.builtin.command:
         argv: [du, -k, "{{ github_runner_cluster_colima_datadisk }}"]
       register: github_runner_cluster_colima_storage_disk
+      until: >-
+        github_runner_cluster_colima_storage_disk is failed or not (github_runner_cluster_colima_trim_checked | bool)
+        or (github_runner_cluster_colima_storage_disk.stdout
+            | exadev.github_runner.cluster_colima_trim_gap(github_runner_cluster_colima_storage_guest.stdout, github_runner_cluster_colima_storage_discard.stdout.split() | last,
+                                                           github_runner_cluster_colima_disk_write_rate_gib_per_hour, github_runner_cluster_colima_trim_schedule)).problem | length == 0
+      retries: "{{ 0 if ansible_check_mode else (2 * github_runner_cluster_colima_trim_schedule.interval_seconds // github_runner_cluster_colima_trim_poll_seconds) }}"
+      delay: "{{ github_runner_cluster_colima_trim_poll_seconds }}"
+      ignore_errors: true
       changed_when: false
       check_mode: false
+
+    - name: Read the guest filesystem again beside the reading of the file
+      ansible.builtin.command:
+        argv: "{{ github_runner_cluster_colima_vm_command + ['df', '-B1', '--output=source,size,used,avail', github_runner_cluster_colima_storage_root.stdout | trim] }}"
+      environment: "{{ github_runner_cluster_runtime_environment }}"
+      register: github_runner_cluster_colima_storage_guest
+      changed_when: false
+      check_mode: false
+
+    - name: Work out how far the file is from what the guest uses
+      ansible.builtin.set_fact:
+        github_runner_cluster_colima_trim_gap: >-
+          {{ github_runner_cluster_colima_storage_disk.stdout
+             | exadev.github_runner.cluster_colima_trim_gap(github_runner_cluster_colima_storage_guest.stdout, github_runner_cluster_colima_storage_discard.stdout.split() | last,
+                                                            github_runner_cluster_colima_disk_write_rate_gib_per_hour, github_runner_cluster_colima_trim_schedule) }}
+
+    - name: Fail when the trims do not return what the node frees
+      ansible.builtin.fail:
+        msg: "{{ github_runner_cluster_colima_trim_gap.problem }}"
+      when:
+        - github_runner_cluster_colima_trim_checked | bool
+        - github_runner_cluster_colima_trim_gap.problem | length > 0
 
     - name: Read the host's free space where the data disk lives
       ansible.builtin.command:
@@ -101,7 +177,7 @@
         github_runner_cluster_colima_storage: >-
           {{ github_runner_cluster_colima_storage_guest.stdout
              | exadev.github_runner.cluster_colima_storage(github_runner_cluster_colima_storage_disk.stdout, github_runner_cluster_colima_storage_host.stdout,
-                                                         github_runner_cluster_colima_disk_reserve_gib, github_runner_cluster_colima_storage_discard.stdout,
+                                                         github_runner_cluster_colima_disk_reserve_gib, github_runner_cluster_colima_storage_discard.stdout.split() | first,
                                                          ((github_runner_cluster_colima_storage_env.content | default('') | b64decode)
                                                           | regex_findall('(?m)^K3S_STORAGE_CEILING_GIB=([0-9]+)$') | first | default(''))) }}
 
