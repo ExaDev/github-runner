@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 ROLE = ROOT / "roles" / "github_runner_cluster"
 ENTRYPOINT = ROLE / "files" / "k3s" / "node-entrypoint.sh"
 FLEET_ROLE_COMPOSE = ROLE / "files" / "docker-compose.fleet-role.yml"
-MOUNT = "./fleet-role.d:/etc/github-runner:ro"
+MOUNT = "fleet-role:/etc/github-runner:ro"
 JOIN_URL = "https://node2.example.internal:6443"
 BOOTSTRAP_URL = "https://bootstrap.example.internal:6443"
 
@@ -199,29 +199,33 @@ def has_compose() -> bool:
 
 
 class RoleDirectoryTest(unittest.TestCase):
-    """The role directory reaches both services through an override of its own, which the role places and lists only for a host that takes part in the role controller (test_cluster_voters.py checks the list), and the directory the role creates for it."""
+    """The role directory, the fleet-role volume, reaches both services through an override of its own, which the role places and lists only for a host that takes part in the role controller (test_cluster_voters.py checks the list)."""
 
-    def test_the_override_mounts_the_directory_read_only_into_both_services_and_nothing_else(self) -> None:
-        services = yaml.safe_load(FLEET_ROLE_COMPOSE.read_text())["services"]
+    def test_the_override_mounts_the_volume_read_only_into_both_services_and_nothing_else(self) -> None:
+        loaded = yaml.safe_load(FLEET_ROLE_COMPOSE.read_text())
+        services = loaded["services"]
+        self.assertEqual(loaded["volumes"], {"fleet-role": {}})
         # The regrade service reads the role file too, to idle on a host it no longer names a server (regrade/fleet-regrade.sh).
         self.assertEqual(services, {"k3s": {"volumes": [MOUNT]}, "k3s-agent": {"volumes": [MOUNT]}, "regrade": {"volumes": [MOUNT]}})
         self.assertEqual(assignment("fleet_role_dir"), "fleet_role_dir=${FLEET_ROLE_DIR:-/etc/github-runner}")
         # The base file does not mount it, so a host the controller never moves is not recreated by an upgrade.
-        self.assertNotIn("fleet-role.d", (ROLE / "files" / "docker-compose.yml").read_text())
+        base = yaml.safe_load((ROLE / "files" / "docker-compose.yml").read_text())
+        self.assertNotIn("fleet-role", base["volumes"])
+        self.assertEqual([volume for service in base["services"].values() for volume in service.get("volumes", []) if "/etc/github-runner" in volume], [])
 
-    def test_the_role_places_the_override_and_creates_the_directory_before_any_compose_command(self) -> None:
+    def test_the_role_places_the_override_and_moves_an_earlier_role_directory_into_the_volume_before_reading_the_role(self) -> None:
         tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
         names = [task["name"] for task in tasks]
-        create = next(task for task in tasks if task.get("ansible.builtin.file", {}).get("state") == "directory")
-        self.assertIn({"path": "fleet-role.d", "mode": "0755"}, create["loop"])
+        includes = [task.get("ansible.builtin.include_tasks") for task in tasks]
         place = next(task for task in tasks if "loop" in task and any(entry.get("src") == "docker-compose.yml" for entry in task["loop"]))
         self.assertIn({"src": "docker-compose.fleet-role.yml", "mode": "0644"}, place["loop"])
-        self.assertLess(names.index(create["name"]), names.index("Set up the mesh the nodes join, and publish its join key and control server"))
+        self.assertLess(includes.index("fleet_role_volume.yml"), includes.index("docker_role.yml"))
+        self.assertLess(includes.index("docker_role_record.yml"), names.index("Set up the mesh the nodes join, and publish its join key and control server"))
         defaults = yaml.safe_load((ROLE / "defaults" / "main.yml").read_text())
         self.assertIn("docker-compose.fleet-role.yml", defaults["github_runner_cluster_compose_files_written"])
 
     @unittest.skipUnless(has_compose(), "docker compose is not installed")
-    def test_merged_both_containers_mount_the_projects_directory_read_only(self) -> None:
+    def test_merged_both_containers_mount_the_volume_read_only(self) -> None:
         project = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, project)
         clean = {key: value for key, value in os.environ.items() if not key.startswith(("DOCKER_", "COMPOSE_", "K3S_", "TAILSCALE_"))}
@@ -233,7 +237,7 @@ class RoleDirectoryTest(unittest.TestCase):
         for name in ("k3s", "k3s-agent"):
             with self.subTest(service=name):
                 mounts = [volume for volume in services[name]["volumes"] if volume["target"] == "/etc/github-runner"]
-                self.assertEqual([(mount["type"], mount["source"], mount["read_only"]) for mount in mounts], [("bind", str(project / "fleet-role.d"), True)])
+                self.assertEqual([(mount["type"], mount["source"], mount["read_only"]) for mount in mounts], [("volume", "fleet-role", True)])
 
 
 if __name__ == "__main__":

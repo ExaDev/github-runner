@@ -113,18 +113,24 @@ class DockerRoleTest(RoleTestCase):
     def setUp(self) -> None:
         super().setUp()
         self.inventory = self.hosts(("node1", "node2", "node3"), ("node4",), eligible=("node3", "node4"))
-        # Every run of the role creates the role directory before it records a role (tasks/main.yml).
-        for host in self.inventory[0]:
-            self.role_file(host).parent.mkdir()
 
-    def role_file(self, host: str) -> Path:
-        return self.work / "nodes" / host / "fleet-role.d" / "role"
+    def role_file(self, host: str, name: str = "role") -> Path:
+        """A file of the host's role directory, in the stand-in's directory for its fleet-role volume (the Compose project is named for the host)."""
+        return self.stub / "volumes" / f"{host}_fleet-role" / name
+
+    def legacy_file(self, host: str, name: str = "role") -> Path:
+        """A file of the role directory earlier versions kept in the host's Compose project directory."""
+        return self.work / "nodes" / host / "fleet-role.d" / name
 
     def record(self, host: str, role: str) -> None:
+        self.role_file(host).parent.mkdir(parents=True, exist_ok=True)
         self.role_file(host).write_text(f"{role}\n")
 
     def tasks(self, tasks: str, check: bool = False, limit: str | None = None) -> subprocess.CompletedProcess[str]:
         hosts, group_vars = self.inventory
+        # docker_role.yml decides from what fleet_role_volume.yml read, which main.yml includes right before it.
+        if "docker_role" in tasks.split(",") and "fleet_role_volume" not in tasks:
+            tasks = "fleet_role_volume," + tasks
         return self.run_tasks(tasks, hosts, group_vars, check=check, limit=limit)
 
     def roles_reported(self, result: subprocess.CompletedProcess[str]) -> dict[str, str]:
@@ -145,6 +151,7 @@ class DockerRoleTest(RoleTestCase):
 
     def test_the_role_is_recorded_for_an_eligible_host_only_and_only_when_absent(self) -> None:
         # Written as the role controller may write it, without the newline a run of the role ends its own record with, so that writing over it would change its bytes.
+        self.role_file("node4").parent.mkdir(parents=True)
         self.role_file("node4").write_text("server")
         result = self.tasks("docker_role,docker_role_record")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -163,8 +170,8 @@ class DockerRoleTest(RoleTestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertCountEqual([call for call in self.calls() if call.startswith("module up")], [f"module up node{n} profiles=server check=False" for n in (1, 2, 4)])
 
-    def refused(self, host: str, *needles: str, tasks: str = "docker_role", check: bool = False) -> subprocess.CompletedProcess[str]:
-        result = self.tasks(tasks, check=check)
+    def refused(self, host: str, *needles: str, tasks: str = "docker_role", check: bool = False, limit: str | None = None) -> subprocess.CompletedProcess[str]:
+        result = self.tasks(tasks, check=check, limit=limit)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(f"fatal: [{host}]", result.stdout)
         flat = " ".join(result.stdout.split())
@@ -185,7 +192,8 @@ class DockerRoleTest(RoleTestCase):
 
     def test_an_eligible_host_with_no_record_whose_container_differs_from_the_inventory_is_refused_before_anything_is_recorded(self) -> None:
         self.container("node4-k3s")
-        self.refused("node4", "its server container (node4-k3s) runs, but the inventory gives it the role agent", tasks="docker_role,docker_role_record")
+        # Limited to node4, since node3, eligible with no record either, has its role recorded in its own volume.
+        self.refused("node4", "its server container (node4-k3s) runs, but the inventory gives it the role agent", tasks="docker_role,docker_role_record", limit="node4")
         self.assertFalse(self.role_file("node4").exists())
 
     def test_both_containers_running_is_refused(self) -> None:
@@ -195,7 +203,62 @@ class DockerRoleTest(RoleTestCase):
 
     def test_a_record_left_on_a_host_that_is_no_longer_eligible_is_refused(self) -> None:
         self.record("node2", "agent")
-        self.refused("node2", "its role directory records agent", "the inventory gives it the role server", str(self.role_file("node2")))
+        self.refused("node2", "its role directory records agent", "the inventory gives it the role server", "role in the Docker volume node2_fleet-role")
+
+    def test_a_role_directory_in_the_project_directory_moves_into_the_volume_after_the_actuator_stops(self) -> None:
+        for name, text in (("role", "agent\n"), ("join-url", "https://node1:6443\n")):
+            self.legacy_file("node3", name).parent.mkdir(parents=True, exist_ok=True)
+            self.legacy_file("node3", name).write_text(text)
+        self.container("node3-role-actuator-1")
+        result = self.tasks("fleet_role_volume,docker_role,fleet_role_move")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.role_file("node3").read_text(), "agent\n")
+        self.assertEqual(self.role_file("node3", "join-url").read_text(), "https://node1:6443\n")
+        self.assertEqual((self.stub / "labels" / "node3_fleet-role").read_text().splitlines(), ["com.docker.compose.project=node3", "com.docker.compose.volume=fleet-role"])
+        self.assertEqual((self.stub / "containers" / "node3-role-actuator-1.state").read_text(), "exited")
+        stop = next(index for index, call in enumerate(self.calls()) if call.endswith("stop node3-role-actuator-1"))
+        first_write = next(index for index, call in enumerate(self.calls()) if " run " in f" {call} " and "node3_fleet-role" in call and "mv -f" in call)
+        self.assertLess(stop, first_write, "the actuator of an earlier version could write the project directory's copy after it was read")
+        self.assertEqual(self.roles_reported(result)["node3"], "agent")
+        # Left for host_share_retire.yml, since a container of an earlier version may still read it at its start.
+        self.assertTrue(self.legacy_file("node3").exists())
+
+    def test_a_role_the_volume_holds_is_never_replaced_and_nothing_is_stopped(self) -> None:
+        self.record("node3", "server")
+        self.legacy_file("node3").parent.mkdir(parents=True)
+        self.legacy_file("node3").write_text("agent\n")
+        self.container("node3-role-actuator-1")
+        result = self.tasks("fleet_role_volume,docker_role,fleet_role_move")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.roles_reported(result)["node3"], "server")
+        self.assertEqual(self.role_file("node3").read_text(), "server\n")
+        self.assertEqual((self.stub / "containers" / "node3-role-actuator-1.state").read_text(), "running")
+
+    def test_moving_the_role_directory_under_check_changes_nothing(self) -> None:
+        self.legacy_file("node3").parent.mkdir(parents=True)
+        self.legacy_file("node3").write_text("agent\n")
+        self.container("node3-role-actuator-1")
+        result = self.tasks("fleet_role_volume,fleet_role_move", check=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.role_file("node3").exists())
+        self.assertEqual((self.stub / "containers" / "node3-role-actuator-1.state").read_text(), "running")
+        self.assertEqual(recap(result.stdout, "node3")["changed"], 2, "the stop and the copy are reported")
+
+    def test_what_earlier_versions_bind_mounted_goes_only_once_no_container_mounts_it(self) -> None:
+        for host in ("node1", "node2"):
+            self.legacy_file(host).parent.mkdir(parents=True)
+            self.legacy_file(host).write_text("server\n")
+            (self.work / "nodes" / host / "k3s").mkdir()
+            (self.work / "nodes" / host / "k3s" / "node-entrypoint.sh").write_text("#!/bin/sh\n")
+        # node1's idle agent container is of an earlier version, as Docker Desktop reports a source; node2's containers mount none of it.
+        self.container("node1-k3s-agent", state="exited")
+        self.write("containers", "node1-k3s-agent.binds", text=f"/host_mnt{self.work}/nodes/node1/fleet-role.d\n/host_mnt{self.work}/nodes/node1/k3s/node-entrypoint.sh\n")
+        result = self.tasks("host_share_retire", limit="node1,node2")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(self.legacy_file("node1").exists())
+        self.assertTrue((self.work / "nodes" / "node1" / "k3s" / "node-entrypoint.sh").exists())
+        self.assertFalse(self.legacy_file("node2").parent.exists())
+        self.assertFalse((self.work / "nodes" / "node2" / "k3s" / "node-entrypoint.sh").exists())
 
     def test_every_run_is_refused_while_the_role_controller_holds_the_lease(self) -> None:
         self.container("node1-k3s")
@@ -315,10 +378,12 @@ class TaskStructureTest(unittest.TestCase):
         tasks = role_tasks("main.yml")
         includes = [task.get("ansible.builtin.include_tasks") for task in tasks]
         decided, guarded = includes.index("docker_role.yml"), includes.index("role_lease_guard.yml")
-        self.assertEqual((includes.index("topology.yml") + 1, decided + 1), (decided, guarded))
+        self.assertEqual(decided + 1, guarded)
         first_write = next(index for index, task in enumerate(tasks) if "ansible.builtin.file" in task)
         self.assertLess(guarded, first_write)
-        self.assertEqual(includes.index("docker_role_record.yml"), first_write + 1)
+        self.assertEqual((includes.index("fleet_role_move.yml"), includes.index("docker_role_record.yml")), (first_write + 1, first_write + 2))
+        read = includes.index("fleet_role_volume.yml")
+        self.assertEqual((includes.index("topology.yml") + 1, read + 1), (read, decided))
 
     def test_the_native_path_checks_the_lease_right_after_its_topology(self) -> None:
         includes = [task.get("ansible.builtin.include_tasks") for task in role_tasks("native/main.yml")]
@@ -335,10 +400,11 @@ class TaskStructureTest(unittest.TestCase):
         self.assertIn("regrade_service.yml", [task.get("ansible.builtin.include_tasks") for task in flatten(tasks) if "block" not in task])
         self.assertIn("github_runner_cluster_docker_role", (ROLE / "tasks" / "regrade_service.yml").read_text())
 
-    def test_the_recorded_role_file_is_the_one_the_compose_override_mounts(self) -> None:
+    def test_the_recorded_role_file_is_in_the_volume_the_compose_override_mounts(self) -> None:
         override = yaml.safe_load((ROLE / "files" / "docker-compose.fleet-role.yml").read_text())
         mounted = override["services"]["k3s"]["volumes"][0].split(":")[0]
-        self.assertEqual(DEFAULTS["github_runner_cluster_docker_role_file"], "{{ github_runner_cluster_dir }}/" + mounted.removeprefix("./") + "/role")
+        self.assertEqual(DEFAULTS["github_runner_cluster_fleet_role_volume_key"], mounted)
+        self.assertEqual(DEFAULTS["github_runner_cluster_docker_role_file"], "role")
 
 
 if __name__ == "__main__":

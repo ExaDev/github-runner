@@ -54,7 +54,7 @@ def flatten(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return found
 
 
-# Stands in for the docker CLI, with its state in files under $DOCKER_STUB: containers/<name>.state (what docker ps prints), .image, .hash (the Compose configuration hash label), .started and .restarts (the container's start, 2000-01-01 when absent, and RestartCount, 0 when absent), .node/ (the files of the container's /etc/rancher/node), .volume (the volume mounted there) and .cp-fails; volumes/<name>/ and labels/<name>; rendered/<project>.txt (what docker compose config --hash prints); cluster.nodes (what kubectl get nodes prints, "<node> <Ready status>" per line); fleet-regrade.lease (what kubectl get lease fleet-regrade prints, nothing when absent); and containers/<name>.kubectl-fails and never-ready-<node>; leases/<node> counts reads of a node's lease, whose renewal is older than its container's start on the first read and the current time after that, which is also when the node reports Ready (kubelet confirming itself) unless never-ready-<node> exists. Every call is appended to calls.log with its DOCKER_CONTEXT, and the owner and mode of each file docker cp extracts to owners.log. docker cp moves a real tar stream between processes, so a pipeline that is wired wrongly moves nothing.
+# Stands in for the docker CLI, with its state in files under $DOCKER_STUB: containers/<name>.state (what docker ps prints), .image, .hash (the Compose configuration hash label), .started and .restarts (the container's start, 2000-01-01 when absent, and RestartCount, 0 when absent), .node/ (the files of the container's /etc/rancher/node), .volume (the volume mounted there) and .cp-fails; volumes/<name>/ and labels/<name>; rendered/<project>.txt (what docker compose config --hash prints); cluster.nodes (what kubectl get nodes prints, "<node> <Ready status>" per line); fleet-regrade.lease (what kubectl get lease fleet-regrade prints, nothing when absent); and containers/<name>.kubectl-fails and never-ready-<node>; leases/<node> counts reads of a node's lease, whose renewal is older than its container's start on the first read and the current time after that, which is also when the node reports Ready (kubelet confirming itself) unless never-ready-<node> exists. containers/<name>.binds (the host paths the container bind-mounts, one per line, which docker inspect prints for its mounts); images/<name> (an image the engine has, the name's slashes and colons as underscores; docker pull writes it). docker run runs the script files/node-volume.sh gives /bin/sh -c in a shell here, with the named volume's directory, volumes/<name>/, in place of /v and the tools in tools/ (sha1sum and stat, as busybox has them) first on its PATH, so the script's reads and writes land in the volume as they would in the container. Every call is appended to calls.log with its DOCKER_CONTEXT, and the owner and mode of each file docker cp extracts to owners.log. docker cp moves a real tar stream between processes, so a pipeline that is wired wrongly moves nothing.
 DOCKER_STUB = """#!{python}
 import os, re, sys, tarfile
 from datetime import datetime, timezone
@@ -107,13 +107,17 @@ def set_node(node, status):
     lines = [line for line in (read("cluster.nodes") or "").splitlines() if line.split()[0] != node]
     write("cluster.nodes", text="\\n".join(lines + [node + " " + status]) + "\\n")
 command = args[0]
-if command == "ps":
+if command == "ps" and "--quiet" in args:
+    print("\\n".join(sorted(name[:-len(".state")] for name in os.listdir(p("containers")) if name.endswith(".state"))) if os.path.isdir(p("containers")) else "")
+elif command == "ps":
     name = re.match(r"name=\\^/(.*)\\$$", args[args.index("--filter") + 1]).group(1)
     print(read("containers", name + ".state") or "", end="")
 elif command == "inspect":
     if read("containers", args[-1] + ".state") is None:
         die("Error: No such object: " + args[-1])
-    if ".Image" in args[2]:
+    if ".Mounts" in args[2]:
+        print(read("containers", args[-1] + ".binds") or "")
+    elif ".Image" in args[2]:
         print(read("containers", args[-1] + ".image"))
     elif ".State.StartedAt" in args[2]:
         started = read("containers", args[-1] + ".started") or "2000-01-01T00:00:00.000000000Z"
@@ -161,6 +165,23 @@ elif command == "cp":
         if read("containers", container + ".state") is None:
             die("Error response from daemon: No such container: " + container)
         absorb(filesystem(container))
+elif args[:2] == ["image", "inspect"]:
+    sys.exit(0 if read("images", re.sub(r"[/:]", "_", args[-1])) is not None else 1)
+elif command == "stop":
+    if read("containers", args[-1] + ".state") is None:
+        die("Error response from daemon: No such container: " + args[-1])
+    write("containers", args[-1] + ".state", text="exited")
+elif command == "pull":
+    write("images", re.sub(r"[/:]", "_", args[-1]), text="pulled")
+elif command == "run":
+    import subprocess
+    volume = args[args.index("--volume") + 1].split(":")[0]
+    root = p("volumes", volume)
+    # docker run creates a named volume it is given and the engine does not have, without labels.
+    os.makedirs(root, exist_ok=True)
+    script = args[args.index("-c") + 1].replace("/v/", root + "/")
+    environment = dict(os.environ, PATH=p("tools") + os.pathsep + os.environ["PATH"])
+    sys.exit(subprocess.run(["/bin/sh", "-c", script, *args[args.index("-c") + 2:]], env=environment).returncode)
 elif command == "compose" and "config" in args:
     # Real Compose reads every file it is given, and fails on one that is not there.
     for argument in args:
@@ -200,6 +221,18 @@ elif command == "exec":
         die("unexpected docker exec: " + " ".join(rest))
 else:
     die("unexpected docker call: " + " ".join(args))
+"""
+
+# busybox's sha1sum and `stat -c %a`, the forms files/node-volume.sh runs in its throwaway container, for the docker stand-in's run, which runs them here, where macOS has neither.
+SHA1SUM_TOOL = """#!{python}
+import hashlib, sys
+data = open(sys.argv[1], "rb").read() if len(sys.argv) > 1 else sys.stdin.buffer.read()
+print(hashlib.sha1(data).hexdigest() + "  " + (sys.argv[1] if len(sys.argv) > 1 else "-"))
+"""
+STAT_TOOL = """#!{python}
+import os, sys
+assert sys.argv[1:3] == ["-c", "%a"], sys.argv
+print("%o" % (os.stat(sys.argv[3]).st_mode & 0o7777))
 """
 
 # Stands in for a tool the tests must never reach for real: records the call and fails.
@@ -285,6 +318,10 @@ class RoleTestCase(unittest.TestCase):
         self.stub.mkdir()
         self.bin.mkdir()
         (self.bin / "docker").write_text(DOCKER_STUB.format(python=sys.executable))
+        (self.stub / "tools").mkdir()
+        for tool, source in (("sha1sum", SHA1SUM_TOOL), ("stat", STAT_TOOL)):
+            (self.stub / "tools" / tool).write_text(source.format(python=sys.executable))
+            (self.stub / "tools" / tool).chmod(0o755)
         for tool in ("kubectl", "launchctl", "colima"):
             (self.bin / tool).write_text(FORBIDDEN_STUB)
         for tool in self.bin.iterdir():

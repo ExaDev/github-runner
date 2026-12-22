@@ -27,8 +27,8 @@ services:
         TAILSCALE_VERSION: "${TAILSCALE_VERSION:?TAILSCALE_VERSION must be set in .env - the tailscale/tailscale image tag every node takes its binaries from}"
     # k3s's own --vpn-auth integration (documented, if experimental) runs Tailscale INSIDE the node's container rather than depending on the host's own Tailscale client: each node's k3s process joins the mesh as its own device, flannel uses its native "tailscale" backend (not VXLAN) for pod traffic, and k3s takes the resulting mesh IP as its node IP. This replaced an earlier, considerably hackier approach (--node-external-ip + --flannel-external-ip layered on the HOST's own Tailscale, tunnelled through Docker's UDP port-publishing) that needed two nested tunnels for the same traffic and was correspondingly fragile.
     #
-    # k3s/node-entrypoint.sh starts tailscaled, joins the mesh (Tailscale's own control plane, or the Headscale server K3S_VPN_AUTH_CONTROL_SERVER_URL names), then execs k3s; its comments explain each k3s flag (--node-ip, --cluster-init or --server, --tls-san, --resolv-conf) and the live failures behind them. Bind-mounted from this project directory below rather than built into the image: a host that already has the image built would otherwise keep running an old copy, since Compose only builds a missing image.
-    entrypoint: ["/bin/sh", "/usr/local/bin/github-runner-node", "server"]
+    # k3s/node-entrypoint.sh starts tailscaled, joins the mesh (Tailscale's own control plane, or the Headscale server K3S_VPN_AUTH_CONTROL_SERVER_URL names), then execs k3s; its comments explain each k3s flag (--node-ip, --cluster-init or --server, --tls-san, --resolv-conf) and the live failures behind them. Read from the node-files volume, where the role puts it on every run (tasks/node_files.yml), rather than built into the image: a host that already has the image built would otherwise keep running an old copy, since Compose only builds a missing image. A volume rather than a bind mount from this project directory, as is everything else either node service mounts: on a macOS host this directory is under the home directory the container VM shares over virtiofs, and a process that walks a path through that share while it hangs waits in uninterruptible sleep for as long as it hangs, which no restart of the container can end. A server whose container bind-mounted its entrypoint, its role directory and its kubeconfig directory from here was lost that way for over an hour, its k3s exited and its container still "running".
+    entrypoint: ["/bin/sh", "/usr/local/share/github-runner-node/node-entrypoint.sh", "server"]
     # Stable node name across container recreations. Without this k3s derives the node name from the container's hostname (its ID), so every recreate (e.g. on an image pull) would register a NEW node and leave the old one stale in etcd. Pinning it keeps `kubectl get nodes` to one entry. This is also the hostname Tailscale registers the container's own new device under, giving it a stable MagicDNS name too. Every server host sets its own K3S_NODE_NAME (Ansible defaults it to the host's own inventory name; a host that joined under a different name, such as a bootstrap host first brought up as "k3s-server", keeps that name through github_runner_cluster_node_name rather than being renamed disruptively).
     hostname: ${K3S_NODE_NAME:-k3s-server}
     # From .env (github_runner_cluster_container_name), so that a second cluster's Compose project on the same Docker daemon names its container differently; the default is the name every existing node runs under.
@@ -46,9 +46,6 @@ services:
         hard: 65535
     environment:
       - K3S_TOKEN=${K3S_TOKEN:?K3S_TOKEN must be set in .env - an arbitrary shared secret for node-join auth, unrelated to GitHub}
-      - K3S_KUBECONFIG_OUTPUT=/output/kubeconfig.yaml
-      # Not the mode the kubeconfig gets: k3s/node-entrypoint.sh passes --write-kubeconfig-mode, which k3s takes over this variable. It stays because the variable is part of the service's configuration, whose hash Compose compares to decide whether to recreate a container, so removing it would recreate every running server.
-      - K3S_KUBECONFIG_MODE=666
       - K3S_TLS_SAN_LIST=${K3S_TLS_SAN_LIST:?K3S_TLS_SAN_LIST must be set in .env - a space-separated list of every server node's own Tailscale hostname, including this one's}
       # Not :?required here, unlike the agent's: the bootstrap server of a cluster that runs its own Headscale starts once before the key exists (see K3S_MESH_SELF_HOSTED_HEALTH_URL). k3s/node-entrypoint.sh fails fast for every other server without one, and the Ansible role checks it before templating .env.
       - K3S_VPN_AUTH_JOIN_KEY=${K3S_VPN_AUTH_JOIN_KEY:-}
@@ -70,8 +67,9 @@ services:
       - k3s-tailscale-data:/var/lib/tailscale
       # k3s keeps this node's password here and the cluster holds a Secret for the same password, so a recreated container with a fresh one is rejected ("Node password rejected") and stays NotReady. The role seeds the volume from a running container before the first recreate that mounts it (tasks/node_password.yml).
       - k3s-node:/etc/rancher/node
-      - ./kubeconfig:/output
-      - ./k3s/node-entrypoint.sh:/usr/local/bin/github-runner-node:ro
+      # Where k3s/node-entrypoint.sh publishes the admin kubeconfig once k3s's API answers through it, for the kubeconfig-mirror service to copy to the host.
+      - k3s-kubeconfig:/var/lib/github-runner-kubeconfig
+      - node-files:/usr/local/share/github-runner-node:ro
     ports:
       # The API port, published on the Docker host at the same number k3s listens on inside the container, so that the kubeconfig k3s writes (server https://127.0.0.1:<that port>) works on the host as it is. From .env (github_runner_cluster_api_port); the default is k3s's own. k3s is told to listen on another port only through docker-compose.api-port.yml, which the role adds when the port is not the default, so the default renders the same container configuration as before the port was configurable.
       - "${K3S_API_PORT:-6443}:${K3S_API_PORT:-6443}"
@@ -84,8 +82,8 @@ services:
       args:
         K3S_VERSION: "${K3S_VERSION:?K3S_VERSION must be set in .env - the rancher/k3s image tag every node builds from}"
         TAILSCALE_VERSION: "${TAILSCALE_VERSION:?TAILSCALE_VERSION must be set in .env - the tailscale/tailscale image tag every node takes its binaries from}"
-    # The same k3s/node-entrypoint.sh as the k3s service; see that service's comment. K3S_URL points at a server's own mesh name, not the host machine's own Tailscale identity.
-    entrypoint: ["/bin/sh", "/usr/local/bin/github-runner-node", "agent"]
+    # The same k3s/node-entrypoint.sh as the k3s service, from the same volume; see that service's comment. K3S_URL points at a server's own mesh name, not the host machine's own Tailscale identity.
+    entrypoint: ["/bin/sh", "/usr/local/share/github-runner-node/node-entrypoint.sh", "agent"]
     hostname: ${K3S_AGENT_NODE_NAME:-k3s-agent}
     # From .env (github_runner_cluster_agent_container_name), for the same reason as the server's.
     container_name: ${K3S_AGENT_CONTAINER_NAME:-github-runner-k3s-agent}
@@ -115,7 +113,27 @@ services:
       - k3s-agent-tailscale-data:/var/lib/tailscale
       # Same reasoning as the k3s service's own node volume.
       - k3s-agent-node:/etc/rancher/node
-      - ./k3s/node-entrypoint.sh:/usr/local/bin/github-runner-node:ro
+      - node-files:/usr/local/share/github-runner-node:ro
+
+  # Copies the admin kubeconfig the server's k3s/node-entrypoint.sh publishes on the k3s-kubeconfig volume to the host's kubeconfig directory (github_runner_cluster_kubeconfig_path), where the role and the ARC role read it. This is the one thing a server gives the host through a bind mount, and it is kept out of the k3s container so that a hang in the host's share (see the k3s service's entrypoint) holds up only this copy, never k3s. The entrypoint publishes only a file the API answered through, by a rename, so this copies a whole file; the copy is staged beside the host's file and renamed over it, so a reader on the host finds the previous whole file or the next one, never none and never part of one. A pass that finds nothing changed costs one cmp. The image is the tailscale image the node's own is built from (TAILSCALE_VERSION), for its busybox, so nothing else is pulled.
+  kubeconfig-mirror:
+    logging: *logging
+    image: "docker.io/tailscale/tailscale:${TAILSCALE_VERSION:?TAILSCALE_VERSION must be set in .env - the tailscale/tailscale image tag every node takes its binaries from}"
+    restart: unless-stopped
+    profiles: ["server"]
+    network_mode: none
+    volumes:
+      - k3s-kubeconfig:/published:ro
+      - ./kubeconfig:/output
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          if [ -s /published/kubeconfig.yaml ] && ! cmp -s /published/kubeconfig.yaml /output/kubeconfig.yaml; then
+            staged=$$(mktemp /output/.kubeconfig.yaml.XXXXXX) && cp /published/kubeconfig.yaml "$$staged" && chmod 644 "$$staged" && mv -f "$$staged" /output/kubeconfig.yaml
+          fi
+          sleep 2
+        done
 
   # Keeps the Docker host's disk from filling with build cache. The node's ephemeral storage lives on the host's Docker disk, shared with whatever else builds there, so a cache nobody trims eventually puts the node under disk pressure, which taints it unschedulable (the kubelet can reclaim nothing, since the data is not in a pod). Removes only build cache and dangling images older than DOCKER_PRUNE_AFTER (a week by default, long enough that a layer still in use has been rebuilt and so refreshed), once every DOCKER_PRUNE_INTERVAL_SECONDS (daily). Tagged images, containers and volumes are never touched. Runs on every host whatever its k3s role.
   docker-prune:
@@ -159,3 +177,6 @@ volumes:
   k3s-agent-tailscale-data: {}
   k3s-node: {}
   k3s-agent-node: {}
+  k3s-kubeconfig: {}
+  # The entrypoint both node services run, which the role writes on every run (tasks/node_files.yml).
+  node-files: {}

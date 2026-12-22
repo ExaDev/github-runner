@@ -56,6 +56,10 @@
 - name: Decide this host's part in the cluster
   ansible.builtin.include_tasks: topology.yml
 
+- name: Read a role directory the project directory still holds against the fleet-role volume
+  # Before the role is decided, which reads either. Only reads; the move is after the lease guard. See tasks/fleet_role_volume.yml.
+  ansible.builtin.include_tasks: fleet_role_volume.yml
+
 - name: Decide which role this host runs, from its role directory when it is eligible
   # Right after the topology, so that every check and task below follows the role the host runs, which for an eligible host is the one recorded on it rather than the inventory's. See tasks/docker_role.yml.
   ansible.builtin.include_tasks: docker_role.yml
@@ -109,7 +113,7 @@
   ansible.builtin.include_tasks: instance_check.yml
 
 - name: Create this host's Compose project directory
-  # The kubeconfig directory is the connecting user's alone: the kubeconfig the server's container publishes into it holds the cluster's admin credentials, and is readable by others so that this user can read it where the container writes it as root (see publish_kubeconfig and --write-kubeconfig-mode in k3s/node-entrypoint.sh). fleet-role.d is the host's role directory, created empty, which docker-compose.fleet-role.yml mounts read-only into both services: whatever changes the host's role writes `role` and `join-url` into it, and the entrypoint reads them (an absent file changes nothing). Created on every host, so that it exists before any Compose command that mounts it, which would otherwise have Docker create it as root.
+  # The kubeconfig directory is the connecting user's alone: the kubeconfig the server's container publishes into it holds the cluster's admin credentials, and is readable by others so that this user can read it where the container writes it as root (see publish_kubeconfig and --write-kubeconfig-mode in k3s/node-entrypoint.sh). It is the only directory of the project a node service mounts, and only the kubeconfig-mirror service beside a server does (docker-compose.yml); created before any Compose command that mounts it, which would otherwise have Docker create it as root.
   ansible.builtin.file:
     path: "{{ github_runner_cluster_dir }}/{{ item.path }}"
     state: directory
@@ -118,16 +122,19 @@
     - {path: "", mode: "0755"}
     - {path: k3s, mode: "0755"}
     - {path: kubeconfig, mode: "0700"}
-    - {path: fleet-role.d, mode: "0755"}
   loop_control:
     label: "{{ item.path }}"
 
+- name: Move that role directory into the fleet-role volume
+  # Before the role is recorded, which it is only when none is. See tasks/fleet_role_move.yml.
+  ansible.builtin.include_tasks: fleet_role_move.yml
+
 - name: Record the role an eligible host runs in its role directory
-  # Right after the directory exists, so that the role is on the host before any Compose command starts a node that reads it.
+  # Before any Compose command starts a node that reads it.
   ansible.builtin.include_tasks: docker_role_record.yml
 
 - name: Place the collection's Compose file and k3s build context in it
-  # Before the mesh step, since the headscale_in_cluster provider starts the bootstrap server's Compose project itself. Copied on every run, so a collection upgrade reaches the host. The entrypoint is bind-mounted read-only and run through /bin/sh, so its mode only matters to someone running it by hand.
+  # Before the mesh step, since the headscale_in_cluster provider starts the bootstrap server's Compose project itself. Copied on every run, so a collection upgrade reaches the host.
   ansible.builtin.copy:
     src: "{{ item.src }}"
     dest: "{{ github_runner_cluster_dir }}/{{ item.src }}"
@@ -141,11 +148,14 @@
     - {src: docker-compose.network-policy.yml, mode: "0644"}
     - {src: docker-compose.host-network.yml, mode: "0644"}
     - {src: k3s/Dockerfile, mode: "0644"}
-    - {src: k3s/node-entrypoint.sh, mode: "0755"}
 
 - name: Work out which Compose files a Compose command can name
   # Right after the files are placed and before any Compose command: under --check the placement above writes nothing.
   ansible.builtin.include_tasks: compose_files_in_use.yml
+
+- name: Put the entrypoint in the node-files volume both node services run it from
+  # Before the mesh step, which can start the bootstrap server's Compose project. See tasks/node_files.yml.
+  ansible.builtin.include_tasks: node_files.yml
 
 - name: Keep this node's password across container recreation
   # Before the mesh step, which can start the bootstrap server's Compose project, and before any Compose task below: the first recreate that mounts the node's password volume must find the password in it. See tasks/node_password.yml.
@@ -193,6 +203,9 @@
     - name: Run the role actuator's service, which switches this host for the role controller, or remove it
       ansible.builtin.include_tasks: role_actuator.yml
 
+    - name: Remove what earlier versions bind-mounted from the project directory, once no container mounts it
+      ansible.builtin.include_tasks: host_share_retire.yml
+
     - name: Check the runtime and this node's container are up
       ansible.builtin.include_tasks: end_checks.yml
       when: ansible_facts['system'] == 'Darwin'
@@ -220,6 +233,9 @@
 
     - name: Run the role actuator's service on an eligible agent, which the role controller may promote, or remove it
       ansible.builtin.include_tasks: role_actuator.yml
+
+    - name: Remove what earlier versions bind-mounted from the project directory, once no container mounts it
+      ansible.builtin.include_tasks: host_share_retire.yml
 
     - name: End the role here, since an agent host has no API of its own to wait on
       ansible.builtin.meta: end_role

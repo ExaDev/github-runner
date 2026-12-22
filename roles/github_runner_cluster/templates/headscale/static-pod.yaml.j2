@@ -43,20 +43,20 @@ spec:
         - {name: state, mountPath: /var/lib/headscale}
         - {name: run, mountPath: /var/run/headscale}
   volumes:
-    # Bind-mounted into the k3s container from the host (see the role's docker-compose.mesh.yml).
+    # On the k3s container's data volume, where the role copies it from the host (tasks/mesh/headscale_in_cluster_files.yml), never bind-mounted from the host's share.
     - name: config
-      hostPath: {path: /etc/github-runner-headscale, type: Directory}
+      hostPath: {path: /var/lib/rancher/k3s/github-runner-headscale-config, type: Directory}
     # In the k3s container's own data volume, so it survives a recreated container like the rest of the node's state.
     - name: state
       hostPath: {path: /var/lib/rancher/k3s/github-runner-headscale, type: DirectoryOrCreate}
     - name: run
       emptyDir: {}
 {% if github_runner_cluster_headscale_litestream | bool %}
-    # Bind-mounted into the k3s container from the host like the configuration; mode 0700 there, since they may hold the replica's credentials and the server's keys.
+    # Copied onto the k3s container's data volume like the configuration; mode 0700 there, since they may hold the replica's credentials and the server's keys.
     - name: litestream
-      hostPath: {path: /etc/github-runner-litestream, type: Directory}
+      hostPath: {path: /var/lib/rancher/k3s/github-runner-litestream, type: Directory}
     - name: keys
-      hostPath: {path: /etc/github-runner-headscale-keys, type: Directory}
+      hostPath: {path: /var/lib/rancher/k3s/github-runner-headscale-keys, type: Directory}
 {% for mount in github_runner_cluster_headscale_litestream_mounts %}
     - name: litestream-mount-{{ loop.index }}
       hostPath: {path: "{{ mount }}", type: Directory}
