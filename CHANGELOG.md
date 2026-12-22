@@ -1,3 +1,17 @@
+## [4.3.0](https://github.com/ExaDev/github-runner/compare/v4.2.1...v4.3.0) (2026-12-22)
+
+### Features
+
+* compare etcd's commit latency under a trim timer and online discard ([7d55bf7](https://github.com/ExaDev/github-runner/commit/7d55bf76d500e6ad5ec2e7ba29da29fffa41a129))
+
+### Bug Fixes
+
+* **cluster:** enable a VM timer that runs unenabled and load units left stale ([1baf88e](https://github.com/ExaDev/github-runner/commit/1baf88e1befc9eb67c282d70b470d58ec32684ef))
+* **cluster:** find the data disk on a host with Colima's default home ([d3b7448](https://github.com/ExaDev/github-runner/commit/d3b7448380a06809a81cd30e1376ecf455c0b216))
+* **cluster:** give each voter's trim its own slot and prove it returns blocks ([5b8b9b2](https://github.com/ExaDev/github-runner/commit/5b8b9b2ff435b7a5f40c8608e6264fb9c080d1ba))
+* **cluster:** read the applied storage ceiling without a back-reference ([d4cba84](https://github.com/ExaDev/github-runner/commit/d4cba840e18677fcd28f0194aace408c97587cba))
+* put the voter's state back whatever stops the trim measurement ([4612c75](https://github.com/ExaDev/github-runner/commit/4612c75d60a7210aaefed61e39c3572bbf4269dd))
+
 ## [4.2.1](https://github.com/ExaDev/github-runner/compare/v4.2.0...v4.2.1) (2026-12-22)
 
 ### Bug Fixes
