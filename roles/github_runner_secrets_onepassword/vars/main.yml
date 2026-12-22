@@ -1,0 +1,11 @@
+---
+# Every field this role reads from the item: the key it is kept under in the read (and the cache), mapped to the item field's label. One list, so the read and the check that a cache holds every field cannot drift apart.
+github_runner_secrets_onepassword_item_fields:
+  k3s_token: k3s-token
+  ghcr_username: ghcr-username
+  ghcr_token: ghcr-token
+  heartbeat_gh_token: heartbeat-gh-token
+  tailscale_join_key: tailscale-join-key
+  tailscale_oauth_client_secret: tailscale-oauth-client-secret
+  headscale_api_key: headscale-api-key
+  headscale_join_key: headscale-join-key

@@ -1,5 +1,5 @@
 ---
-# Secrets from one 1Password item, read on the control node by the github_runner_secrets_onepassword adapter role, which playbooks/site.yml adds when github_runner_secrets_source is onepassword. The item holds k3s-token, tailscale-join-key, tailscale-api-token, ghcr-username, ghcr-token and heartbeat-gh-token (and headscale-api-key, headscale-join-key for Headscale); a field the play's roles do not use may be left out. Each org names its App private key with an op:// reference, which the adapter reads and puts in the org's private_key. A join key the cluster role creates is written back to the item.
+# Secrets from one 1Password item, read on the control node by the github_runner_secrets_onepassword adapter role, which playbooks/site.yml adds when github_runner_secrets_source is onepassword. The item holds k3s-token, tailscale-join-key, tailscale-oauth-client-secret, ghcr-username, ghcr-token and heartbeat-gh-token (and headscale-api-key, headscale-join-key for Headscale); a field the play's roles do not use may be left out. Each org names its App private key with an op:// reference, which the adapter reads and puts in the org's private_key. A join key the cluster role creates is written back to the item.
 all:
   vars:
     github_runner_secrets_source: onepassword

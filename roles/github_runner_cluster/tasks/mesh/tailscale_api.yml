@@ -1,23 +1,75 @@
 ---
-# The tailscale provider's API half, included from tailscale.yml when a Tailscale API token is available. Ensures the tailnet's ACL grants the github-runner fleet's own cross-node pod traffic (see k3s-io/k3s#8372 - Tailscale evaluates a subnet-routed packet's actual embedded source IP, so a grant scoped to the node tag alone silently blocks pod-to-pod traffic), and that a reusable, pre-authorized join key exists for k3s's own --vpn-auth integration (see docker-compose.yml). Runs once per playbook invocation (run_once, delegate_to localhost): this is tailnet-wide, shared-account state, not per-host state.
+# The tailscale provider's API half, included from tailscale.yml when a Tailscale OAuth client secret is available. Ensures the tailnet's ACL grants the github-runner fleet's own cross-node pod traffic (see k3s-io/k3s#8372 - Tailscale evaluates a subnet-routed packet's actual embedded source IP, so a grant scoped to the node tag alone silently blocks pod-to-pod traffic), and that a reusable, pre-authorized join key exists for k3s's own --vpn-auth integration (see docker-compose.yml). Runs once per playbook invocation (run_once, delegate_to localhost): this is tailnet-wide, shared-account state, not per-host state.
 #
 # Surgical, never wholesale: this tailnet also carries other, unrelated rules for the account's own personal devices and other projects (confirmed live - the policy already has an autogroup:member/self grant and an unrelated tagged project predating this fleet). Every check below only ever adds a missing entry to the existing policy and writes the whole policy back; it never replaces it outright, and no-ops entirely once the entries already exist.
+#
+# Authenticates with an OAuth client, not an API access token: an API access token expires (90 days at most), while an OAuth client does not, and mints a fresh one-hour access token on every run (https://tailscale.com/kb/1215/oauth-clients). The client needs the policy_file scope (which Tailscale documents as also needing devices:core:read and devices:posture_attributes) and the auth_keys scope, and must own github_runner_cluster_mesh_tag, since a key it creates may carry only tags the client owns (https://tailscale.com/kb/1623/trust-credentials). Creating the client is the one manual step, in the admin console (Settings -> Trust credentials); store its secret as the 1Password item's tailscale-oauth-client-secret field.
+
+- name: Fail if the Tailscale OAuth client secret is not one
+  ansible.builtin.fail:
+    msg: >-
+      github_runner_cluster_tailscale_oauth_client_secret (the 1Password item's tailscale-oauth-client-secret field) is not
+      a Tailscale OAuth client secret: those start with tskey-client-. An API access token (tskey-api-) is not accepted,
+      since it expires; create an OAuth client with the policy_file and auth_keys scopes and store its secret there.
+  when: not github_runner_cluster_tailscale_oauth_client_secret.startswith('tskey-client-')
+
+# A client_credentials grant (RFC 6749 section 4.4.2). The server identifies the client by its secret and ignores client_id, which Tailscale's own client sends as a placeholder (https://github.com/tailscale/tailscale/blob/d8f26741e3e1eb86447299c3d59620b72a03c9ff/feature/oauthkey/oauthkey.go); one is still sent because the grant format requires it.
+- name: Mint a one-hour Tailscale API access token from the OAuth client
+  ansible.builtin.uri:
+    url: "https://api.tailscale.com/api/v2/oauth/token"
+    method: POST
+    body_format: form-urlencoded
+    body:
+      grant_type: client_credentials
+      client_id: github-runner
+      client_secret: "{{ github_runner_cluster_tailscale_oauth_client_secret }}"
+    status_code: [200, 400, 401, 403]
+    return_content: true
+  delegate_to: localhost
+  no_log: true
+  # Mints a token and changes nothing, so it runs under --check too: every request below needs the token.
+  check_mode: false
+  register: github_runner_cluster_tailscale_oauth_token
+
+# A separate task, not the request's own failure: no_log hides a failed request's message, so the reason would never be shown.
+- name: Fail if Tailscale rejected the OAuth client secret
+  ansible.builtin.fail:
+    msg: >-
+      Tailscale refused the OAuth client secret in github_runner_cluster_tailscale_oauth_client_secret (the 1Password
+      item's tailscale-oauth-client-secret field) with HTTP {{ github_runner_cluster_tailscale_oauth_token.status }}.
+      The client has been deleted or the secret is wrong: create a new OAuth client with the policy_file and auth_keys
+      scopes, store its secret in that field, and rerun (with the 1Password adapter, delete its cached read first).
+  when: github_runner_cluster_tailscale_oauth_token.status != 200
+
+- name: Use the minted access token for the requests below
+  ansible.builtin.set_fact:
+    github_runner_cluster_tailscale_access_token: "{{ github_runner_cluster_tailscale_oauth_token.json.access_token }}"
+  no_log: true
 
 - name: Fetch the tailnet's current ACL policy
   ansible.builtin.uri:
     url: "https://api.tailscale.com/api/v2/tailnet/-/acl"
     method: GET
-    url_username: "{{ github_runner_cluster_tailscale_api_token }}"
-    url_password: ""
-    force_basic_auth: true
     headers:
+      Authorization: "Bearer {{ github_runner_cluster_tailscale_access_token }}"
       Accept: application/json
     return_content: true
+    status_code: [200, 403, 404]
   delegate_to: localhost
   no_log: true
   # A read-only GET, so safe under --check - and without it uri skips in check mode, leaving the next task nothing to compute the desired policy from.
   check_mode: false
   register: github_runner_cluster_acl_current
+
+# The API answers 404, not 403, to a token whose client lacks the policy_file scope (an auth_keys-only client was observed to do so); a separate task because no_log hides the request's own message.
+- name: Fail if the OAuth client may not read the tailnet's ACL policy
+  ansible.builtin.fail:
+    msg: >-
+      Tailscale refused to return the tailnet's ACL policy (HTTP {{ github_runner_cluster_acl_current.status }}) to the
+      OAuth client in github_runner_cluster_tailscale_oauth_client_secret (the 1Password item's
+      tailscale-oauth-client-secret field). The client lacks the policy_file scope: create one with the policy_file and
+      auth_keys scopes, store its secret in that field, and rerun.
+  when: github_runner_cluster_acl_current.status != 200
 
 - name: Compute the ACL policy with the node tag's grant/tagOwner/autoApprover ensured
   # combine() on tagOwners/autoApprovers is naturally idempotent - re-adding an identical key/value is a no-op. The grant itself has no natural key to combine on, so it's appended only when an identical entry isn't already present (exact-list-equality on `src`, since this task always constructs the same literal list in the same order).
@@ -35,10 +87,8 @@
   ansible.builtin.uri:
     url: "https://api.tailscale.com/api/v2/tailnet/-/acl"
     method: POST
-    url_username: "{{ github_runner_cluster_tailscale_api_token }}"
-    url_password: ""
-    force_basic_auth: true
     headers:
+      Authorization: "Bearer {{ github_runner_cluster_tailscale_access_token }}"
       Content-Type: application/json
     body_format: json
     body: "{{ github_runner_cluster_acl_desired }}"
@@ -47,17 +97,13 @@
   no_log: true
   when: github_runner_cluster_acl_desired != github_runner_cluster_acl_current.json
 
-# The API token itself has no equivalent bootstrap: creating one requires the Tailscale admin console (Settings -> Keys -> API access tokens), a one-time manual step with no API to automate it (this is inherent to token-based auth - you need a credential to create a credential). Store it as this item's own tailscale-api-token field once created.
-#
-# Key rotation on expiry is likewise still a manual trigger: this task only creates a NEW key when tailscale_join_key is genuinely empty, not when an existing one has expired (an expired key is still a non-empty string in 1Password, so this check alone can't detect it). If k3s's own vpn-auth integration starts failing to authenticate on a working fleet, check the key's expiry in the Tailscale admin console first: if it's expired, clear it wherever it is kept (the file at github_runner_cluster_join_key_path, or the 1Password item's tailscale-join-key field) and rerun.
+# Key rotation on expiry is still a manual trigger: this task only creates a NEW key when tailscale_join_key is genuinely empty, not when an existing one has expired (an expired key is still a non-empty string in 1Password, so this check alone can't detect it). If k3s's own vpn-auth integration starts failing to authenticate on a working fleet, check the key's expiry in the Tailscale admin console first: if it's expired, clear it wherever it is kept (the file at github_runner_cluster_join_key_path, or the 1Password item's tailscale-join-key field) and rerun.
 - name: Create a reusable, pre-authorized Tailscale join key if one isn't already known
   ansible.builtin.uri:
     url: "https://api.tailscale.com/api/v2/tailnet/-/keys"
     method: POST
-    url_username: "{{ github_runner_cluster_tailscale_api_token }}"
-    url_password: ""
-    force_basic_auth: true
     headers:
+      Authorization: "Bearer {{ github_runner_cluster_tailscale_access_token }}"
       Content-Type: application/json
     body_format: json
     body:
@@ -72,7 +118,8 @@
       expirySeconds: 7776000
       # Letters, digits, spaces and hyphens only: the API refuses a description with any other character ("keys: description had invalid characters"), parentheses, commas and colons included.
       description: "github-runner fleet vpn-auth join key Ansible-managed"
-    status_code: [200]
+    status_code: [200, 400, 403, 404]
+    return_content: true
   delegate_to: localhost
   no_log: true
   register: github_runner_cluster_tailscale_created_key
@@ -80,6 +127,19 @@
   when:
     - github_runner_cluster_may_create_join_key | bool
     - github_runner_cluster_tailscale_join_key | length == 0
+
+# Not no_log: the API's error body names the problem (a missing scope, a tag the client does not own) and holds no secret.
+- name: Fail if Tailscale refused to create the join key
+  ansible.builtin.fail:
+    msg: >-
+      Tailscale refused to create a join key (HTTP {{ github_runner_cluster_tailscale_created_key.status }}:
+      {{ github_runner_cluster_tailscale_created_key.json.message | default(github_runner_cluster_tailscale_created_key.content | default('')) }})
+      for the OAuth client in github_runner_cluster_tailscale_oauth_client_secret (the 1Password item's
+      tailscale-oauth-client-secret field). The client needs the auth_keys scope and must own the tag
+      {{ github_runner_cluster_mesh_tag }}.
+  when:
+    - github_runner_cluster_tailscale_created_key is not skipped
+    - github_runner_cluster_tailscale_created_key.status != 200
 
 - name: Keep the new join key for the next run
   ansible.builtin.include_tasks: mesh/store_join_key.yml

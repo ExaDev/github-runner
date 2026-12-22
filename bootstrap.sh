@@ -75,7 +75,7 @@ jq -n \
     github_runner_arc_values_dir: $repo_root,
     github_runner_cluster_k3s_token: (env.K3S_TOKEN // ""),
     github_runner_cluster_tailscale_join_key: (env.K3S_VPN_AUTH_JOIN_KEY // ""),
-    github_runner_cluster_tailscale_api_token: (env.TAILSCALE_API_TOKEN // ""),
+    github_runner_cluster_tailscale_oauth_client_secret: (env.TAILSCALE_OAUTH_CLIENT_SECRET // ""),
     github_runner_arc_ghcr_username: (env.GHCR_PULL_USERNAME // ""),
     github_runner_arc_ghcr_token: (env.GHCR_PULL_TOKEN // ""),
     github_runner_arc_heartbeat_gh_token: (env.HEARTBEAT_GH_TOKEN // "")
