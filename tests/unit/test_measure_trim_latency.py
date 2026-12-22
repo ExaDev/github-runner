@@ -6,8 +6,13 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
+import shutil
+import signal
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from collections.abc import Sequence
 from pathlib import Path
@@ -111,9 +116,15 @@ class PlanTest(unittest.TestCase):
 
 
 class MeasureTest(unittest.TestCase):
+    def setUp(self) -> None:
+        # Putting the state back leaves signals ignored, which is for the script's own process and not for this one.
+        for number in script.SIGNALS:
+            self.addCleanup(signal.signal, number, signal.getsignal(number))
+
     def measure(self, fake: FakeVoter, *argv: str) -> tuple[list[dict[str, Any]], str, str]:
         """The windows written to the output file, what was printed, and what stopped it, if anything did."""
         with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "datadisk").touch()
             voter = script.Voter(["docker"], "busybox:1.37", "github-runner-k3s", "github-runner-trim", f"{directory}/datadisk", fake.run)
             arguments = script.parse(["--window", "30", "--slice", "15", "--minimum-free-gib", "0", *argv])
             printed, output, stopped = io.StringIO(), io.StringIO(), ""
@@ -164,11 +175,77 @@ class MeasureTest(unittest.TestCase):
         self.assertEqual((fake.timer, fake.discard), (True, False))
         self.assertIn("The state found is back.", printed)
 
+    def test_a_data_disk_that_is_not_there_is_refused_before_anything_changes(self) -> None:
+        fake = FakeVoter()
+        with self.assertRaisesRegex(SystemExit, "--datadisk"):
+            script.Voter(["docker"], "busybox:1.37", "github-runner-k3s", "github-runner-trim", "/nowhere/datadisk", fake.run)
+        self.assertEqual(fake.changes, [])
+
+    def test_the_timer_is_put_back_even_when_the_mount_option_cannot_be(self) -> None:
+        fake = FakeVoter(slow_after=10)
+        run = fake.run
+
+        def refusing(argv: Sequence[str]) -> str:
+            if fake.reads > 10 and "remount,nodiscard" in " ".join(argv):
+                raise SystemExit("mount failed")
+            return run(argv)
+
+        fake.run = refusing  # type: ignore[method-assign]
+        _, printed, stopped = self.measure(fake, "--apply")
+        self.assertTrue(fake.timer)
+        self.assertRegex(stopped, "NOT back.*mount failed")
+        self.assertNotIn("The state found is back.", printed)
+
     def test_a_change_of_leader_stops_it(self) -> None:
         fake = FakeVoter(leader_moves_after=4)
         _, _, stopped = self.measure(fake, "--apply")
         self.assertRegex(stopped, "leader")
         self.assertEqual((fake.timer, fake.discard), (True, False))
+
+
+class ProcessTest(unittest.TestCase):
+    """The script as a process, with a docker on PATH that keeps the stand-in VM's state in a file."""
+
+    def setUp(self) -> None:
+        self.work = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.work)
+        (self.work / "datadisk").touch()
+        self.state = self.work / "state.json"
+        docker = self.work / "docker"
+        docker.write_text(
+            f"#!{sys.executable}\nimport json, os, sys\nsys.path.insert(0, {str(Path(__file__).parent)!r})\nimport test_measure_trim_latency as t\n"
+            f"state = {str(self.state)!r}\nvoter = t.FakeVoter()\nif os.path.exists(state): voter.__dict__.update(json.load(open(state)))\n"
+            "print(voter.run(['docker', *sys.argv[1:]]), end='')\njson.dump(voter.__dict__, open(state + '.new', 'w'))\nos.replace(state + '.new', state)\n"
+        )
+        docker.chmod(0o755)
+
+    def test_a_signal_mid_window_puts_the_state_back_and_a_second_one_does_not_stop_that(self) -> None:
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signal=number.name):
+                self.state.unlink(missing_ok=True)
+                argv = [sys.executable, str(ROOT / "scripts" / "measure-trim-latency.py"), "--datadisk", str(self.work / "datadisk"), "--settle", "0", "--slice", "1", "--minimum-free-gib", "0", "--apply"]
+                process = subprocess.Popen(argv, env={**os.environ, "PATH": f"{self.work}{os.pathsep}{os.environ['PATH']}"}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+                self.addCleanup(process.kill)
+                # The first window has opened, with the timer stopped, once etcd was read.
+                while not (self.state.exists() and json.loads(self.state.read_text())["reads"]):
+                    self.assertIsNone(process.poll())
+                    time.sleep(0.05)
+                self.assertFalse(json.loads(self.state.read_text())["timer"])
+                process.send_signal(number)
+                time.sleep(0.2)
+                if process.poll() is None:
+                    process.send_signal(number)
+                printed, _ = process.communicate(timeout=120)
+                self.assertTrue(json.loads(self.state.read_text())["timer"], printed)
+                self.assertIn("The state found is back.", printed)
+                self.assertIn(f"Stopping on signal {int(number)}", printed)
+                self.assertNotIn("Traceback", printed)
+                self.assertEqual(process.returncode, 1)
+
+    def test_a_host_without_docker_is_told_so(self) -> None:
+        done = subprocess.run([sys.executable, str(ROOT / "scripts" / "measure-trim-latency.py"), "--datadisk", str(self.work / "datadisk")], env={"PATH": "/nowhere"}, capture_output=True, text=True, check=False)
+        self.assertEqual((done.returncode, "Traceback" in done.stderr), (1, False))
+        self.assertIn("docker is not on PATH", done.stderr)
 
 
 if __name__ == "__main__":
