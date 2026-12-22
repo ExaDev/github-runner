@@ -45,6 +45,9 @@
 
     - name: Change the cluster while holding the deploy lock
       block:
+        - name: Wait for the cluster's API before check_existing_secrets
+          ansible.builtin.include_tasks: wait_for_api.yml
+
         - name: Check the Secrets this host relies on already exist in the cluster
           ansible.builtin.include_tasks: check_existing_secrets.yml
           when: not (github_runner_arc_manage_secrets | bool and github_runner_arc_manage_image_pull_secret | bool)
