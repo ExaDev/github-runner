@@ -217,7 +217,9 @@ class MarkerTest(unittest.TestCase):
 
     def test_the_removal_runs_after_every_profile_is_installed_and_before_the_stamp(self) -> None:
         main = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
-        block = next(task for task in main if "block" in task)["block"]
+        outer = next(task for task in main if "block" in task)["block"]
+        # The role changes the cluster inside a nested block that holds the deploy lock (tasks/deploy_lock.yml).
+        block = next(task for task in outer if "block" in task)["block"]
         included = [task.get("ansible.builtin.include_tasks") for task in block]
         self.assertLess(included.index("install_org.yml"), included.index("remove_departed_scale_sets.yml"))
         self.assertLess(included.index("remove_departed_scale_sets.yml"), included.index("record_deployed_state.yml"))
