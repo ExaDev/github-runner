@@ -1,7 +1,7 @@
 #!/bin/sh
 # Entry point for the k3s and k3s-agent services in docker-compose.yml: starts Tailscale inside the node's own container, then k3s with its --vpn-auth integration, so each node joins the mesh as its own device. Bind-mounted from the Compose project directory the role manages (github_runner_cluster_dir) rather than baked into the k3s image, so a host picks up a change to it with the Compose file that uses it, without rebuilding an image Compose would not otherwise rebuild.
 #
-# Usage: node-entrypoint.sh server|agent. Reads, from the container's environment (docker-compose.yml, from .env): K3S_VPN_AUTH_JOIN_KEY, K3S_VPN_AUTH_CONTROL_SERVER_URL (empty for Tailscale's own control plane, a Headscale URL otherwise), K3S_JOIN_SERVER_URL, K3S_TLS_SAN_LIST, K3S_DATASTORE, K3S_API_PORT, K3S_ETCD_HEARTBEAT_INTERVAL and K3S_ETCD_ELECTION_TIMEOUT (server), K3S_ETCD_LAN_ADDRESS and K3S_ETCD_PEER_ADDRESS (server, both unset unless docker-compose.etcd-lan.yml passes them), K3S_NETWORK_POLICY_ENFORCED (server; true drops --disable-network-policy, unset unless docker-compose.network-policy.yml passes it), and K3S_MESH_SELF_HOSTED_HEALTH_URL (the bootstrap server of a cluster that runs its own Headscale, see supervise_self_hosted below); and, when docker-compose.fleet-role.yml mounts it, the role directory's `role` and `join-url` (fleet_role_dir below).
+# Usage: node-entrypoint.sh server|agent. Reads, from the container's environment (docker-compose.yml, from .env): K3S_VPN_AUTH_JOIN_KEY, K3S_VPN_AUTH_CONTROL_SERVER_URL (empty for Tailscale's own control plane, a Headscale URL otherwise), K3S_JOIN_SERVER_URL, K3S_TLS_SAN_LIST, K3S_DATASTORE, K3S_API_PORT, K3S_ETCD_HEARTBEAT_INTERVAL and K3S_ETCD_ELECTION_TIMEOUT (server), K3S_ETCD_LAN_ADDRESS and K3S_ETCD_PEER_ADDRESS (server, both unset unless docker-compose.etcd-lan.yml passes them), K3S_NETWORK_POLICY_ENFORCED (server; true drops --disable-network-policy, unset unless docker-compose.network-policy.yml passes it), K3S_MESH_SELF_HOSTED_HEALTH_URL (the bootstrap server of a cluster that runs its own Headscale, see supervise_self_hosted below), and K3S_IMAGE_GC_HIGH_PERCENT, K3S_IMAGE_GC_LOW_PERCENT and K3S_EVICTION_AVAILABLE (server and agent, unset unless docker-compose.kubelet-config.yml passes them); and, when docker-compose.fleet-role.yml mounts it, the role directory's `role` and `join-url` (fleet_role_dir below).
 # No set -e: a failed `tailscale up` falls through to waiting for an address, as it always has, rather than exiting and restarting the container.
 set -u
 
@@ -24,6 +24,30 @@ set_node_label_flags() {
   done
 }
 set_node_label_flags
+
+# Writes the kubelet drop-in that bounds this node's image and snapshot storage by the disk space its host can back, from K3S_IMAGE_GC_HIGH_PERCENT, K3S_IMAGE_GC_LOW_PERCENT and K3S_EVICTION_AVAILABLE (all three or none; the role sets them on a Colima node through docker-compose.kubelet-config.yml, tasks/colima_storage.yml), or removes it when they are unset, for the server and the agent alike. A drop-in rather than --kubelet-arg flags, which the kubelet deprecates for every configuration field: k3s runs the kubelet with --config-dir at this directory, writes its own defaults there as 00-k3s-defaults.conf and leaves other files alone, and the kubelet reads the files in name order, so this one overrides those fields. evictionHard names both of k3s's signals, so the map is whole however the kubelet merges it. The directory is on the k3s data volume, which outlives the container, hence the removal.
+kubelet_storage_config=${KUBELET_STORAGE_CONFIG:-/var/lib/rancher/k3s/agent/etc/kubelet.conf.d/50-github-runner-storage.conf}
+write_kubelet_storage_config() {
+  if [ -z "${K3S_IMAGE_GC_HIGH_PERCENT:-}${K3S_IMAGE_GC_LOW_PERCENT:-}${K3S_EVICTION_AVAILABLE:-}" ]; then
+    rm -f "$kubelet_storage_config"
+    return 0
+  fi
+  if [ -z "${K3S_IMAGE_GC_HIGH_PERCENT:-}" ] || [ -z "${K3S_IMAGE_GC_LOW_PERCENT:-}" ] || [ -z "${K3S_EVICTION_AVAILABLE:-}" ]; then
+    echo "K3S_IMAGE_GC_HIGH_PERCENT, K3S_IMAGE_GC_LOW_PERCENT and K3S_EVICTION_AVAILABLE must be set together" >&2
+    exit 1
+  fi
+  mkdir -p "$(dirname "$kubelet_storage_config")"
+  cat > "$kubelet_storage_config" <<EOF_KUBELET
+apiVersion: kubelet.config.k8s.io/v1beta1
+kind: KubeletConfiguration
+imageGCHighThresholdPercent: $K3S_IMAGE_GC_HIGH_PERCENT
+imageGCLowThresholdPercent: $K3S_IMAGE_GC_LOW_PERCENT
+evictionHard:
+  imagefs.available: "$K3S_EVICTION_AVAILABLE"
+  nodefs.available: "$K3S_EVICTION_AVAILABLE"
+EOF_KUBELET
+}
+write_kubelet_storage_config
 
 # Sets etcd_timing_flags from etcd's timing, for the server only (the agent runs no etcd): K3S_ETCD_HEARTBEAT_INTERVAL and K3S_ETCD_ELECTION_TIMEOUT, in milliseconds, both set or both empty (the role checks that the election timeout is at least five times the heartbeat interval, and that every server has the same values). Empty leaves etcd on k3s's own timing. Each is passed as an --etcd-arg, which k3s also hands to the temporary etcd it starts on every restart to reconcile with an initialised datastore; these two flags do not change what that instance binds to, unlike the listen-peer-urls override that once broke it (see the README's known issues).
 set_etcd_timing_flags() {

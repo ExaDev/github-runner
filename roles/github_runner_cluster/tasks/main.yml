@@ -104,6 +104,10 @@
   # After the runtime is up and the topology decided, both of which the resize reads. See tasks/colima_size.yml.
   ansible.builtin.include_tasks: colima_size.yml
 
+- name: Bound this host's node storage by the disk space the host can back
+  # After the VM is sized and answers, and before .env is templated, since the thresholds it derives go there. See tasks/colima_storage.yml.
+  ansible.builtin.include_tasks: colima_storage.yml
+
 - name: Check the Compose files the node's .env names
   ansible.builtin.include_tasks: compose_files.yml
 
@@ -139,6 +143,7 @@
     - {src: docker-compose.yml, mode: "0644"}
     - {src: docker-compose.api-port.yml, mode: "0644"}
     - {src: docker-compose.node-labels.yml, mode: "0644"}
+    - {src: docker-compose.kubelet-config.yml, mode: "0644"}
     - {src: docker-compose.fleet-role.yml, mode: "0644"}
     - {src: docker-compose.etcd-lan.yml, mode: "0644"}
     - {src: docker-compose.network-policy.yml, mode: "0644"}

@@ -100,6 +100,20 @@ argument_specs:
         type: path
         default: /proc/pressure/memory
         description: The kernel's memory pressure, which the role reads to refuse memory-pressure regrading on a native host whose kernel has none. Not a setting, and a variable only so the tests can point it at a stand-in.
+      github_runner_cluster_colima_disk_write_rate_gib_per_hour:
+        type: float
+        default: 16.8
+        description: The fastest a Colima node's image and snapshot storage grows, in GiB an hour, as measured on a server node whose runner pods pulled images (18 GB an hour). The measure the disk reserve is derived from. Compose mode on a Colima host only.
+      github_runner_cluster_colima_trim_interval_seconds:
+        type: raw
+        default: "{{ github_runner_cluster_kubelet_image_gc_period_seconds }}"
+        description: How often, in seconds, the Colima VM trims its filesystems so the blocks the guest freed go back to the host's disk. Derived as the kubelet's image GC period (300 seconds), so what one GC round frees is back on the host before the next. Compose mode on a Colima host only.
+      github_runner_cluster_colima_disk_reserve_gib:
+        type: raw
+        default: "{{ (github_runner_cluster_colima_disk_write_rate_gib_per_hour | float * ((github_runner_cluster_kubelet_image_gc_period_seconds | int) + (github_runner_cluster_colima_trim_interval_seconds | int)) / 3600) | round(0, 'ceil') | int }}"
+        description:
+          - The disk space, in GiB, a Colima host keeps free beyond what its node may hold. The node may hold the blocks its data disk holds on the host plus the host's free space less this, and the kubelet's image GC and hard eviction thresholds are derived from that ceiling (tasks/colima_storage.yml).
+          - Derived as what the node writes at github_runner_cluster_colima_disk_write_rate_gib_per_hour in one kubelet image GC period plus one trim interval, rounded up to a whole GiB (3 at the defaults). A host whose other workloads grow between runs sets a larger one.
   vm_priority:
     short_description: Keeps every Virtualization.framework VM process on a macOS host at a nice value below 0, with a root launchd daemon.
     description:

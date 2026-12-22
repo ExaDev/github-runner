@@ -353,7 +353,9 @@ class DefaultsTest(unittest.TestCase):
         shared = {"github_runner_cluster_server_stability_window"}
         # The Compose servers' CPU for k3s, declared so the main entry point checks their types; test_cluster_k3s_cpu.py checks their defaults.
         compose = {"github_runner_cluster_k3s_cpu_weight", "github_runner_cluster_k3s_kube_reserved_cpu"}
-        self.assertEqual(set(SPECS), (native | shared | compose) - derived)
+        # Declared because they tune how a Colima node's storage is bounded by its host's free space (tasks/colima_storage.yml).
+        colima_storage = {"github_runner_cluster_colima_disk_write_rate_gib_per_hour", "github_runner_cluster_colima_trim_interval_seconds", "github_runner_cluster_colima_disk_reserve_gib"}
+        self.assertEqual(set(SPECS), (native | shared | compose | colima_storage) - derived)
         for name, spec in SPECS.items():
             with self.subTest(name=name):
                 default = DEFAULTS[name]

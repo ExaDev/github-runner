@@ -1,0 +1,247 @@
+"""Tests for how the cluster role bounds a Colima node's image and snapshot storage by the space its host can back (tasks/colima_storage.yml): the filter that derives the kubelet's image GC and eviction thresholds from the host's figures and refuses a disk it cannot bound (plugins/filter/cluster_colima.py), the .env that carries them (templates/env.j2) and the kubelet drop-in the entrypoint writes from them (files/k3s/node-entrypoint.sh)."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+ROLE = ROOT / "roles" / "github_runner_cluster"
+ENTRYPOINT = ROLE / "files" / "k3s" / "node-entrypoint.sh"
+KUBELET_CONFIG_COMPOSE = ROLE / "files" / "docker-compose.kubelet-config.yml"
+ANSIBLE_PLAYBOOK = os.environ.get("ANSIBLE_PLAYBOOK", "ansible-playbook")
+DEFAULTS: dict[str, Any] = yaml.safe_load((ROLE / "defaults" / "main.yml").read_text())
+KIB = 1024
+MIB = 1024**2
+GIB = 1024**3
+
+
+def load_filter(name: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(f"{name}_filters", ROOT / "plugins" / "filter" / f"{name}.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+colima = load_filter("cluster_colima")
+
+
+def ansible_env() -> dict[str, str]:
+    return {**os.environ, "ANSIBLE_COLLECTIONS_PATH": str(ROOT / "playbooks" / "collections"), "ANSIBLE_LOCALHOST_WARNING": "false", "ANSIBLE_INVENTORY_UNPARSED_WARNING": "false", "ANSIBLE_RETRY_FILES_ENABLED": "false"}
+
+
+def guest_df(size: int, used: int, root_reserved: int) -> str:
+    """What `df -B1 --output=source,size,used,avail <Docker root>` prints inside the VM: available leaves out the blocks ext4 reserves for root."""
+    return f"Filesystem             1B-blocks         Used        Avail\n/dev/vdb1 {size} {used} {size - used - root_reserved}\n"
+
+
+def host_df(available_kib: int) -> str:
+    """What macOS's `df -P -k <disks directory>` prints on the host."""
+    return f"Filesystem   1024-blocks      Used Available Capacity  Mounted on\n/dev/disk3s5   971350180 900000000 {available_kib}    98%    /System/Volumes/Data\n"
+
+
+def disk_du(allocated_kib: int) -> str:
+    """What `du -k <datadisk>` prints: the blocks the sparse file holds, not its size."""
+    return f"{allocated_kib}\t/Users/node/.colima/_lima/_disks/colima/datadisk\n"
+
+
+# The incident's figures: a guest filesystem of 118 GiB (6 GiB of it reserved for root by mkfs.ext4) holding 63.7 GiB, a datadisk that holds 64 GiB of the host's disk, and 20 GiB free on the host.
+CAPACITY = 118 * GIB
+ROOT_RESERVED = 6 * GIB
+USED = int(63.7 * GIB)
+
+
+def storage(used: int = USED, allocated_gib: int = 64, free_gib: int = 20, reserve: Any = 3, discard: str = "4294966784\n", applied: Any = "") -> dict[str, Any]:
+    return colima.cluster_colima_storage(guest_df(CAPACITY, used, ROOT_RESERVED), disk_du(allocated_gib * GIB // KIB), host_df(free_gib * GIB // KIB), reserve, discard, applied)
+
+
+def middle(backed_gib: int) -> int:
+    """A new ceiling: what the host backs at the geometric middle of the kubelet's GC band (80/85), rounded down."""
+    return math.floor(backed_gib * math.sqrt(80 / 85))
+
+
+class StorageCeilingTest(unittest.TestCase):
+    def test_the_ceiling_is_what_the_datadisk_holds_and_the_host_has_free_less_the_reserve_within_the_gc_band(self) -> None:
+        # 64 GiB held by the datadisk + 20 GiB free - 3 GiB reserve: the host backs 81 GiB, not the 112 GiB the guest filesystem can hold; the ceiling sits at the band's middle below it.
+        result = storage()
+        self.assertEqual((result["ceiling_gib"], result["kept"], middle(81)), (78, False, 78))
+
+    def test_the_rendered_kubelet_config_rescales_the_kubelets_own_thresholds_to_the_ceiling(self) -> None:
+        env = storage()["kubelet_env"]
+        ceiling = 78 * GIB
+        # The kubelet's defaults (85 and 80 per cent) of the ceiling, plus the root-reserved blocks the kubelet counts as used, as whole per cent of the filesystem.
+        self.assertEqual(env["K3S_IMAGE_GC_HIGH_PERCENT"], str(math.floor((0.85 * ceiling + ROOT_RESERVED) * 100 / CAPACITY)))
+        self.assertEqual(env["K3S_IMAGE_GC_LOW_PERCENT"], str(math.floor((0.80 * ceiling + ROOT_RESERVED) * 100 / CAPACITY)))
+        self.assertEqual((env["K3S_IMAGE_GC_HIGH_PERCENT"], env["K3S_IMAGE_GC_LOW_PERCENT"]), ("61", "57"))
+        # k3s's own hard eviction (5 per cent) of the ceiling: available below the usable size less 95 per cent of the ceiling, rounded up to a MiB.
+        self.assertEqual(env["K3S_EVICTION_AVAILABLE"], f"{math.ceil((CAPACITY - ROOT_RESERVED - 0.95 * ceiling) / MIB)}Mi")
+        self.assertEqual(sorted(env), ["K3S_EVICTION_AVAILABLE", "K3S_IMAGE_GC_HIGH_PERCENT", "K3S_IMAGE_GC_LOW_PERCENT"])
+
+    def test_a_host_that_backs_the_whole_guest_filesystem_needs_no_kubelet_config(self) -> None:
+        result = storage(free_gib=200)
+        self.assertEqual((result["ceiling_gib"], result["kubelet_env"]), (None, {}))
+
+    def test_thresholds_never_exceed_the_kubelets_and_k3s_own(self) -> None:
+        # A ceiling kept at the whole usable size would otherwise give thresholds above the defaults, the root-reserved blocks being added on.
+        env = storage(free_gib=60, applied=112)["kubelet_env"]
+        self.assertEqual((env["K3S_IMAGE_GC_HIGH_PERCENT"], env["K3S_IMAGE_GC_LOW_PERCENT"]), ("85", "80"))
+        self.assertEqual(env["K3S_EVICTION_AVAILABLE"], f"{math.ceil(CAPACITY * 5 / 100 / MIB)}Mi")
+
+    def test_the_ceiling_does_not_move_with_the_nodes_own_growth(self) -> None:
+        # The node writing 10 GiB more moves 10 GiB from the host's free space into the datadisk: the sum, and so the ceiling, stays.
+        self.assertEqual(storage(allocated_gib=74, free_gib=10, used=int(73.7 * GIB))["kubelet_env"], storage()["kubelet_env"])
+
+    def test_an_applied_ceiling_survives_the_host_moving_a_little_either_way(self) -> None:
+        # Backed 79 to 82 GiB: 78 is no more than that and no less than 80/85 of it.
+        for free in (18, 19, 20, 21):
+            with self.subTest(free_gib=free):
+                result = storage(free_gib=free, applied=78)
+                self.assertEqual((result["ceiling_gib"], result["kept"]), (78, True))
+
+    def test_an_applied_ceiling_the_host_no_longer_backs_is_lowered(self) -> None:
+        result = storage(free_gib=15, applied=81)
+        self.assertEqual((result["ceiling_gib"], result["kept"]), (middle(76), False))
+
+    def test_an_applied_ceiling_far_below_what_the_host_backs_is_raised(self) -> None:
+        # 81 is below 80/85 of the 101 GiB now backed, so the slack is wider than the kubelet's own band.
+        result = storage(free_gib=40, applied=81)
+        self.assertEqual((result["ceiling_gib"], result["kept"]), (middle(101), False))
+
+    def test_an_applied_ceiling_is_kept_once_the_host_backs_the_whole_filesystem_if_within_the_band(self) -> None:
+        result = storage(free_gib=60, applied=108)
+        self.assertEqual((result["ceiling_gib"], result["kept"]), (108, True))
+
+
+class StoragePreflightTest(unittest.TestCase):
+    def test_an_oversized_disk_whose_freed_blocks_cannot_return_to_the_host_is_refused(self) -> None:
+        # The guest can hold 112 GiB, more than the 81 GiB the host can back, and a disk without discard keeps every block the guest ever wrote.
+        with self.assertRaisesRegex(colima.AnsibleFilterError, r"112 GiB.*81 GiB.*cannot discard"):
+            storage(discard="0\n")
+
+    def test_a_disk_without_discard_that_the_host_backs_whole_is_accepted(self) -> None:
+        self.assertIsNone(storage(free_gib=200, discard="0\n")["ceiling_gib"])
+
+    def test_a_host_below_its_reserve_is_refused(self) -> None:
+        with self.assertRaisesRegex(colima.AnsibleFilterError, r"2 GiB free.*reserve of 3 GiB"):
+            storage(free_gib=2)
+
+    def test_a_ceiling_too_small_for_distinct_gc_thresholds_is_refused(self) -> None:
+        with self.assertRaisesRegex(colima.AnsibleFilterError, r"image-gc-low-threshold"):
+            storage(allocated_gib=1, free_gib=4, used=GIB)
+
+    def test_figures_that_are_not_what_the_commands_print_are_refused(self) -> None:
+        with self.assertRaisesRegex(colima.AnsibleFilterError, r"df"):
+            colima.cluster_colima_storage("nonsense", disk_du(1), host_df(1), 3, "1", "")
+        with self.assertRaisesRegex(colima.AnsibleFilterError, r"reserve"):
+            storage(reserve="lots")
+
+
+def function_source(name: str) -> str:
+    match = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", ENTRYPOINT.read_text(), re.MULTILINE | re.DOTALL)
+    assert match is not None, f"{name} is not defined in node-entrypoint.sh"
+    return match.group(0)
+
+
+class KubeletDropInTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.work = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.work)
+        self.config = self.work / "agent" / "etc" / "kubelet.conf.d" / "50-github-runner-storage.conf"
+
+    def write(self, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        script = f"kubelet_storage_config={self.config}\n" + function_source("write_kubelet_storage_config") + "write_kubelet_storage_config\n"
+        clean = {key: item for key, item in os.environ.items() if not key.startswith("K3S_")}
+        return subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, check=False, env=clean | env, timeout=30)
+
+    def test_the_drop_in_carries_the_thresholds_derived_from_the_host_figures(self) -> None:
+        env = storage()["kubelet_env"]
+        self.assertEqual(self.write(env).returncode, 0)
+        self.assertEqual(
+            yaml.safe_load(self.config.read_text()),
+            {
+                "apiVersion": "kubelet.config.k8s.io/v1beta1",
+                "kind": "KubeletConfiguration",
+                "imageGCHighThresholdPercent": 61,
+                "imageGCLowThresholdPercent": 57,
+                "evictionHard": {"imagefs.available": env["K3S_EVICTION_AVAILABLE"], "nodefs.available": env["K3S_EVICTION_AVAILABLE"]},
+            },
+        )
+
+    def test_the_drop_in_sorts_after_k3s_own_defaults(self) -> None:
+        self.assertIn("/var/lib/rancher/k3s/agent/etc/kubelet.conf.d/", ENTRYPOINT.read_text())
+        self.assertGreater("50-github-runner-storage.conf", "00-k3s-defaults.conf")
+
+    def test_no_figures_remove_a_drop_in_left_on_the_data_volume(self) -> None:
+        self.write(storage()["kubelet_env"])
+        self.assertEqual(self.write({}).returncode, 0)
+        self.assertFalse(self.config.exists())
+
+    def test_some_figures_without_the_others_stop_the_start(self) -> None:
+        result = self.write({"K3S_IMAGE_GC_HIGH_PERCENT": "61"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("must be set together", result.stderr)
+        self.assertFalse(self.config.exists())
+
+    def test_the_drop_in_is_written_before_k3s_starts(self) -> None:
+        text = ENTRYPOINT.read_text()
+        self.assertLess(text.index("\nwrite_kubelet_storage_config\n"), text.index("/bin/k3s "))
+
+    def test_the_overlay_gives_both_services_the_figures(self) -> None:
+        services = yaml.safe_load(KUBELET_CONFIG_COMPOSE.read_text())["services"]
+        for name in ("k3s", "k3s-agent"):
+            for variable in ("K3S_IMAGE_GC_HIGH_PERCENT", "K3S_IMAGE_GC_LOW_PERCENT", "K3S_EVICTION_AVAILABLE"):
+                self.assertIn(f"{variable}=${{{variable}:-}}", services[name]["environment"])
+        self.assertIn("docker-compose.kubelet-config.yml", DEFAULTS["github_runner_cluster_compose_files_written"])
+
+
+class EnvRenderTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.work = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.work)
+
+    def render(self, figures: dict[str, Any] | None) -> tuple[list[str], list[str]]:
+        env, files = self.work / "env", self.work / "files.json"
+        args = [ANSIBLE_PLAYBOOK, str(ROOT / "tests" / "cluster_versions" / "render_env.yml"), "-e", f"env_output={env}", "-e", f"compose_files_output={files}", "-e", "github_runner_cluster_dir=/srv/github-runner"]
+        if figures is not None:
+            args += ["-e", json.dumps({"github_runner_cluster_colima_storage": figures})]
+        result = subprocess.run(args, capture_output=True, text=True, check=False, cwd=self.work, env=ansible_env())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return env.read_text().splitlines(), json.loads(files.read_text())
+
+    def test_a_bounded_node_gets_the_figures_the_ceiling_and_the_overlay(self) -> None:
+        figures = storage()
+        lines, files = self.render({"ceiling_gib": figures["ceiling_gib"], "kubelet_env": figures["kubelet_env"]})
+        for name, value in figures["kubelet_env"].items():
+            self.assertIn(f"{name}={value}", lines)
+        self.assertIn("K3S_STORAGE_CEILING_GIB=78", lines)
+        self.assertIn("docker-compose.kubelet-config.yml", files)
+        # The task reads the ceiling back from the .env it rendered with this expression's pattern.
+        task = (ROLE / "tasks" / "colima_storage.yml").read_text()
+        pattern = re.search(r"regex_search\('([^']+)'", task)
+        assert pattern is not None
+        match = re.search(pattern.group(1), "\n".join(lines))
+        self.assertIsNotNone(match)
+        assert match is not None
+        self.assertEqual(match.group(1), "78")
+
+    def test_a_node_without_a_ceiling_keeps_its_configuration_exactly(self) -> None:
+        lines, files = self.render(None)
+        self.assertEqual([line for line in lines if "GC_" in line or "EVICTION" in line or "CEILING" in line], [])
+        self.assertNotIn("docker-compose.kubelet-config.yml", files)
+
+
+if __name__ == "__main__":
+    unittest.main()

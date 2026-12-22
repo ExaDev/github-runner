@@ -1,4 +1,4 @@
-"""Filters the github_runner_cluster role uses to size a Colima node VM from the inventory (tasks/colima_size.yml): the memory it is to have, set or derived from what the host must keep, which sizes are wanted, and what `colima start` must be given to bring the profile's VM to them."""
+"""Filters the github_runner_cluster role uses to size a Colima node VM from the inventory (tasks/colima_size.yml): the memory it is to have, set or derived from what the host must keep, which sizes are wanted, and what `colima start` must be given to bring the profile's VM to them; and to bound the node's image and snapshot storage by the disk space its host can back (tasks/colima_storage.yml)."""
 
 from __future__ import annotations
 
@@ -127,9 +127,99 @@ def cluster_colima_resize(listing: Any, profile: Any, memory_gib: Any, cpus: Any
     return {"changes": changes, "arguments": wanted["arguments"]}
 
 
+# The kubelet's own image GC thresholds, in per cent of the image filesystem (imageGCHighThresholdPercent and imageGCLowThresholdPercent in kubernetes pkg/kubelet/apis/config/v1beta1/defaults.go), which k3s leaves as they are.
+KUBELET_IMAGE_GC_HIGH_PERCENT = 85
+KUBELET_IMAGE_GC_LOW_PERCENT = 80
+# k3s's own hard eviction, in per cent of the filesystem left available, for both imagefs.available and nodefs.available (EvictionHard in k3s pkg/daemons/agent/agent.go). A drop-in's evictionHard is the node's whole map, so both signals are always given.
+K3S_EVICTION_AVAILABLE_PERCENT = 5
+# The kubelet's own GC band, low over high: an applied ceiling is kept while it lies within this fraction of what the host backs, and a new one is set at the band's geometric middle (its square root, about 0.97), so the host's figures may move about 3 per cent either way before the node is recreated for them.
+GC_BAND = Decimal(KUBELET_IMAGE_GC_LOW_PERCENT) / KUBELET_IMAGE_GC_HIGH_PERCENT
+GC_BAND_MIDDLE = GC_BAND.sqrt()
+STORAGE_RESERVE_VARIABLE = "github_runner_cluster_colima_disk_reserve_gib"
+KIB = 1024
+MIB = 1024**2
+
+
+def _df_columns(output: Any, command: str, count: int) -> list[str]:
+    lines = [line.split() for line in str(output).splitlines() if line.strip()]
+    if len(lines) != 2 or len(lines[1]) < count:
+        raise AnsibleFilterError(f"`{command}` printed something other than a header and one filesystem: {output!r}.")
+    return lines[1]
+
+
+def _whole(text: str, what: str) -> int:
+    if not text.isdigit():
+        raise AnsibleFilterError(f"{what} is not a whole number: {text!r}.")
+    return int(text)
+
+
+def _gib_text(amount: int | Decimal) -> str:
+    return f"{_number(round(Decimal(amount) / BYTES_PER_GIB, 1))}"
+
+
+def cluster_colima_storage(guest_df: Any, disk_du: Any, host_df: Any, reserve_gib: Any, discard_max: Any, applied_ceiling_gib: Any) -> dict[str, Any]:
+    """Bound a Colima node's image and snapshot storage by the disk space its host can back, as the kubelet's image GC and hard eviction thresholds.
+
+    The VM's data disk is a sparse file the guest sees at its full size, so the kubelet, which measures the guest filesystem, would let it grow past what the host has free. The host backs the blocks the data disk already holds plus its free space, less the reserve, a sum that does not move as the node itself grows or trims (either moves space between its terms), only as the host's other workloads do. The ceiling, what the guest may hold, is that sum at the middle of the kubelet's GC band, rounded down to whole GiB, and an applied ceiling is kept while it lies within the band below what the host backs, so a run whose host figures moved a little does not recreate the node. A host that backs the whole guest filesystem needs no ceiling. The kubelet's own thresholds are then applied to the ceiling rather than to the filesystem, counting the blocks ext4 reserves for root as the kubelet does (in use, never available) and the file never holds (they are never written).
+
+    :param guest_df: what `df -B1 --output=source,size,used,avail <Docker root>` printed inside the VM. :param disk_du: what `du -k <datadisk>` printed on the host: the KiB the sparse file holds. :param host_df: what `df -P -k <disks directory>` printed on the host. :param reserve_gib: github_runner_cluster_colima_disk_reserve_gib. :param discard_max: what `lsblk -bdno DISC-MAX <device>` printed inside the VM: 0 when the guest's freed blocks cannot be returned to the host. :param applied_ceiling_gib: the ceiling the node's .env holds now, or empty.
+    :returns: ``{"ceiling_gib": int | None, "kept": bool, "capacity_bytes": int, "usable_bytes": int, "backed_bytes": int, "kubelet_env": {"K3S_IMAGE_GC_HIGH_PERCENT": str, "K3S_IMAGE_GC_LOW_PERCENT": str, "K3S_EVICTION_AVAILABLE": "<n>Mi"} or {} without a ceiling}``.
+    :raises AnsibleFilterError: if a figure is not what its command prints, the host already has less free than its reserve, the guest filesystem can hold more than the host backs and its disk cannot discard (freed blocks would stay in the file, so no threshold bounds it), or the ceiling is too small for the kubelet to hold distinct GC thresholds.
+    """
+    reserve = _amount(STORAGE_RESERVE_VARIABLE, reserve_gib)
+    if reserve is None:
+        raise AnsibleFilterError(f"{STORAGE_RESERVE_VARIABLE} must be set to bound the node's storage by the host's free space.")
+    guest = _df_columns(guest_df, "df -B1 --output=source,size,used,avail", 4)
+    capacity = _whole(guest[1], "The guest filesystem's size")
+    used = _whole(guest[2], "The guest filesystem's use")
+    available = _whole(guest[3], "The guest filesystem's available bytes")
+    root_reserved = capacity - used - available
+    usable = capacity - root_reserved
+    du_fields = str(disk_du).split()
+    allocated = _whole(du_fields[0] if du_fields else "", "The data disk's allocated KiB (du -k)") * KIB
+    free = _whole(_df_columns(host_df, "df -P -k", 4)[3], "The host's available KiB (df -P -k)") * KIB
+    reserve_bytes = int(reserve * BYTES_PER_GIB)
+    if free < reserve_bytes:
+        raise AnsibleFilterError(
+            f"The host has {_gib_text(free)} GiB free, below its reserve of {_number(reserve)} GiB ({STORAGE_RESERVE_VARIABLE}), so its node may hold no more than it does now. "
+            "Free space on the host before running again."
+        )
+    backed = allocated + free - reserve_bytes
+    if usable > backed and _whole(str(discard_max).strip(), "The data disk's DISC-MAX (lsblk)") == 0:
+        raise AnsibleFilterError(
+            f"The guest filesystem can hold {_gib_text(usable)} GiB, more than the {_gib_text(backed)} GiB the host can back (the data disk's {_gib_text(allocated)} GiB, "
+            f"{_gib_text(free)} GiB free, less the {_number(reserve)} GiB reserve), and its disk cannot discard, so blocks the guest frees stay in the file on the host "
+            "and no kubelet threshold bounds it. Run the VM with a disk that discards (Lima's vz and qemu drivers both do), or one no larger than the host can back."
+        )
+    reference = Decimal(min(backed, usable)) / BYTES_PER_GIB
+    applied = _size("The applied ceiling (K3S_STORAGE_CEILING_GIB)", applied_ceiling_gib)
+    kept = applied is not None and reference * GC_BAND <= applied <= reference
+    if kept:
+        ceiling: int | None = applied
+    elif backed < usable:
+        ceiling = int((reference * GC_BAND_MIDDLE).to_integral_value(rounding=ROUND_FLOOR))
+    else:
+        ceiling = None
+    result: dict[str, Any] = {"ceiling_gib": ceiling, "kept": kept, "capacity_bytes": capacity, "usable_bytes": usable, "backed_bytes": backed, "kubelet_env": {}}
+    if ceiling is None:
+        return result
+    limit = ceiling * BYTES_PER_GIB
+    # The kubelet's image GC measures (capacity - available) / capacity, which counts the root-reserved blocks as used, so a threshold is the ceiling's share plus theirs; never above the kubelet's own, which a ceiling near the usable size would otherwise give.
+    high = min((KUBELET_IMAGE_GC_HIGH_PERCENT * limit + 100 * root_reserved) // capacity, KUBELET_IMAGE_GC_HIGH_PERCENT)
+    low = min((KUBELET_IMAGE_GC_LOW_PERCENT * limit + 100 * root_reserved) // capacity, KUBELET_IMAGE_GC_LOW_PERCENT)
+    if low < 1 or high <= low:
+        raise AnsibleFilterError(
+            f"A ceiling of {ceiling} GiB on a guest filesystem of {_gib_text(capacity)} GiB gives an image-gc-high-threshold of {high} and an image-gc-low-threshold of {low} per cent, "
+            "which the kubelet cannot GC between. Free space on the host, or lower its reserve."
+        )
+    # Evicts once the guest holds more than k3s's 95 per cent of the ceiling: available, which leaves out the root-reserved blocks, below the usable size less that; never below k3s's own 5 per cent of the capacity.
+    eviction_mib = -(-max(usable * 100 - limit * (100 - K3S_EVICTION_AVAILABLE_PERCENT), capacity * K3S_EVICTION_AVAILABLE_PERCENT) // (100 * MIB))
+    result["kubelet_env"] = {"K3S_IMAGE_GC_HIGH_PERCENT": str(high), "K3S_IMAGE_GC_LOW_PERCENT": str(low), "K3S_EVICTION_AVAILABLE": f"{eviction_mib}Mi"}
+    return result
+
 class FilterModule:
     """Registers the Colima sizing filters with Ansible."""
 
     def filters(self) -> dict[str, Any]:
         """Return the filters this plugin provides."""
-        return {"cluster_colima_memory": cluster_colima_memory, "cluster_colima_size": cluster_colima_size, "cluster_colima_resize": cluster_colima_resize}
+        return {"cluster_colima_memory": cluster_colima_memory, "cluster_colima_size": cluster_colima_size, "cluster_colima_resize": cluster_colima_resize, "cluster_colima_storage": cluster_colima_storage}

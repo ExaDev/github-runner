@@ -67,40 +67,7 @@
           [Install]
           WantedBy=timers.target
 
-- name: Make the route guard's files exist in the VM
-  ansible.builtin.include_tasks: colima_vm_files.yml
-
-- name: Read whether the route guard's timer is enabled and running
-  ansible.builtin.command:
-    argv: "{{ github_runner_cluster_colima_vm_command + ['systemctl', 'is-active', github_runner_cluster_colima_route_guard_unit ~ '.timer'] }}"
-  environment: "{{ github_runner_cluster_runtime_environment }}"
-  register: github_runner_cluster_colima_route_guard_timer
-  changed_when: false
-  failed_when: false
-  check_mode: false
-
-- name: Reload systemd in the VM when a unit file changed
-  ansible.builtin.command:
-    argv: "{{ github_runner_cluster_colima_vm_command + ['sudo', 'systemctl', 'daemon-reload'] }}"
-  environment: "{{ github_runner_cluster_runtime_environment }}"
-  changed_when: true
-  when:
-    - github_runner_cluster_colima_vm_file_written.results | rejectattr('skipped', 'defined') | list | length > 0
-    - not ansible_check_mode
-
-- name: Enable and start the route guard's timer in the VM
-  ansible.builtin.command:
-    argv: "{{ github_runner_cluster_colima_vm_command + ['sudo', 'systemctl', 'enable', '--now', github_runner_cluster_colima_route_guard_unit ~ '.timer'] }}"
-  environment: "{{ github_runner_cluster_runtime_environment }}"
-  changed_when: true
-  when:
-    - github_runner_cluster_colima_route_guard_timer.stdout | trim != 'active'
-    - not ansible_check_mode
-
-- name: Report the timer a real run would start in the VM
-  ansible.builtin.debug:
-    msg: "systemctl enable --now {{ github_runner_cluster_colima_route_guard_unit }}.timer in the VM"
-  changed_when: true
-  when:
-    - github_runner_cluster_colima_route_guard_timer.stdout | trim != 'active'
-    - ansible_check_mode
+- name: Make the route guard's files exist in the VM, with its timer enabled and running
+  ansible.builtin.include_tasks: colima_vm_timer.yml
+  vars:
+    github_runner_cluster_colima_vm_timer_unit: "{{ github_runner_cluster_colima_route_guard_unit }}"

@@ -1,0 +1,115 @@
+---
+# Bounds a Colima node's image and snapshot storage by the disk space its host can back. The VM's data disk is a sparse file the guest sees at its full size (Colima's disk setting), so the kubelet, whose image GC and hard eviction measure the guest filesystem, lets runner pods' images and snapshots grow until the host's own disk is full long before the guest's is; and blocks the guest frees stay in the file unless the guest discards them, which Colima does only once, as the VM starts (the `fstrim -a` provision step in abiosoft/colima environment/vm/lima/yaml.go). So, on every Colima host, once the VM answers:
+#
+# 1. installs a systemd timer in the VM that runs `fstrim --all` at boot and then every github_runner_cluster_colima_trim_interval_seconds, the kubelet's own image GC period, so the blocks one GC round frees go back to the host before the next round;
+# 2. reads the guest filesystem holding Docker's data (and with it the k3s data volume) inside the VM, whether its disk can discard, the blocks the data disk holds on the host and the host's free space;
+# 3. derives the ceiling the guest may hold, and the kubelet's image GC and hard eviction thresholds for it, with exadev.github_runner.cluster_colima_storage (plugins/filter/cluster_colima.py), refusing before anything is written when the host is already below its reserve, the disk is larger than the host backs and cannot discard, or the ceiling is too small to GC within.
+#
+# The thresholds reach k3s through .env and docker-compose.kubelet-config.yml, as a kubelet drop-in the entrypoint writes, so a change recreates the node's container, which the role does in the node's own turn (tasks/start_servers.yml and the quorum guard for a server, tasks/start_agent.yml for an agent), never two voters at once. The ceiling the node runs with is kept in .env as K3S_STORAGE_CEILING_GIB and kept while the host's figures move within the kubelet's own GC band, so a run on a host whose free space moved a little recreates nothing. A host whose runtime is not a Colima profile, or whose runtime is not up (a check run that would have started it), gets no thresholds. Under --check everything is read, a refusal fails as in a real run, and the timer's files and start are reported and not made.
+
+- name: Note whether this host's node storage is bounded here
+  ansible.builtin.set_fact:
+    github_runner_cluster_colima_storage_applies: >-
+      {{ ansible_facts['system'] == 'Darwin' and github_runner_cluster_effective_runtime.kind == 'colima' and github_runner_cluster_runtime_up | bool }}
+
+- name: Bound the node's storage by the host's free space
+  when: github_runner_cluster_colima_storage_applies | bool
+  block:
+    - name: Work out the files the VM keeps for the trim timer
+      ansible.builtin.set_fact:
+        github_runner_cluster_colima_vm_files:
+          - path: "/etc/systemd/system/{{ github_runner_cluster_colima_trim_unit }}.service"
+            content: |-
+              # Managed by the exadev.github_runner collection's github_runner_cluster role. Do not edit by hand.
+              [Unit]
+              Description=Return the blocks the node's filesystems freed to the host
+
+              [Service]
+              Type=oneshot
+              ExecStart=/usr/sbin/fstrim --all
+          - path: "/etc/systemd/system/{{ github_runner_cluster_colima_trim_unit }}.timer"
+            content: |-
+              # Managed by the exadev.github_runner collection's github_runner_cluster role. Do not edit by hand.
+              [Unit]
+              Description=Trim the node's filesystems once every kubelet image GC period
+
+              [Timer]
+              OnBootSec={{ github_runner_cluster_colima_trim_interval_seconds }}s
+              OnUnitActiveSec={{ github_runner_cluster_colima_trim_interval_seconds }}s
+              AccuracySec=1s
+
+              [Install]
+              WantedBy=timers.target
+
+    - name: Make the trim timer's files exist in the VM, with the timer enabled and running
+      ansible.builtin.include_tasks: colima_vm_timer.yml
+      vars:
+        github_runner_cluster_colima_vm_timer_unit: "{{ github_runner_cluster_colima_trim_unit }}"
+
+    - name: Read where Docker keeps its data in the VM
+      # The k3s data volume, with containerd's images and snapshots, is a Docker volume under this directory, so this is the filesystem the kubelet measures. Read-only, so it runs under --check too.
+      ansible.builtin.command:
+        argv: [docker, info, --format, "{{ '{{' }}.DockerRootDir{{ '}}' }}"]
+      environment: "{{ github_runner_cluster_runtime_environment }}"
+      register: github_runner_cluster_colima_storage_root
+      changed_when: false
+      check_mode: false
+
+    - name: Read the guest filesystem's device, size, use and available space
+      ansible.builtin.command:
+        argv: "{{ github_runner_cluster_colima_vm_command + ['df', '-B1', '--output=source,size,used,avail', github_runner_cluster_colima_storage_root.stdout | trim] }}"
+      environment: "{{ github_runner_cluster_runtime_environment }}"
+      register: github_runner_cluster_colima_storage_guest
+      changed_when: false
+      check_mode: false
+
+    - name: Read whether the guest's disk can discard
+      # DISC-MAX is 0 for a device that takes no discard requests, so blocks the guest frees could never go back to the host.
+      ansible.builtin.command:
+        argv: "{{ github_runner_cluster_colima_vm_command + ['lsblk', '-bdno', 'DISC-MAX', (github_runner_cluster_colima_storage_guest.stdout_lines | last).split() | first] }}"
+      environment: "{{ github_runner_cluster_runtime_environment }}"
+      register: github_runner_cluster_colima_storage_discard
+      changed_when: false
+      check_mode: false
+
+    - name: Read the blocks the data disk holds on the host
+      # The sparse file's allocated KiB, not its size, which is the disk setting whatever the guest has written.
+      ansible.builtin.command:
+        argv: [du, -k, "{{ github_runner_cluster_colima_datadisk }}"]
+      register: github_runner_cluster_colima_storage_disk
+      changed_when: false
+      check_mode: false
+
+    - name: Read the host's free space where the data disk lives
+      ansible.builtin.command:
+        argv: [df, -P, -k, "{{ github_runner_cluster_colima_datadisk | dirname }}"]
+      register: github_runner_cluster_colima_storage_host
+      changed_when: false
+      check_mode: false
+
+    - name: Read the ceiling the node runs with now
+      # From the .env the role wrote last; a host with none (a first run, or one the host backed whole) has no ceiling applied.
+      ansible.builtin.slurp:
+        src: "{{ github_runner_cluster_dir }}/.env"
+      register: github_runner_cluster_colima_storage_env
+      failed_when: false
+      check_mode: false
+
+    - name: Work out the ceiling and the kubelet's thresholds for it
+      ansible.builtin.set_fact:
+        github_runner_cluster_colima_storage: >-
+          {{ github_runner_cluster_colima_storage_guest.stdout
+             | exadev.github_runner.cluster_colima_storage(github_runner_cluster_colima_storage_disk.stdout, github_runner_cluster_colima_storage_host.stdout,
+                                                         github_runner_cluster_colima_disk_reserve_gib, github_runner_cluster_colima_storage_discard.stdout,
+                                                         ((github_runner_cluster_colima_storage_env.content | default('') | b64decode)
+                                                          | regex_search('(?m)^K3S_STORAGE_CEILING_GIB=([0-9]+)$', '\\1') | default([''], true) | first)) }}
+
+    - name: Say what the node's storage is bounded to
+      ansible.builtin.debug:
+        msg: >-
+          {{ github_runner_cluster_effective_node_name }} may hold
+          {{ (github_runner_cluster_colima_storage.ceiling_gib ~ ' GiB') if github_runner_cluster_colima_storage.ceiling_gib is not none else 'its whole guest filesystem' }}
+          ({{ 'kept' if github_runner_cluster_colima_storage.kept else 'derived' }} from the host's backed
+          {{ (github_runner_cluster_colima_storage.backed_bytes / 1073741824) | round(1) }} GiB, on a guest filesystem of
+          {{ (github_runner_cluster_colima_storage.capacity_bytes / 1073741824) | round(1) }} GiB): {{ github_runner_cluster_colima_storage.kubelet_env | dictsort | map('join', '=') | join(' ') }}.
+        verbosity: 1
