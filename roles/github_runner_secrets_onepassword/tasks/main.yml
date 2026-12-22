@@ -1,5 +1,5 @@
 ---
-# Reads the cluster and ARC roles' secrets from one 1Password item and sets them as those roles' own plain variables, for the roles named in github_runner_secrets_onepassword_consumers only: github_runner_cluster_k3s_token, github_runner_cluster_tailscale_join_key, github_runner_cluster_tailscale_api_token, github_runner_cluster_headscale_api_key, github_runner_cluster_headscale_join_key and github_runner_cluster_join_key_listener for cluster; github_runner_arc_ghcr_username, github_runner_arc_ghcr_token, github_runner_arc_heartbeat_gh_token and each org's private_key (from its private_key_op_reference) in github_runner_arc_orgs for arc.
+# Reads the cluster and ARC roles' secrets from one 1Password item and sets them as those roles' own plain variables, for the roles named in github_runner_secrets_onepassword_consumers only: github_runner_cluster_k3s_token, github_runner_cluster_tailscale_join_key, github_runner_cluster_tailscale_oauth_client_secret, github_runner_cluster_headscale_api_key, github_runner_cluster_headscale_join_key and github_runner_cluster_join_key_listener for cluster; github_runner_arc_ghcr_username, github_runner_arc_ghcr_token, github_runner_arc_heartbeat_gh_token and each org's private_key (from its private_key_op_reference) in github_runner_arc_orgs for arc.
 
 - name: Fail if the 1Password vault or item is not set
   ansible.builtin.fail:
@@ -41,6 +41,13 @@
          if github_runner_secrets_onepassword_cache_file.stat.exists else {} }}
   no_log: true
 
+# A cache written before a field was added to vars/main.yml lacks that field, which would otherwise read as empty for as long as the cache lives; such a cache is read again in full.
+- name: Work out whether the item itself still needs reading
+  ansible.builtin.set_fact:
+    github_runner_secrets_onepassword_read_item: >-
+      {{ not github_runner_secrets_onepassword_cache_file.stat.exists
+         or github_runner_secrets_onepassword_item_fields.keys() | difference(github_runner_secrets_onepassword_cached.keys()) | length > 0 }}
+
 # Every org when there is no cache; otherwise only orgs added since it was written (a cache written by a play that did not run the ARC role holds none), so a cached item is never read again.
 - name: Work out which org keys still need reading
   ansible.builtin.set_fact:
@@ -52,19 +59,14 @@
 - name: Read the 1Password item and org keys this play needs in one shell invocation
   ansible.builtin.shell: |
     set -euo pipefail
-    {% if github_runner_secrets_onepassword_cache_file.stat.exists %}
-    secrets='{}'
-    {% else %}
+    {% if github_runner_secrets_onepassword_read_item | bool %}
     secrets=$({{ github_runner_secrets_onepassword_op }} item get '{{ github_runner_secrets_onepassword_item }}' --vault '{{ github_runner_secrets_onepassword_vault }}' --format json --reveal | jq -c '{
-      k3s_token: ([.fields[] | select(.label=="k3s-token") | .value] | first // ""),
-      ghcr_username: ([.fields[] | select(.label=="ghcr-username") | .value] | first // ""),
-      ghcr_token: ([.fields[] | select(.label=="ghcr-token") | .value] | first // ""),
-      heartbeat_gh_token: ([.fields[] | select(.label=="heartbeat-gh-token") | .value] | first // ""),
-      tailscale_join_key: ([.fields[] | select(.label=="tailscale-join-key") | .value] | first // ""),
-      tailscale_api_token: ([.fields[] | select(.label=="tailscale-api-token") | .value] | first // ""),
-      headscale_api_key: ([.fields[] | select(.label=="headscale-api-key") | .value] | first // ""),
-      headscale_join_key: ([.fields[] | select(.label=="headscale-join-key") | .value] | first // "")
+    {% for key, label in github_runner_secrets_onepassword_item_fields.items() %}
+      {{ key }}: ([.fields[] | select(.label=="{{ label }}") | .value] | first // ""){{ '' if loop.last else ',' }}
+    {% endfor %}
     }')
+    {% else %}
+    secrets='{}'
     {% endif %}
     org_keys='{}'
     {% for org in github_runner_secrets_onepassword_orgs_to_read %}
@@ -79,12 +81,13 @@
   # Read-only; everything after it needs the secrets, including under --check.
   check_mode: false
   register: github_runner_secrets_onepassword_raw
-  when: not github_runner_secrets_onepassword_cache_file.stat.exists or github_runner_secrets_onepassword_orgs_to_read | length > 0
+  when: github_runner_secrets_onepassword_read_item | bool or github_runner_secrets_onepassword_orgs_to_read | length > 0
 
 - name: Combine the cached read with what was just read
   ansible.builtin.set_fact:
     github_runner_secrets_onepassword_values: >-
-      {{ github_runner_secrets_onepassword_cached
+      {{ (github_runner_secrets_onepassword_cached if not github_runner_secrets_onepassword_read_item | bool
+          else {'org_private_keys': github_runner_secrets_onepassword_cached.org_private_keys | default({})})
          | combine(github_runner_secrets_onepassword_raw.stdout | from_json if github_runner_secrets_onepassword_raw is not skipped else {}, recursive=true) }}
   no_log: true
 
@@ -98,13 +101,11 @@
     - github_runner_secrets_onepassword_raw is not skipped
     - github_runner_secrets_onepassword_cache_path | dirname is not directory
 
-# A first read is cached exactly as op and jq printed it; a cache that only gained org keys is rewritten from the combined values.
+# The combined values: a first read is just what op and jq printed, a re-read of the item replaces every cached item field (dropping any this role no longer reads) and keeps the cached org keys, and a cache that only gained org keys keeps the rest.
 - name: Cache this read for future runs
   ansible.builtin.copy:
     dest: "{{ github_runner_secrets_onepassword_cache_path }}"
-    content: >-
-      {{ github_runner_secrets_onepassword_values | to_json if github_runner_secrets_onepassword_cache_file.stat.exists
-         else github_runner_secrets_onepassword_raw.stdout }}
+    content: "{{ github_runner_secrets_onepassword_values | to_json }}"
     mode: "0600"
   delegate_to: localhost
   no_log: true
@@ -127,7 +128,7 @@
   ansible.builtin.set_fact:
     github_runner_cluster_k3s_token: "{{ github_runner_secrets_onepassword_values.k3s_token }}"
     github_runner_cluster_tailscale_join_key: "{{ github_runner_secrets_onepassword_values.tailscale_join_key | default('') }}"
-    github_runner_cluster_tailscale_api_token: "{{ github_runner_secrets_onepassword_values.tailscale_api_token | default('') }}"
+    github_runner_cluster_tailscale_oauth_client_secret: "{{ github_runner_secrets_onepassword_values.tailscale_oauth_client_secret }}"
     github_runner_cluster_headscale_api_key: "{{ github_runner_secrets_onepassword_values.headscale_api_key | default('', true) or github_runner_cluster_headscale_api_key | default('') }}"
     github_runner_cluster_headscale_join_key: "{{ github_runner_secrets_onepassword_values.headscale_join_key | default('', true) or github_runner_cluster_headscale_join_key | default('') }}"
     github_runner_cluster_join_key_listener: true

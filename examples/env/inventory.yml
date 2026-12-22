@@ -1,11 +1,11 @@
 ---
 # Secrets from the control node's environment and files, with no secret store at all: each variable is a lookup, read on the control node when a task first uses it. The same pattern works for any lookup plugin, such as community.hashi_vault.vault_kv2_get for HashiCorp Vault or amazon.aws.aws_ssm for AWS SSM Parameter Store.
 #
-# There is no join key to start with: with a Tailscale API token and github_runner_cluster_join_key_path set, the role creates one on the first run, writes it to that file (mode 0600) and reads it from there on later runs.
+# There is no join key to start with: with a Tailscale OAuth client secret and github_runner_cluster_join_key_path set, the role creates one on the first run, writes it to that file (mode 0600) and reads it from there on later runs.
 all:
   vars:
     github_runner_cluster_k3s_token: "{{ lookup('ansible.builtin.env', 'K3S_TOKEN') }}"
-    github_runner_cluster_tailscale_api_token: "{{ lookup('ansible.builtin.env', 'TAILSCALE_API_TOKEN') }}"
+    github_runner_cluster_tailscale_oauth_client_secret: "{{ lookup('ansible.builtin.env', 'TAILSCALE_OAUTH_CLIENT_SECRET') }}"
     github_runner_cluster_join_key_path: ~/.config/github-runner/tailscale-join-key
     github_runner_arc_ghcr_username: "{{ lookup('ansible.builtin.env', 'GHCR_USERNAME') }}"
     github_runner_arc_ghcr_token: "{{ lookup('ansible.builtin.env', 'GHCR_TOKEN') }}"
