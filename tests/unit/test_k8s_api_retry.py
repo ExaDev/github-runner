@@ -327,12 +327,15 @@ class WiringTest(unittest.TestCase):
     def test_each_arc_phase_that_talks_to_the_cluster_starts_by_waiting_for_its_api(self) -> None:
         [install] = [task for task in yaml.safe_load((ARC / "tasks" / "main.yml").read_text()) if task.get("name") == "Install into the cluster"]
         included = [task.get("ansible.builtin.include_tasks") for task in install["block"]]
-        phases = ["check_existing_secrets.yml", "mint_app_pull_token.yml", "label_nodes.yml", "install_priority_class.yml", "install_node_recovery.yml", "install_fleet_role.yml", "install_platform.yml", "install_crds.yml", "install_controller.yml", "install_node_cache_pruner.yml", "install_registry_cache.yml", "install_org.yml", "remove_departed_scale_sets.yml", "record_deployed_state.yml"]
+        phases = ["check_existing_secrets.yml", "mint_app_pull_token.yml", "taint_nodes.yml", "label_nodes.yml", "install_priority_class.yml", "install_node_recovery.yml", "install_fleet_role.yml", "install_platform.yml", "install_crds.yml", "install_controller.yml", "install_node_cache_pruner.yml", "install_registry_cache.yml", "install_org.yml", "remove_departed_scale_sets.yml", "record_deployed_state.yml"]
         for phase in phases:
             with self.subTest(phase=phase):
                 self.assertEqual(included[included.index(phase) - 1], "wait_for_api.yml")
-        # Reading the nodes for the overlap check follows labelling them, as before, under the same wait.
-        self.assertEqual(included.index("check_measured_overlap.yml"), included.index("label_nodes.yml") + 1)
+        # Both taint phases wait too; included.index above finds the first.
+        taint_phases = [index for index, name in enumerate(included) if name == "taint_nodes.yml"]
+        self.assertEqual([included[index - 1] for index in taint_phases], ["wait_for_api.yml"] * 2)
+        # Reading the nodes for the overlap check follows the last change to their labels and taints (releasing the role's own taints), under the same wait.
+        self.assertEqual(included.index("check_measured_overlap.yml"), taint_phases[-1] + 1)
 
     def test_each_cluster_phase_that_reads_the_api_from_the_host_starts_by_waiting_for_it(self) -> None:
         main = yaml.safe_load((CLUSTER / "tasks" / "main.yml").read_text())

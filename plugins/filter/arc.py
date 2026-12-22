@@ -2270,6 +2270,103 @@ def arc_helm_server_side(version: str) -> bool:
     return int(match.group(1)) >= 4
 
 
+# The fields of a taint the role applies (github_runner_arc_node_taints), and the effects a core/v1 Taint may have.
+_NODE_TAINT_KEYS = frozenset({"key", "value", "effect"})
+_TAINT_EFFECTS = ("NoSchedule", "PreferNoSchedule", "NoExecute")
+# A label key's name part and a label value, which a taint's key name and value share (https://kubernetes.io/docs/concepts/overview/working-with-objects/labels/#syntax-and-character-set).
+_LABEL_NAME = re.compile(r"^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$")
+_LABEL_VALUE = re.compile(r"^([A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?)?$")
+# The phases of arc_node_taint_patches: apply, before the eligibility label is applied, and release, after it is removed.
+_NODE_TAINT_PHASES = frozenset({"apply", "release"})
+
+
+def arc_node_taints_errors(taints: Any, prefix: str) -> list[str]:
+    """Return why github_runner_arc_node_taints is not a mapping of node name to the taints the role owns, an empty list when it is.
+
+    Args:
+        taints: github_runner_arc_node_taints. prefix: github_runner_arc_node_taint_prefix; every key must be this followed by a label name, so the role can tell its own taints from every other.
+
+    Returns:
+        One message per problem.
+    """
+    where = "github_runner_arc_node_taints"
+    if not isinstance(taints, Mapping):
+        return [f"{where} must be a mapping of node name to a list of taints"]
+    errors: list[str] = []
+    for name, listed in taints.items():
+        node_where = f"{where}[{name!r}]"
+        if not isinstance(listed, Sequence) or isinstance(listed, (str, bytes)) or not all(isinstance(taint, Mapping) for taint in listed):
+            errors.append(f"{node_where} must be a list of taints")
+            continue
+        seen: set[tuple[str, str]] = set()
+        for index, taint in enumerate(listed):
+            taint_where = f"{node_where}[{index}]"
+            unknown = sorted(set(taint) - _NODE_TAINT_KEYS)
+            errors.extend(f"{taint_where} has an unknown key '{key}'" for key in unknown)
+            key = taint.get("key")
+            if not isinstance(key, str) or not key.startswith(prefix) or not _LABEL_NAME.match(key[len(prefix):]):
+                errors.append(f"{taint_where}.key must be {prefix}<name>, where <name> is a Kubernetes label name, so the role can tell the taints it owns from every other")
+            if taint.get("effect") not in _TAINT_EFFECTS:
+                errors.append(f"{taint_where}.effect must be {', '.join(_TAINT_EFFECTS[:-1])} or {_TAINT_EFFECTS[-1]}")
+            if not _LABEL_VALUE.match(str(taint.get("value", ""))):
+                errors.append(f"{taint_where}.value must be a Kubernetes label value")
+            identity = (str(key), str(taint.get("effect")))
+            if identity in seen:
+                errors.append(f"{node_where} lists {key}:{taint.get('effect')} more than once")
+            seen.add(identity)
+    return errors
+
+
+def _taint_identity(taint: Mapping[str, Any]) -> tuple[str, str, str]:
+    """What the inventory says of a taint, leaving out timeAdded, which the API server sets on a NoExecute taint."""
+    return str(taint.get("key", "")), str(taint.get("value", "")), str(taint.get("effect", ""))
+
+
+def _listed_taint(taint: Mapping[str, Any]) -> dict[str, str]:
+    """A taint as the role writes it, with a value only when one is listed."""
+    value = str(taint.get("value", ""))
+    return {"key": str(taint["key"]), **({"value": value} if value else {}), "effect": str(taint["effect"])}
+
+
+def arc_node_taint_patches(nodes: Sequence[Mapping[str, Any]], desired: Mapping[str, Sequence[Mapping[str, Any]]], prefix: str, phase: str) -> dict[str, list[Any]]:
+    """Return the JSON patches that bring the nodes' owned taints to github_runner_arc_node_taints, for one phase.
+
+    A taint is the role's when its key starts with prefix; every other taint (node recovery's, the role controller's, Kubernetes' condition taints, an operator's own) is kept as it is and where it is. In the apply phase each node named in desired gets exactly its listed taints among its owned ones, after the taints it keeps; in the release phase each node not named in desired loses every owned taint. A node already as wanted gets no patch.
+
+    Each patch replaces /spec/taints whole, since a Node's taints have no merge key, and first tests that the taints are still the ones read, so a taint something else added since is never lost: that test then fails the patch rather than retrying it. Only the taints are tested, not the resourceVersion, which every status write moves. A node with no taints has no /spec/taints to test, so its patch has no test.
+
+    Args:
+        nodes: every Node, as read from the API. desired: github_runner_arc_node_taints, already validated by arc_node_taints_errors. prefix: github_runner_arc_node_taint_prefix. phase: apply or release.
+
+    Returns:
+        patches: [{name, patch}] in the order of nodes; missing: the nodes named in desired that nodes lacks, sorted (apply phase only).
+
+    Raises:
+        ValueError: phase is neither apply nor release.
+    """
+    if phase not in _NODE_TAINT_PHASES:
+        raise ValueError(f"phase must be one of {sorted(_NODE_TAINT_PHASES)}, not {phase!r}")
+    patches: list[dict[str, Any]] = []
+    names: set[str] = set()
+    for node in nodes:
+        name = node["metadata"]["name"]
+        names.add(name)
+        if (name in desired) != (phase == "apply"):
+            continue
+        spec = node.get("spec") or {}
+        current = [dict(taint) for taint in spec.get("taints") or []]
+        kept = [taint for taint in current if not str(taint.get("key", "")).startswith(prefix)]
+        wanted = [_listed_taint(taint) for taint in desired.get(name, [])]
+        owned = [taint for taint in current if str(taint.get("key", "")).startswith(prefix)]
+        if sorted(map(_taint_identity, owned)) == sorted(map(_taint_identity, wanted)):
+            continue
+        patch: list[dict[str, Any]] = [{"op": "test", "path": "/spec/taints", "value": current}] if "taints" in spec else []
+        patch.append({"op": "add", "path": "/spec/taints", "value": kept + wanted})
+        patches.append({"name": name, "patch": patch})
+    missing = sorted(set(desired) - names) if phase == "apply" else []
+    return {"patches": patches, "missing": missing}
+
+
 class FilterModule:
     """Registers the ARC role's filters with Ansible."""
 
@@ -2317,4 +2414,6 @@ class FilterModule:
             "arc_runner_env_errors": arc_runner_env_errors,
             "arc_node_preload": arc_node_preload,
             "arc_node_autoselection_attempt_timeout_errors": arc_node_autoselection_attempt_timeout_errors,
+            "arc_node_taints_errors": arc_node_taints_errors,
+            "arc_node_taint_patches": arc_node_taint_patches,
         }
