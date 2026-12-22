@@ -122,6 +122,7 @@ write_status() {
     --argjson pod_limit_mib "$WH_MIB" \
     --argjson targets "$(targets_json)" \
     --argjson ceiling "${CEILING:-null}" \
+    --argjson counted "${COUNTED:-null}" \
     --argjson ceiling_bound "${CEILING_BOUND:-null}" \
     --argjson ceiling_measured "$CEILING_FRESH" \
     --argjson ceiling_nodes "$CEILING_NODES" \
@@ -129,7 +130,7 @@ write_status() {
     --argjson budget_mib "${USABLE_BUDGET_MIB:-null}" \
     --argjson derived_budget_mib "${DERIVED_BUDGET_MIB:-null}" \
     --argjson budget_bound_gi "${BUDGET_BOUND_GI:-null}" \
-    '{last_run: $last_run, current_max_runners: $current_max_runners, headroom_gi: ($headroom_gi | tonumber? // null), mode: $mode, pod_limit_mib: $pod_limit_mib, targets: $targets, skipped_targets: $skipped_targets, budget_mib: $budget_mib, derived_budget_mib: $derived_budget_mib, budget_bound_gi: $budget_bound_gi, ceiling: $ceiling, ceiling_bound: $ceiling_bound, ceiling_measured: $ceiling_measured, ceiling_nodes: $ceiling_nodes}')"
+    '{last_run: $last_run, current_max_runners: $current_max_runners, headroom_gi: ($headroom_gi | tonumber? // null), mode: $mode, pod_limit_mib: $pod_limit_mib, targets: $targets, skipped_targets: $skipped_targets, budget_mib: $budget_mib, derived_budget_mib: $derived_budget_mib, budget_bound_gi: $budget_bound_gi, ceiling: $ceiling, counted: $counted, ceiling_bound: $ceiling_bound, ceiling_measured: $ceiling_measured, ceiling_nodes: $ceiling_nodes}')"
   configmap_set "status.json" "$status_json"
 }
 
@@ -292,6 +293,8 @@ declare -a R MAX
 UNSCHEDULABLE_TOTAL=0
 # Set once the ceiling is worked out below; write_status reports them, and a fail-safe exit before then reports no ceiling.
 CEILING=""
+# What the ceiling bounds, worked out once the ceiling is known (see COUNTED below); write_status reports it.
+COUNTED=""
 CEILING_FRESH=false
 CEILING_NODES="null"
 
@@ -410,9 +413,13 @@ record_measured_peaks || echo "WARN: could not record the jobs' measured peak me
 # Only the targets that were read: a left-out target's running pods count against the nodes in the ceiling instead (see ABSENT_R), and the algorithm below never raises while one is unreadable or still holds runners.
 R_TOTAL=0
 MAX_TOTAL=0
+# The floor slots no runner is using: each set's slots up to MIN_MAX_PER_TARGET less its running count, never below zero. Only the floors-bound reading of the ceiling below uses it.
+IDLE_FLOOR_SLOTS=0
 for i in "${!TARGETS[@]}"; do
   R_TOTAL=$(( R_TOTAL + R[i] ))
   MAX_TOTAL=$(( MAX_TOTAL + MAX[i] ))
+  floor_held=$(( MAX[i] < MIN_MAX_PER_TARGET ? MAX[i] : MIN_MAX_PER_TARGET ))
+  [ "${R[$i]}" -ge "$floor_held" ] || IDLE_FLOOR_SLOTS=$(( IDLE_FLOOR_SLOTS + floor_held - R[i] ))
 done
 
 # Cluster-wide memory-availability pressure via `kubectl top nodes` (metrics-server), not a single node's own /proc/meminfo - the autoscaler pod is tied to no particular host, so a single-node reading would only ever reflect wherever the scheduler happened to place THIS pod, not the pool as a whole. Takes the WORST-CASE (minimum) available-memory percentage across the nodes it reads (those matching AUTOSCALER_NODE_SELECTOR, or every node when it is empty), not an average: a pool average can look healthy while the specific node a new runner pod would actually land on is not - consistent with the algorithm's own existing bias toward lowering eagerly, since lowering never disrupts in-flight jobs. No swap-pressure signal: metrics-server's API has no swap field at all (confirmed against its type, not just "probably not"), and the only alternative (the kubelet's own Summary API) needs a materially broader RBAC grant - node/proxy, effectively "reach anything a kubelet exposes" - for a signal most kubelet versions don't even surface unless the off-by-default NodeSwap feature gate is on. Real cluster-wide swap visibility needs Prometheus/node-exporter, which this fleet doesn't run and which would be genuine scope creep to add here - dropping swap detection is a deliberate, documented trade-off, not an oversight.
@@ -521,26 +528,32 @@ if [ -n "$CEILING_BOUND" ] && { [ -z "$CEILING" ] || [ "$CEILING" -gt "$CEILING_
   CEILING="$CEILING_BOUND"
 fi
 
+# What the ceiling bounds. While the sets' floors fit under it, that is the pooled maxRunners: every slot, used or not, so the runner pods the pool could start at once never outnumber the ones the nodes place. When the floors alone reach the ceiling (one slot per read set, which no rule lowers, at or above it), that bound can never hold, and holding the pooled maxRunners to it locks the pool: every poll would be above the ceiling, nothing would be raised or rebalanced, and a set that has used its one slot would wait for capacity the nodes have. There the ceiling bounds the running runners plus every spare slot beyond each set's floor: an unused floor slot is the overcommit the floors already make, kept so a quiet set can always start a job, and is left out; every other slot counts. A raise is then granted only while that figure is below the ceiling, so the pool never asks for a runner pod beyond the nodes' room except through a set's own floor slot, and a burst of quiet sets starting at once that the nodes cannot place leaves pods unschedulable, which lowers the pool to its running count. At equality the floors alone fill the ceiling, and a set at its one slot has no donor to rebalance from (no rule takes a floor slot), so equality is in this reading too.
+COUNTED=$MAX_TOTAL
+if [ -n "$CEILING" ] && [ $(( ${#TARGETS[@]} * MIN_MAX_PER_TARGET )) -ge "$CEILING" ]; then
+  COUNTED=$(( MAX_TOTAL - IDLE_FLOOR_SLOTS ))
+fi
+
 # ---- Algorithm ---------------------------------------------------------
 
 HEADROOM_MIB=$(( USABLE_BUDGET_MIB - USAGE_MIB ))
 # The headroom left if every runner pod with no metrics yet were at its limit. Lowering is decided on what is measured, so a new pod never lowers the pool by itself; raising needs this worst case to leave room too, so it never counts on memory a new pod may yet take.
 WORST_HEADROOM_MIB=$(( HEADROOM_MIB - ASSUMED_MIB ))
 
-echo "R_total=${R_TOTAL} maxRunners_total=${MAX_TOTAL} Wh=${WH_MIB}MiB budget=${USABLE_BUDGET_MIB}MiB derived_budget=${DERIVED_BUDGET_MIB}MiB budget_bound=${BUDGET_BOUND_GI:+${BUDGET_BOUND_GI}Gi}${BUDGET_BOUND_GI:-none} usage=${USAGE_MIB}MiB headroom=${HEADROOM_MIB}MiB mem_available=${mem_available_pct}% pressure=${pressure} node_pressure=${node_pressure} unmeasured_nodes=${unmeasured_nodes} unmeasured_pods=${UNMEASURED_PODS} assumed=${ASSUMED_MIB}MiB unschedulable=${UNSCHEDULABLE_TOTAL} ceiling=${CEILING:-none} measured_ceiling=${CEILING_FRESH} ceiling_bound=${CEILING_BOUND:-none} targets=${TARGETS[*]} skipped=$(jq -r 'map("\(.namespace)/\(.release)") | join(",") | if . == "" then "none" else . end' <<< "$SKIPPED_TARGETS")"
+echo "R_total=${R_TOTAL} maxRunners_total=${MAX_TOTAL} counted=${COUNTED} Wh=${WH_MIB}MiB budget=${USABLE_BUDGET_MIB}MiB derived_budget=${DERIVED_BUDGET_MIB}MiB budget_bound=${BUDGET_BOUND_GI:+${BUDGET_BOUND_GI}Gi}${BUDGET_BOUND_GI:-none} usage=${USAGE_MIB}MiB headroom=${HEADROOM_MIB}MiB mem_available=${mem_available_pct}% pressure=${pressure} node_pressure=${node_pressure} unmeasured_nodes=${unmeasured_nodes} unmeasured_pods=${UNMEASURED_PODS} assumed=${ASSUMED_MIB}MiB unschedulable=${UNSCHEDULABLE_TOTAL} ceiling=${CEILING:-none} measured_ceiling=${CEILING_FRESH} ceiling_bound=${CEILING_BOUND:-none} targets=${TARGETS[*]} skipped=$(jq -r 'map("\(.namespace)/\(.release)") | join(",") | if . == "" then "none" else . end' <<< "$SKIPPED_TARGETS")"
 
-# The ceiling is a hard cap on the pooled total, so a total above it (each profile's own static maxRunners can sum to more, every Helm upgrade restores those, and the ceiling falls when a node goes) is lowered to it even when nothing else is wrong. With no ceiling known at all there is nothing to compare with.
+# The ceiling is a hard cap on what it bounds (COUNTED), so a figure above it (each profile's own static maxRunners can sum to more, every Helm upgrade restores those, and the ceiling falls when a node goes) is lowered to it even when nothing else is wrong. With no ceiling known at all there is nothing to compare with.
 over_ceiling=false
-[ -n "$CEILING" ] && [ "$MAX_TOTAL" -gt "$CEILING" ] && over_ceiling=true
+[ -n "$CEILING" ] && [ "$COUNTED" -gt "$CEILING" ] && over_ceiling=true
 
 if [ "$pressure" = "true" ] || [ "$HEADROOM_MIB" -lt "$WH_MIB" ] || [ "$UNSCHEDULABLE_TOTAL" -gt 0 ] || [ "$over_ceiling" = "true" ] || [ "$node_pressure" = "true" ]; then
   # Lower immediately, no delay or averaging — lowering never disrupts in-flight jobs (ARC only gates new claims), so there is no cost to being trigger-happy in this direction. Can drop below FLOOR (even to 0, spread across targets by lower_to) if pressure is severe enough.
   configmap_set "raise-confirm-count" "0"
   configmap_set "$REBALANCE_CONFIRM_KEY" "0"
   target_total=$FLOOR
-  # Only the ceiling is exceeded: the pool is otherwise healthy, so it comes down to the ceiling, not to the floor.
+  # Only the ceiling is exceeded: the pool is otherwise healthy, so it comes down to the ceiling, not to the floor. lower_to takes only slots above a set's running count and its floor, each of which COUNTED counts, so taking the excess brings COUNTED to the ceiling.
   if [ "$over_ceiling" = "true" ] && [ "$pressure" != "true" ] && [ "$HEADROOM_MIB" -ge "$WH_MIB" ] && [ "$UNSCHEDULABLE_TOTAL" -eq 0 ]; then
-    target_total=$CEILING
+    target_total=$(( MAX_TOTAL - (COUNTED - CEILING) ))
   fi
   # Only a node's own pressure: the pool has the memory, so it steps down by one a poll, not to the floor, and stops at the running count.
   if [ "$node_pressure" = "true" ] && [ "$pressure" != "true" ] && [ "$HEADROOM_MIB" -ge "$WH_MIB" ] && [ "$UNSCHEDULABLE_TOTAL" -eq 0 ] && [ "$over_ceiling" != "true" ]; then
@@ -551,7 +564,10 @@ if [ "$pressure" = "true" ] || [ "$HEADROOM_MIB" -lt "$WH_MIB" ] || [ "$UNSCHEDU
   [ "$target_total" -lt "$R_TOTAL" ] && target_total=$R_TOTAL
   if [ "$target_total" -lt "$MAX_TOTAL" ]; then
     reason="lower: headroom=${HEADROOM_MIB}MiB < Wh=${WH_MIB}MiB"
-    [ "$over_ceiling" = "true" ] && reason="lower: pooled maxRunners ${MAX_TOTAL} is above the ceiling ${CEILING}"
+    if [ "$over_ceiling" = "true" ]; then
+      reason="lower: pooled maxRunners ${MAX_TOTAL} is above the ceiling ${CEILING}"
+      [ "$COUNTED" -eq "$MAX_TOTAL" ] || reason="lower: ${COUNTED} running runners and spare slots beyond each set's floor slot are above the ceiling ${CEILING}"
+    fi
     [ "$node_pressure" = "true" ] && reason="lower: node pressure (${node_pressure_reason})"
     [ "$pressure" = "true" ] && reason="lower: host pressure (mem_available=${mem_available_pct}%)"
     [ "$UNSCHEDULABLE_TOTAL" -gt 0 ] && reason="lower: ${UNSCHEDULABLE_TOTAL} runner pod(s) unschedulable, so the budgeted capacity is not all schedulable"
@@ -567,7 +583,7 @@ elif [ "$UNREAD_TARGETS" -gt 0 ] || [ "$ABSENT_R" -gt 0 ]; then
   hold_reason="${UNREAD_TARGETS} pooled scale set(s) could not be read"
   [ "$UNREAD_TARGETS" -gt 0 ] || hold_reason="${ABSENT_R} runner(s) remain in the namespace of a pooled scale set that no longer exists"
   write_status "$MAX_TOTAL" "steady: ${hold_reason}, so the pool is not raised or rebalanced" "$HEADROOM_MIB"
-elif [ "$WORST_HEADROOM_MIB" -ge "$WH_MIB" ] && [ "$CEILING_FRESH" = "true" ] && [ "$MAX_TOTAL" -lt "$CEILING" ] && [ "$unmeasured_nodes" -eq 0 ]; then
+elif [ "$WORST_HEADROOM_MIB" -ge "$WH_MIB" ] && [ "$CEILING_FRESH" = "true" ] && [ "$COUNTED" -lt "$CEILING" ] && [ "$unmeasured_nodes" -eq 0 ]; then
   configmap_set "$REBALANCE_CONFIRM_KEY" "0"
   confirm_count="$(configmap_get 'raise-confirm-count')"
   [ -n "$confirm_count" ] || confirm_count=0
@@ -580,17 +596,17 @@ elif [ "$WORST_HEADROOM_MIB" -ge "$WH_MIB" ] && [ "$CEILING_FRESH" = "true" ] &&
   else
     write_status "$MAX_TOTAL" "watching: headroom confirmed for ${confirm_count}/${RAISE_CONFIRM_POLLS} polls" "$HEADROOM_MIB"
   fi
-elif [ "$CEILING_FRESH" != "true" ] && [ "$HEADROOM_MIB" -ge "$WH_MIB" ] && { [ -z "$CEILING" ] || [ "$MAX_TOTAL" -lt "$CEILING" ]; }; then
+elif [ "$CEILING_FRESH" != "true" ] && [ "$HEADROOM_MIB" -ge "$WH_MIB" ] && { [ -z "$CEILING" ] || [ "$COUNTED" -lt "$CEILING" ]; }; then
   # Headroom would raise the pool, but the ceiling could not be worked out this poll, so whether the nodes place another runner is not known. Hold, as for an unmeasured node below.
   configmap_set "raise-confirm-count" "0"
   configmap_set "$REBALANCE_CONFIRM_KEY" "0"
   write_status "$MAX_TOTAL" "steady: the ceiling could not be worked out from the nodes, so the pool is not raised" "$HEADROOM_MIB"
-elif [ "$WORST_HEADROOM_MIB" -lt "$WH_MIB" ] && [ "$HEADROOM_MIB" -ge "$WH_MIB" ] && [ "$MAX_TOTAL" -lt "$CEILING" ]; then
+elif [ "$WORST_HEADROOM_MIB" -lt "$WH_MIB" ] && [ "$HEADROOM_MIB" -ge "$WH_MIB" ] && [ "$COUNTED" -lt "$CEILING" ]; then
   # The measured headroom would raise the pool, but not with the runner pods that have no metrics yet at their limits. Hold until they are measured; nothing says there is pressure, so this does not lower either.
   configmap_set "raise-confirm-count" "0"
   configmap_set "$REBALANCE_CONFIRM_KEY" "0"
   write_status "$MAX_TOTAL" "steady: ${UNMEASURED_PODS} runner pod(s) have no metrics yet, and at their limits (${ASSUMED_MIB}MiB) they would leave less than a pod's room, so the pool is not raised" "$HEADROOM_MIB"
-elif [ "$unmeasured_nodes" -gt 0 ] && [ "$HEADROOM_MIB" -ge "$WH_MIB" ] && [ "$MAX_TOTAL" -lt "$CEILING" ]; then
+elif [ "$unmeasured_nodes" -gt 0 ] && [ "$HEADROOM_MIB" -ge "$WH_MIB" ] && [ "$COUNTED" -lt "$CEILING" ]; then
   # Headroom would raise the pool, but a node has no fresh pressure report, so whether it can take more is not known. Holding is the safe reading, and it is not lowering, since nothing says there is pressure.
   configmap_set "raise-confirm-count" "0"
   configmap_set "$REBALANCE_CONFIRM_KEY" "0"

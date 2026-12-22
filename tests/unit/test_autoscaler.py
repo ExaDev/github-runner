@@ -686,6 +686,76 @@ class AutoscalerTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("rebalance:", result.stdout)
 
+    # Nine pooled sets each held at its one-slot floor under a ceiling of seven: the floors alone are above the ceiling, the state in which a saturated set used to wait for ever while the nodes had room.
+    NINE = tuple(f"ns-{n}" for n in range(1, 10))
+    FLOOR_CEILING = 7
+
+    def floor_poll(
+        self,
+        running: dict[str, int],
+        max_runners: dict[str, int] | None = None,
+        pods: dict[str, list[dict[str, object]]] | None = None,
+        configmap: dict[str, str] | None = None,
+        node_mem_pct: int = 20,
+    ) -> subprocess.CompletedProcess[str]:
+        """One poll of the nine floor-held sets, each at maxRunners 1 unless max_runners says otherwise, with running[ns] runners running."""
+        held = {ns: 1 for ns in self.NINE} | (max_runners or {})
+        ephemeral = {ns: ["Running"] * running.get(ns, 0) for ns in self.NINE}
+        placed = pods if pods is not None else {ns: [SCHEDULED_POD] for ns in self.NINE}
+        return self.poll(placed, namespaces=self.NINE, ceiling=self.FLOOR_CEILING, max_runners=held, ephemeral=ephemeral, configmap=configmap, node_mem_pct=node_mem_pct)
+
+    @staticmethod
+    def counted_after(before: dict[str, int], running: dict[str, int], result: subprocess.CompletedProcess[str]) -> int:
+        """The runners and spare slots the ceiling bounds once the poll's patches apply: every set's maxRunners less the floor slot of each set running nothing."""
+        after = before | AutoscalerTest.patched_maximums(result)
+        return sum(after.values()) - sum(1 for ns, held in after.items() if held >= 1 and running.get(ns, 0) == 0)
+
+    def test_a_saturated_set_is_raised_when_the_floors_alone_exceed_the_ceiling(self) -> None:
+        running = {"ns-3": 1, "ns-7": 1}
+        first = self.floor_poll(running)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertNotIn("would patch", first.stdout)
+        self.assertEqual(self.stored("raise-confirm-count"), "1")
+        self.assertIn("counted=2 ", first.stdout)
+        second = self.floor_poll(running)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertIn("raise:", second.stdout)
+        # Exactly one slot, to the first of the saturated sets (the least spare, ties to the first).
+        self.assertEqual(self.patched_maximums(second), {"ns-3": 2})
+        self.assertLessEqual(self.counted_after({ns: 1 for ns in self.NINE}, running, second), self.FLOOR_CEILING)
+
+    def test_the_floors_alone_exceeding_the_ceiling_raise_no_further_than_it(self) -> None:
+        running = {ns: 1 for ns in self.NINE[:7]}
+        result = self.floor_poll(running, configmap={"raise-confirm-count": "1"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("would patch", result.stdout)
+        self.assertIn("counted=7 ", result.stdout)
+
+    def test_spare_slots_above_the_ceiling_are_lowered_before_any_floor(self) -> None:
+        running = {ns: 1 for ns in self.NINE[:6]}
+        held = {"ns-9": 3}
+        result = self.floor_poll(running, max_runners=held)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("above the ceiling", result.stdout)
+        self.assertEqual(self.patched_maximums(result), {"ns-9": 2})
+        self.assertIn("counted=8 ", result.stdout)
+        self.assertEqual(self.counted_after({ns: 1 for ns in self.NINE} | held, running, result), self.FLOOR_CEILING)
+
+    def test_pressure_still_lowers_at_once_when_the_floors_alone_exceed_the_ceiling(self) -> None:
+        running = {"ns-3": 1}
+        result = self.floor_poll(running, max_runners={"ns-3": 3, "ns-5": 2}, node_mem_pct=95)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("lower: host pressure", result.stdout)
+        self.assertEqual(self.patched_maximums(result), {"ns-3": 1, "ns-5": 1})
+
+    def test_an_unschedulable_pod_still_lowers_to_the_running_count_when_the_floors_alone_exceed_the_ceiling(self) -> None:
+        running = {"ns-3": 1}
+        pods = {ns: [SCHEDULED_POD] for ns in self.NINE} | {"ns-3": [UNSCHEDULABLE_POD]}
+        result = self.floor_poll(running, max_runners={"ns-3": 2, "ns-5": 2}, pods=pods)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("unschedulable", result.stdout)
+        self.assertEqual(self.patched_maximums(result), {"ns-3": 1, "ns-5": 1})
+
     @staticmethod
     def runner_pod(name: str, node: str | None = "node", phase: str = "Running", limit: str | None = "7Gi") -> dict[str, object]:
         """A runner pod as the pod list gives it: placed on node (None for not yet placed), with a memory limit unless limit is None."""
