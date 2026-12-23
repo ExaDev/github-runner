@@ -1,3 +1,13 @@
+## [4.5.1](https://github.com/ExaDev/github-runner/compare/v4.5.0...v4.5.1) (2026-12-23)
+
+### Bug Fixes
+
+* **cluster:** keep a node's own architecture from running under qemu ([9cd5e56](https://github.com/ExaDev/github-runner/commit/9cd5e561831f3a205c95df840d2bb330e4ca3738))
+
+### Tests
+
+* **cluster:** expect the own-architecture binfmt unit in the role's tests ([1bbd8ab](https://github.com/ExaDev/github-runner/commit/1bbd8abefdaad92aad0ca5cb1e137f0fabf21a88))
+
 ## [4.5.0](https://github.com/ExaDev/github-runner/compare/v4.4.0...v4.5.0) (2026-12-23)
 
 ### Features
