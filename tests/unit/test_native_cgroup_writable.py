@@ -41,7 +41,7 @@ class CgroupWritableTest(NativeRoleHarness):
         text = self.template().read_text()
         self.assertIn('{{ template "base" . }}', text)
         runtime = f"[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.'{HANDLER}'"
-        for line in (f"{runtime}]", "cgroup_writable = true", f"{runtime}.options]", "SystemdCgroup = true"):
+        for line in (f"{runtime}]", "cgroup_writable = true", f"{runtime}.options]", "SystemdCgroup = {{ .SystemdCgroup }}"):
             self.assertIn(line, text)
         applied = yaml.safe_load((self.state / "runtimeclass").read_text())
         self.assertEqual(applied, {"apiVersion": "node.k8s.io/v1", "kind": "RuntimeClass", "metadata": {"name": HANDLER}, "handler": HANDLER, "scheduling": {"nodeSelector": {LABEL: "true"}}})
@@ -60,6 +60,17 @@ class CgroupWritableTest(NativeRoleHarness):
     def test_turning_it_off_removes_the_label_and_the_template_and_restarts_the_agent(self) -> None:
         self.run_ok(ON)
         before = len(self.calls())
+        self.run_ok()
+        self.assertFalse(self.template().exists())
+        self.assertEqual(self.labelled(before), [f"kubectl label node laptop {LABEL}-"])
+        self.assertEqual(self.restarts(before), ["systemctl restart k3s-agent"])
+
+    def test_turned_off_while_nothing_is_started_the_next_started_run_removes_both(self) -> None:
+        self.run_ok(ON)
+        before = len(self.calls())
+        self.run_ok({"github_runner_cluster_native_start": False})
+        self.assertTrue(self.template().exists())
+        self.assertEqual(self.labelled(before), [])
         self.run_ok()
         self.assertFalse(self.template().exists())
         self.assertEqual(self.labelled(before), [f"kubectl label node laptop {LABEL}-"])
