@@ -1,3 +1,22 @@
+## [4.5.0](https://github.com/ExaDev/github-runner/compare/v4.4.0...v4.5.0) (2026-12-23)
+
+### Features
+
+* **role-controller:** keep new pods off a server whose host is overloaded ([5611e2c](https://github.com/ExaDev/github-runner/commit/5611e2c4ea92531d625b0b9d437c8da37867eb44))
+
+### Bug Fixes
+
+* **arc:** do not refuse a privileged profile over a voter's passing condition ([f3f3344](https://github.com/ExaDev/github-runner/commit/f3f33440ac6d47e4a022db4bb7912be4b29a8e01))
+* **cluster:** finish a removed server that has no way to the API ([af2ebc5](https://github.com/ExaDev/github-runner/commit/af2ebc57ec9a93daca14c4d65bca20351557f050)), closes [#288](https://github.com/ExaDev/github-runner/issues/288)
+* **role-controller:** keep the probe's window when its first publish fails ([5d6ac68](https://github.com/ExaDev/github-runner/commit/5d6ac6893012fade89f799bc1b13995beb06e809))
+* **role-controller:** set and lift the vote-only taint and its note in one patch ([3ee3b16](https://github.com/ExaDev/github-runner/commit/3ee3b16ead6bb21411c9bbf71902e4f850dfdaa4))
+* **secrets-onepassword:** read the item with bash ([ffbc6ed](https://github.com/ExaDev/github-runner/commit/ffbc6ed72b4d9ee546c0f022c224fb24853fee48))
+
+### Tests
+
+* **mesh:** wait for the status to report a held server ([e840835](https://github.com/ExaDev/github-runner/commit/e840835955e7273a9f3c4f6ca36dfd20a1ea5c11))
+* **node-cache-pruner:** run the script in the C locale ([c2a1ae2](https://github.com/ExaDev/github-runner/commit/c2a1ae208b6d506cb81d2f97c70cb16204ab11a4))
+
 ## [4.4.0](https://github.com/ExaDev/github-runner/compare/v4.3.2...v4.4.0) (2026-12-22)
 
 ### Features
