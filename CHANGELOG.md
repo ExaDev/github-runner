@@ -1,3 +1,10 @@
+## [3.24.1](https://github.com/ExaDev/github-runner/compare/v3.24.0...v3.24.1) (2026-12-23)
+
+### Bug Fixes
+
+* **autoscaler:** leave idle floors out only while something runs ([bdfe478](https://github.com/ExaDev/github-runner/commit/bdfe4789384716e817a68ee059af08d9438f73aa))
+* **autoscaler:** leave idle sets' floor slots out of the ceiling ([8117c2d](https://github.com/ExaDev/github-runner/commit/8117c2d497e4a32bdb65ca3b06caf17337c07761)), closes [#365](https://github.com/ExaDev/github-runner/issues/365)
+
 ## [3.24.0](https://github.com/ExaDev/github-runner/compare/v3.23.0...v3.24.0) (2026-12-23)
 
 ### Features
