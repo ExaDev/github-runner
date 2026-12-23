@@ -1,0 +1,103 @@
+---
+# Places, or removes, the containerd template that adds the writable-cgroup runtime (github_runner_cluster_native_cgroup_writable), before the node's unit is started or restarted. Registers github_runner_cluster_native_containerd_template, whose change restarts the unit (config.yml). A containerd template the role did not write is never replaced or removed. Turning the setting off removes the node's label first, so that no more pods are placed by it, and only then the template, so that a failed removal is made by the next run.
+
+- name: Read the containerd templates the host has
+  become: true
+  ansible.builtin.command:
+    argv: [grep, --no-messages, --files-without-match, "github_runner_cluster_native_cgroup_writable", "{{ github_runner_cluster_native_containerd_dir }}/{{ item }}"]
+  loop: [config-v3.toml.tmpl, config.toml.tmpl]
+  register: github_runner_cluster_native_foreign_templates
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Fail if a containerd template on the host was not written by this role
+  # config.toml.tmpl too: k3s reads it only while there is no config-v3.toml.tmpl, so placing one would silently drop what it configures.
+  ansible.builtin.fail:
+    msg: >-
+      {{ github_runner_cluster_native_containerd_dir }}/{{ item.item }} on {{ inventory_hostname }} was not written by this role, and
+      github_runner_cluster_native_cgroup_writable would replace or shadow it. Merge or remove it first. Nothing was changed.
+  loop: "{{ github_runner_cluster_native_foreign_templates.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when:
+    - github_runner_cluster_native_cgroup_writable | bool
+    - item.stdout | length > 0
+
+- name: Read whether the role's containerd template is in place
+  become: true
+  ansible.builtin.command:
+    argv: [grep, --quiet, --no-messages, "github_runner_cluster_native_cgroup_writable", "{{ github_runner_cluster_native_containerd_dir }}/config-v3.toml.tmpl"]
+  register: github_runner_cluster_native_own_template
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read whether the host runs cgroup v2
+  ansible.builtin.stat:
+    path: "{{ github_runner_cluster_native_cgroup_controllers_file }}"
+  register: github_runner_cluster_native_cgroup_controllers
+  when: github_runner_cluster_native_cgroup_writable | bool
+
+- name: Fail if the host has no cgroup v2, which containerd would refuse to start the runtime on
+  ansible.builtin.fail:
+    msg: >-
+      github_runner_cluster_native_cgroup_writable needs cgroup v2, and {{ inventory_hostname }} has no
+      {{ github_runner_cluster_native_cgroup_controllers_file }}. Nothing was changed.
+  when:
+    - github_runner_cluster_native_cgroup_writable | bool
+    - not github_runner_cluster_native_cgroup_controllers.stat.exists
+
+- name: Create the directory k3s reads containerd templates from
+  become: true
+  ansible.builtin.file:
+    path: "{{ github_runner_cluster_native_containerd_dir }}"
+    state: directory
+  when: github_runner_cluster_native_cgroup_writable | bool
+
+- name: Place the containerd template with the writable-cgroup runtime
+  # copy, not template: the file is a Go template for k3s, not a Jinja one.
+  become: true
+  ansible.builtin.copy:
+    src: native/containerd-config-v3.toml.tmpl
+    dest: "{{ github_runner_cluster_native_containerd_dir }}/config-v3.toml.tmpl"
+    mode: "0644"
+  register: github_runner_cluster_native_containerd_template_placed
+  when: github_runner_cluster_native_cgroup_writable | bool
+
+- name: Remove the node's writable-cgroup label before its runtime goes
+  when:
+    - not github_runner_cluster_native_cgroup_writable | bool
+    - github_runner_cluster_native_own_template.rc == 0
+    - github_runner_cluster_native_start | bool
+  block:
+    - name: Reach the cluster to remove the label
+      ansible.builtin.include_tasks: native/api.yml
+      vars:
+        github_runner_cluster_native_api_self: "{{ github_runner_cluster_native_current_role == 'server' }}"
+
+    - name: Remove the node's writable-cgroup label
+      become: "{{ github_runner_cluster_native_api_become }}"
+      ansible.builtin.command:
+        argv: "{{ github_runner_cluster_native_api_argv + ['label', 'node', github_runner_cluster_effective_node_name, github_runner_cluster_native_cgroup_writable_label ~ '-'] }}"
+      # Ansible templates delegate_to even for a skipped task, so it must always name a host.
+      delegate_to: "{{ github_runner_cluster_native_api_host | default(inventory_hostname, true) }}"
+      environment: "{{ github_runner_cluster_native_api_environment }}"
+      changed_when: true
+      when: github_runner_cluster_native_api_host | length > 0
+
+- name: Remove the role's containerd template
+  become: true
+  ansible.builtin.file:
+    path: "{{ github_runner_cluster_native_containerd_dir }}/config-v3.toml.tmpl"
+    state: absent
+  register: github_runner_cluster_native_containerd_template_removed
+  when:
+    - not github_runner_cluster_native_cgroup_writable | bool
+    - github_runner_cluster_native_own_template.rc == 0
+
+- name: Record whether the containerd template changed
+  ansible.builtin.set_fact:
+    github_runner_cluster_native_containerd_template_changed: >-
+      {{ github_runner_cluster_native_containerd_template_placed is changed
+         or github_runner_cluster_native_containerd_template_removed is changed }}

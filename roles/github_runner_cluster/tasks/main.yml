@@ -14,6 +14,14 @@
   # First, so that a pinned context that does not exist, or one set alongside DOCKER_HOST, stops the run before anything touches the host.
   ansible.builtin.include_tasks: docker_context.yml
 
+- name: Refuse the writable-cgroup runtime on a node that is not native
+  # Before anything is changed. A native node has left the role above.
+  ansible.builtin.fail:
+    msg: >-
+      {{ inventory_hostname }} sets github_runner_cluster_native_cgroup_writable, which is for a node with github_runner_cluster_node_mode: native.
+      Remove the setting for this host. Nothing was changed.
+  when: github_runner_cluster_native_cgroup_writable | bool
+
 - name: Read which operating system this host runs
   # Before the macOS conditions below, which cannot assume the caller gathered facts.
   ansible.builtin.include_tasks: host_os.yml

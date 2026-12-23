@@ -97,6 +97,7 @@ class NativeRoleHarness(unittest.TestCase):
             "github_runner_cluster_native_data_dir": self.root / "var" / "lib" / "rancher" / "k3s",
             "github_runner_cluster_native_run_dir": self.root / "run",
             "github_runner_cluster_native_psi_file": self.root / "proc" / "pressure" / "memory",
+            "github_runner_cluster_native_cgroup_controllers_file": self.root / "sys" / "fs" / "cgroup" / "cgroup.controllers",
             "github_runner_cluster_binfmt_misc_dir": self.root / "proc" / "sys" / "fs" / "binfmt_misc",
             "github_runner_cluster_native_apt_keyring": self.root / "usr" / "share" / "keyrings" / "tailscale-archive-keyring.gpg",
             "github_runner_cluster_native_apt_source": self.root / "etc" / "apt" / "sources.list.d" / "tailscale.list",
@@ -108,6 +109,8 @@ class NativeRoleHarness(unittest.TestCase):
         self.paths["github_runner_cluster_native_unit_dir"].mkdir(exist_ok=True)
         # A kernel with memory pressure, as every kernel the role supports has unless it was built or booted without it.
         self.paths["github_runner_cluster_native_psi_file"].write_text("some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n")
+        controllers = self.paths["github_runner_cluster_native_cgroup_controllers_file"]
+        controllers.write_text("cpuset cpu io memory pids\n")
         self.make_stand_ins()
         self.make_network()
         self.set_tailscale(None, None)
@@ -206,6 +209,7 @@ done
 """)
         # `docker exec <container> kubectl ...` reaches the same kubectl stand-in as `k3s kubectl ...`. As Docker does, it passes its own standard input to the command only with --interactive, and the command otherwise reads an empty one.
         stand_in(bin_dir / "docker", log + r"""case "$*" in
+  "context show") echo default ;;
   "ps "*) if [ -e "$STUB/state/docker-stopped" ]; then echo exited; else echo running; fi ;;
   # A Docker server's container started long ago and has not restarted, so it counts as settled.
   "inspect "*) echo "2000-01-01T00:00:00.000000000Z 0" ;;
@@ -223,6 +227,12 @@ case "$*" in
   "get nodes "*) if [ -e "$state/voters" ]; then cat "$state/voters"; else printf 'server1,True,true\n'; fi ;;
   "get node "*removed-node-name*) if [ -e "$state/member-removed" ]; then printf 'laptop-0a1b2c3d,'; else printf ',laptop-0a1b2c3d'; fi ;;
   "annotate --overwrite node "*"etcd.k3s.cattle.io/remove=true"*) [ -e "$state/member-stays" ] || touch "$state/member-removed" ;;
+  "get node "*containerRuntimeVersion*) if [ -e "$state/runtime-version" ]; then cat "$state/runtime-version"; else printf 'containerd://2.1.4-k3s2'; fi ;;
+  "apply --filename -")
+    if [ -e "$state/runtimeclass" ]; then verb=unchanged; else verb=created; fi
+    cat > "$state/runtimeclass"; echo "runtimeclass.node.k8s.io/runc-cgroup-writable $verb" ;;
+  "label "*cgroup-writable=true) if [ -e "$state/labelled" ]; then echo "node/laptop not labeled"; else touch "$state/labelled"; echo "node/laptop labeled"; fi ;;
+  "label "*cgroup-writable-) rm -f "$state/labelled"; echo "node/laptop unlabeled" ;;
   "get node "*) if [ -e "$state/node-ready" ]; then cat "$state/node-ready"; else printf 'True,True'; fi ;;
   # The regrade Lease, as JSON, and nothing when there is none; any other Lease is a node's, whose renew time is asked for.
   "get lease fleet-regrade "*) [ ! -e "$state/fleet-regrade-lease" ] || cat "$state/fleet-regrade-lease" ;;
