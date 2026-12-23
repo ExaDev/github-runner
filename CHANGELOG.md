@@ -1,3 +1,9 @@
+## [3.23.0](https://github.com/ExaDev/github-runner/compare/v3.22.7...v3.23.0) (2026-12-23)
+
+### Features
+
+* **tart-runner:** register runners for a whole organisation ([93a8f90](https://github.com/ExaDev/github-runner/commit/93a8f90375ea52861617262b8c3b1f10a253dd1c)), closes [#317](https://github.com/ExaDev/github-runner/issues/317)
+
 ## [3.22.7](https://github.com/ExaDev/github-runner/compare/v3.22.6...v3.22.7) (2026-12-23)
 
 ### Bug Fixes
