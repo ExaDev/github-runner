@@ -285,7 +285,7 @@ class AutoscalerTest(unittest.TestCase):
         self.assertNotIn("would patch", result.stdout)
 
     def test_a_pooled_total_above_the_ceiling_is_lowered_to_the_ceiling(self) -> None:
-        ceiling = RUNNING * len(NAMESPACES)
+        ceiling = (RUNNING - 1) * len(NAMESPACES)
         result = self.poll({"ns-a": [SCHEDULED_POD], "ns-b": [SCHEDULED_POD]}, running=0, ceiling=ceiling)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("above the ceiling", result.stdout)
@@ -555,7 +555,7 @@ class AutoscalerTest(unittest.TestCase):
 
     # As on 21 Dec 2026: a deploy created ns-b's namespace before its AutoscalingRunnerSet, and every poll stopped on it, so ns-a, which was above the ceiling, was never lowered.
     def test_a_pooled_set_whose_scale_set_does_not_exist_yet_is_skipped_and_the_rest_are_still_scaled(self) -> None:
-        result = self.poll({"ns-a": [SCHEDULED_POD]}, running=0, ceiling=3, max_runners={"ns-a": 5}, ephemeral={"ns-a": [], "ns-b": []}, missing_sets=("ns-b",))
+        result = self.poll({"ns-a": [SCHEDULED_POD]}, running=0, ceiling=2, max_runners={"ns-a": 5}, ephemeral={"ns-a": [], "ns-b": []}, missing_sets=("ns-b",))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("FAIL-SAFE", result.stderr)
         self.assertIn("ns-b/release-ns-b has no AutoscalingRunnerSet", result.stderr)
@@ -577,7 +577,7 @@ class AutoscalerTest(unittest.TestCase):
         result = self.ceiling_poll(cluster_pods=[self.SYSTEM_POD_ON_SMALL, *leftover], max_runners={"ns-a": 5}, ephemeral={"ns-a": [], "ns-b": ["Running", "Running"]}, missing_sets=("ns-b",))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("ceiling=3 measured_ceiling=true", result.stdout)
-        self.assertEqual(self.patched_maximums(result), {"ns-a": 3})
+        self.assertEqual(self.patched_maximums(result), {"ns-a": 4})
 
     # Their memory is not in the usage, which is read for the pooled namespaces only.
     def test_the_runners_left_behind_by_a_missing_scale_set_hold_back_a_raise(self) -> None:
@@ -590,7 +590,7 @@ class AutoscalerTest(unittest.TestCase):
     def test_a_pooled_set_that_cannot_be_read_still_lets_the_others_be_lowered(self) -> None:
         for case, failure in {"its scale set": {"unreadable_sets": ("ns-b",)}, "its runners": {"ephemeral_failing_namespaces": ("ns-b",)}}.items():
             with self.subTest(case):
-                result = self.poll({"ns-a": [SCHEDULED_POD]}, running=0, ceiling=3, max_runners={"ns-a": 5}, **failure)  # type: ignore[arg-type]
+                result = self.poll({"ns-a": [SCHEDULED_POD]}, running=0, ceiling=2, max_runners={"ns-a": 5}, **failure)  # type: ignore[arg-type]
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertNotIn("FAIL-SAFE", result.stderr)
                 self.assertIn("ERROR: could not read ns-b/release-ns-b", result.stderr)
@@ -605,16 +605,16 @@ class AutoscalerTest(unittest.TestCase):
         self.assertEqual(status["skipped_targets"][0]["namespace"], "ns-b")
         self.assertEqual(self.stored("raise-confirm-count"), "0")
 
-    # Both targets hold three slots under a ceiling of six, so the pool is healthy and full: the state in which a saturated target used to wait while another sat idle.
+    # Both targets hold three slots and the ceiling is the runners and spare slots beyond each floor, so the pool is healthy and full: the state in which a saturated target used to wait while another sat idle.
     FULL_POOL = {"ns-a": [SCHEDULED_POD], "ns-b": [SCHEDULED_POD]}
 
     def test_one_slot_moves_to_a_saturated_target_once_the_imbalance_is_confirmed(self) -> None:
         runners = {"ns-a": ["Running"] * 3, "ns-b": []}
-        first = self.poll(self.FULL_POOL, ceiling=6, ephemeral=runners)
+        first = self.poll(self.FULL_POOL, ceiling=5, ephemeral=runners)
         self.assertEqual(first.returncode, 0, first.stderr)
         self.assertNotIn("would patch", first.stdout)
         self.assertEqual(self.stored("rebalance-confirm-count"), "1")
-        second = self.poll(self.FULL_POOL, ceiling=6, ephemeral=runners)
+        second = self.poll(self.FULL_POOL, ceiling=5, ephemeral=runners)
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertIn("rebalance:", second.stdout)
         moved = self.patched_maximums(second)
@@ -649,7 +649,7 @@ class AutoscalerTest(unittest.TestCase):
         self.assertNotIn("would patch", result.stdout)
 
     def test_a_target_is_never_rebalanced_below_one_runner(self) -> None:
-        result = self.poll(self.FULL_POOL, ceiling=4, ephemeral={"ns-a": ["Running"] * 3, "ns-b": []}, max_runners={"ns-a": 3, "ns-b": 1}, configmap={"rebalance-confirm-count": "1"})
+        result = self.poll(self.FULL_POOL, ceiling=3, ephemeral={"ns-a": ["Running"] * 3, "ns-b": []}, max_runners={"ns-a": 3, "ns-b": 1}, configmap={"rebalance-confirm-count": "1"})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("would patch", result.stdout)
 
@@ -657,19 +657,19 @@ class AutoscalerTest(unittest.TestCase):
         three = ("ns-a", "ns-b", "ns-c")
         runners = {"ns-a": ["Running"] * 3, "ns-b": ["Running"] * 2, "ns-c": []}
         pods = {ns: [SCHEDULED_POD] for ns in three}
-        result = self.poll(pods, ceiling=9, namespaces=three, ephemeral=runners, configmap={"rebalance-confirm-count": "1"})
+        result = self.poll(pods, ceiling=8, namespaces=three, ephemeral=runners, configmap={"rebalance-confirm-count": "1"})
         self.assertEqual(self.patched_maximums(result), {"ns-a": MAX_RUNNERS + 1, "ns-c": MAX_RUNNERS - 1})
 
     def test_no_slot_moves_under_memory_pressure(self) -> None:
         runners = {"ns-a": ["Running"] * 3, "ns-b": []}
-        result = self.poll(self.FULL_POOL, ceiling=6, ephemeral=runners, node_mem_pct=95, configmap={"rebalance-confirm-count": "1"})
+        result = self.poll(self.FULL_POOL, ceiling=5, ephemeral=runners, node_mem_pct=95, configmap={"rebalance-confirm-count": "1"})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("pressure=true", result.stdout)
         self.assertNotIn("rebalance:", result.stdout)
 
     def test_no_slot_moves_while_a_runner_pod_cannot_be_scheduled(self) -> None:
         runners = {"ns-a": ["Running"] * 3, "ns-b": []}
-        result = self.poll({"ns-a": [UNSCHEDULABLE_POD], "ns-b": [SCHEDULED_POD]}, ceiling=6, ephemeral=runners, configmap={"rebalance-confirm-count": "1"})
+        result = self.poll({"ns-a": [UNSCHEDULABLE_POD], "ns-b": [SCHEDULED_POD]}, ceiling=5, ephemeral=runners, configmap={"rebalance-confirm-count": "1"})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("rebalance:", result.stdout)
 
@@ -697,12 +697,13 @@ class AutoscalerTest(unittest.TestCase):
         pods: dict[str, list[dict[str, object]]] | None = None,
         configmap: dict[str, str] | None = None,
         node_mem_pct: int = 20,
+        ceiling: int = FLOOR_CEILING,
     ) -> subprocess.CompletedProcess[str]:
         """One poll of the nine floor-held sets, each at maxRunners 1 unless max_runners says otherwise, with running[ns] runners running."""
         held = {ns: 1 for ns in self.NINE} | (max_runners or {})
         ephemeral = {ns: ["Running"] * running.get(ns, 0) for ns in self.NINE}
         placed = pods if pods is not None else {ns: [SCHEDULED_POD] for ns in self.NINE}
-        return self.poll(placed, namespaces=self.NINE, ceiling=self.FLOOR_CEILING, max_runners=held, ephemeral=ephemeral, configmap=configmap, node_mem_pct=node_mem_pct)
+        return self.poll(placed, namespaces=self.NINE, ceiling=ceiling, max_runners=held, ephemeral=ephemeral, configmap=configmap, node_mem_pct=node_mem_pct)
 
     @staticmethod
     def counted_after(before: dict[str, int], running: dict[str, int], result: subprocess.CompletedProcess[str]) -> int:
@@ -755,6 +756,26 @@ class AutoscalerTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("unschedulable", result.stdout)
         self.assertEqual(self.patched_maximums(result), {"ns-3": 1, "ns-5": 1})
+
+    def test_idle_sets_floor_slots_do_not_hold_a_busy_set_below_the_ceiling(self) -> None:
+        # One busy set beside eight idle ones: it is raised until its runners fill the ceiling, whether the floors alone are under it, at it or over it, and no poll takes a slot back.
+        for ceiling in (7, 9, 11):
+            with self.subTest(ceiling=ceiling):
+                (self.dir / "state.json.configmap").unlink(missing_ok=True)
+                held = 1
+                for _ in range(ceiling * 2):
+                    result = self.floor_poll({"ns-3": held}, max_runners={"ns-3": held}, ceiling=ceiling)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertNotIn("above the ceiling", result.stdout)
+                    held = self.patched_maximums(result).get("ns-3", held)
+                self.assertEqual(held, ceiling)
+
+    def test_a_lower_takes_a_spare_slot_from_a_quiet_set_before_one_running_jobs(self) -> None:
+        # ns-2 has a slot its pod has not yet started and ns-7 a spare one with nothing running. One has to go, and it is the quiet set's, though ns-2 comes first.
+        running = {ns: 1 for ns in self.NINE[:6]}
+        result = self.floor_poll(running, max_runners={"ns-2": 2, "ns-7": 2}, ceiling=7)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.patched_maximums(result), {"ns-7": 1})
 
     @staticmethod
     def runner_pod(name: str, node: str | None = "node", phase: str = "Running", limit: str | None = "7Gi") -> dict[str, object]:
