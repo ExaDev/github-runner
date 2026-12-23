@@ -162,6 +162,9 @@
   loop: [server.yaml, server.yaml.d]
   when: not github_runner_cluster_native_stage_server | bool
 
+- name: Place or remove the containerd template of the writable-cgroup runtime
+  ansible.builtin.include_tasks: native/cgroup_writable_config.yml
+
 - name: Read which units a run before this one changed and did not restart
   # A restart this run makes can be refused (a server's, while another voter is not Ready) or fail after the files are written, and the next run would then find nothing changed and never restart the unit onto them. The marker is written whenever a unit's files change and removed once the unit has started on them.
   ansible.builtin.stat:
@@ -177,7 +180,8 @@
       {{ github_runner_cluster_native_binary is changed
          or github_runner_cluster_native_helpers is changed
          or github_runner_cluster_native_token is changed
-         or github_runner_cluster_native_vpn_auth is changed }}
+         or github_runner_cluster_native_vpn_auth is changed
+         or github_runner_cluster_native_containerd_template_changed | bool }}
   ansible.builtin.set_fact:
     github_runner_cluster_native_agent_changed: >-
       {{ github_runner_cluster_native_shared_changed | bool

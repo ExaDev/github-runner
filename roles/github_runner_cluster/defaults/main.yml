@@ -536,6 +536,13 @@ github_runner_cluster_native_restart_marker: "{{ github_runner_cluster_native_da
 github_runner_cluster_native_runner_wait_timeout: "{{ github_runner_cluster_native_ready_timeout }}"
 # Derived, never set directly: what tasks/native/drain.yml says was not done when it cannot empty the node, in words that follow "Not". A role switch's by default; another caller of drain.yml passes its own.
 github_runner_cluster_native_drain_for: "switching {{ inventory_hostname }} from {{ github_runner_cluster_native_current_role }} to {{ github_runner_cluster_native_role }}"
+# Native mode only. true adds to this node's containerd a second runc runtime, runc-cgroup-writable, whose containers get their own cgroup mounted writable (containerd's cgroup_writable, 2.1 and later, cgroup v2), and applies the RuntimeClass of that name and the node label it schedules by. A pod with hostUsers: false that is not privileged can then manage cgroups under its own, as a Docker daemon in it must, without privileged: true (see the role README). The role places k3s's containerd template config-v3.toml.tmpl, which keeps k3s's generated configuration, restarts the node's k3s only when that file changes, and removes the label and the file when this is turned off again. It never replaces a template it did not write.
+github_runner_cluster_native_cgroup_writable: false
+# Derived, never set directly: the name of the runtime handler and of its RuntimeClass (files/native/containerd-config-v3.toml.tmpl names the handler), the node label the class schedules by, the directory k3s reads containerd templates from, and the file whose presence says the host runs cgroup v2.
+github_runner_cluster_native_cgroup_writable_handler: runc-cgroup-writable
+github_runner_cluster_native_cgroup_writable_label: github-runner.exadev.com/cgroup-writable
+github_runner_cluster_native_containerd_dir: "{{ github_runner_cluster_native_data_dir }}/agent/etc/containerd"
+github_runner_cluster_native_cgroup_controllers_file: /sys/fs/cgroup/cgroup.controllers
 # Not settings: where the native node's files live. Variables only so the tests can point them at a stand-in. The binary goes in bin_dir, the PATH wrapper and the helpers under lib_dir, the configurations and the two secrets (token, vpn-auth) in config_dir, the units in unit_dir, and data_dir is k3s's own data directory (a server's datastore is server/db under it, and the role file sits beside it); tailscale_cli is the Tailscale command the package installs.
 github_runner_cluster_native_bin_dir: /usr/local/bin
 github_runner_cluster_native_lib_dir: /usr/local/lib/github-runner-k3s

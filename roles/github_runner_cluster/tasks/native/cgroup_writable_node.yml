@@ -1,0 +1,64 @@
+---
+# Once the node has started with the writable-cgroup runtime: checks that its containerd knows the option, applies the RuntimeClass and labels the node, through a server of the inventory. Pods of the class are scheduled only to nodes carrying the label.
+
+- name: Reach the cluster through a server
+  ansible.builtin.include_tasks: native/api.yml
+  vars:
+    github_runner_cluster_native_api_self: "{{ github_runner_cluster_native_role == 'server' }}"
+
+- name: Say that no server of this inventory can apply the RuntimeClass and the label
+  ansible.builtin.debug:
+    msg: >-
+      {{ github_runner_cluster_group }} has no server to reach the cluster through, so the RuntimeClass
+      {{ github_runner_cluster_native_cgroup_writable_handler }} and the label {{ github_runner_cluster_native_cgroup_writable_label }}=true
+      on {{ github_runner_cluster_effective_node_name }} were not applied; apply them from the cluster that owns the servers.
+  when: github_runner_cluster_native_api_host | length == 0
+
+- name: Apply the RuntimeClass and label the node
+  when: github_runner_cluster_native_api_host | length > 0
+  block:
+    - name: Read the containerd the node runs
+      become: "{{ github_runner_cluster_native_api_become }}"
+      ansible.builtin.command:
+        argv: "{{ github_runner_cluster_native_api_argv + ['get', 'node', github_runner_cluster_effective_node_name, '-o', 'jsonpath={.status.nodeInfo.containerRuntimeVersion}'] }}"
+      # Ansible templates delegate_to even for a skipped task, so it must always name a host.
+      delegate_to: "{{ github_runner_cluster_native_api_host | default(inventory_hostname, true) }}"
+      environment: "{{ github_runner_cluster_native_api_environment }}"
+      register: github_runner_cluster_native_containerd_running
+      changed_when: false
+
+    - name: Fail if the node's containerd ignores cgroup_writable
+      # containerd reads cgroup_writable from 2.1 and ignores it before, so the label would promise a runtime the node lacks.
+      ansible.builtin.fail:
+        msg: >-
+          github_runner_cluster_native_cgroup_writable needs containerd 2.1 or later, and {{ github_runner_cluster_effective_node_name }} runs
+          {{ github_runner_cluster_native_containerd_running.stdout }}. Raise github_runner_cluster_k3s_version, or turn the setting off.
+          The node was not labelled.
+      when: >-
+        github_runner_cluster_native_containerd_running.stdout | regex_search('[0-9]+[.][0-9]+') is version('2.1', '<')
+
+    - name: Apply the RuntimeClass
+      become: "{{ github_runner_cluster_native_api_become }}"
+      ansible.builtin.command:
+        # docker exec passes its standard input on only with --interactive.
+        argv: >-
+          {{ (github_runner_cluster_native_api_argv[:2] + ['--interactive'] + github_runner_cluster_native_api_argv[2:]
+              if github_runner_cluster_native_api_argv[0] == 'docker' else github_runner_cluster_native_api_argv)
+             + ['apply', '--filename', '-'] }}
+        stdin: "{{ lookup('ansible.builtin.template', 'native/runtimeclass.yaml.j2') }}"
+      # Ansible templates delegate_to even for a skipped task, so it must always name a host.
+      delegate_to: "{{ github_runner_cluster_native_api_host | default(inventory_hostname, true) }}"
+      environment: "{{ github_runner_cluster_native_api_environment }}"
+      register: github_runner_cluster_native_runtimeclass
+      changed_when: github_runner_cluster_native_runtimeclass.stdout is not search('unchanged$')
+
+    - name: Label the node as having the runtime
+      # Not --node-label, which k3s applies only when a node first registers.
+      become: "{{ github_runner_cluster_native_api_become }}"
+      ansible.builtin.command:
+        argv: "{{ github_runner_cluster_native_api_argv + ['label', '--overwrite', 'node', github_runner_cluster_effective_node_name, github_runner_cluster_native_cgroup_writable_label ~ '=true'] }}"
+      # Ansible templates delegate_to even for a skipped task, so it must always name a host.
+      delegate_to: "{{ github_runner_cluster_native_api_host | default(inventory_hostname, true) }}"
+      environment: "{{ github_runner_cluster_native_api_environment }}"
+      register: github_runner_cluster_native_labelled
+      changed_when: github_runner_cluster_native_labelled.stdout is not search('not labeled$')
