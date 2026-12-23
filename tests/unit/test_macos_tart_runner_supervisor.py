@@ -171,6 +171,37 @@ class SupervisorTest(unittest.TestCase):
         self.assertEqual(run[1:-1], ["--no-graphics", "--no-clipboard", "--no-audio", "--net-softnet"])
         self.assertEqual(self.vms(), [])
 
+    def test_an_empty_repository_registers_lists_and_removes_at_the_organisation(self) -> None:
+        settings = dataclasses.replace(self.settings, repository="")
+        github = supervisor.GitHub(settings, token_provider=lambda: "made-up-token")
+        self.api.runners = [{"id": 9, "name": OWNED, "status": "offline"}]
+        github.generate_jit(OWNED)
+        self.assertEqual(github.offline_runners(settings.owned_name), [(9, OWNED)])
+        github.remove_runner(9)
+        self.assertEqual(
+            [(method, path) for method, path, _, _ in self.api.requests],
+            [
+                ("POST", "/orgs/acme/actions/runners/generate-jitconfig"),
+                ("GET", "/orgs/acme/actions/runners?per_page=100"),
+                ("DELETE", "/orgs/acme/actions/runners/9"),
+            ],
+        )
+
+    def test_the_token_asks_only_for_the_permission_its_scope_needs(self) -> None:
+        expected: dict[str, dict[str, str]] = {
+            "widgets": {"administration": "write", "metadata": "read"},
+            "": {"organization_self_hosted_runners": "write", "metadata": "read"},
+        }
+        for repository, permissions in expected.items():
+            github = supervisor.GitHub(dataclasses.replace(self.settings, repository=repository))
+            with (
+                self.subTest(repository=repository),
+                mock.patch.object(supervisor, "build_jwt", return_value="made-up-jwt"),
+                mock.patch.object(github, "_request", return_value={"token": "made-up-token"}) as request,
+            ):
+                self.assertEqual(github._mint_installation_token(), "made-up-token")
+                self.assertEqual(request.call_args.args[2], {"permissions": permissions})
+
     def test_the_runner_configuration_reaches_the_guest_only_through_standard_input(self) -> None:
         self.supervisor.cycle()
         self.assertEqual((self.dir / "stdin.txt").read_text(), JIT_CONFIG + "\n")

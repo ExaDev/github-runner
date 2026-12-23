@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run one disposable Tart macOS VM per GitHub Actions job, supervised by launchd.
 
-Each slot repeats one cycle: register a just-in-time runner for the repository, clone the base image to a new VM named with this supervisor's prefix, boot it headless, hand the runner configuration to the guest on standard input, wait for the runner to finish its single job, then stop and delete the VM and remove the registration. The configuration never appears in an argument list, a file or a log.
+Each slot repeats one cycle: register a just-in-time runner for the repository, or for the organisation when no repository is set, clone the base image to a new VM named with this supervisor's prefix, boot it headless, hand the runner configuration to the guest on standard input, wait for the runner to finish its single job, then stop and delete the VM and remove the registration. The configuration never appears in an argument list, a file or a log.
 
 Ownership and capacity invariants:
 
@@ -176,11 +176,13 @@ class GitHub:
         return json.loads(payload) if payload else {}
 
     def _mint_installation_token(self) -> str:
+        # The one permission each scope's runner endpoints need: an App installed only to register organisation runners has no repository administration to grant.
+        scope = "administration" if self.settings.repository else "organization_self_hosted_runners"
         jwt = build_jwt(self.settings.app_id, self.settings.key_path, int(time.time()))
         response = self._request(
             "POST",
             f"/app/installations/{self.settings.installation_id}/access_tokens",
-            {"permissions": {"administration": "write", "metadata": "read"}},
+            {"permissions": {scope: "write", "metadata": "read"}},
             bearer=jwt,
         )
         return str(response["token"])
@@ -193,6 +195,8 @@ class GitHub:
 
     @property
     def _runners_path(self) -> str:
+        if not self.settings.repository:
+            return f"/orgs/{self.settings.organization}/actions/runners"
         return f"/repos/{self.settings.organization}/{self.settings.repository}/actions/runners"
 
     def generate_jit(self, name: str) -> tuple[int, str]:
