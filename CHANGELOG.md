@@ -1,3 +1,14 @@
+## [3.24.0](https://github.com/ExaDev/github-runner/compare/v3.23.0...v3.24.0) (2026-12-23)
+
+### Features
+
+* **cluster:** add a writable-cgroup containerd runtime for native nodes ([87b360d](https://github.com/ExaDev/github-runner/commit/87b360d39d48a94ad83a772c7285d18322fd94d4))
+
+### Bug Fixes
+
+* **cluster:** keep the writable-cgroup label and runtime together ([78cc720](https://github.com/ExaDev/github-runner/commit/78cc7208bfb5390586ca91ad95d0da7da86ea03e))
+* **cluster:** set the mode of the containerd template directory ([cc36e72](https://github.com/ExaDev/github-runner/commit/cc36e72b0649b137d7e047ddbd762c01bba612e4))
+
 ## [3.23.0](https://github.com/ExaDev/github-runner/compare/v3.22.7...v3.23.0) (2026-12-23)
 
 ### Features
