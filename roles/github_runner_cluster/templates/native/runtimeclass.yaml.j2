@@ -1,0 +1,8 @@
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: {{ github_runner_cluster_native_cgroup_writable_handler }}
+handler: {{ github_runner_cluster_native_cgroup_writable_handler }}
+scheduling:
+  nodeSelector:
+    {{ github_runner_cluster_native_cgroup_writable_label }}: "true"
