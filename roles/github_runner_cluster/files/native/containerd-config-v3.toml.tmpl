@@ -2,10 +2,10 @@
 # k3s renders this file instead of its own template; "base" is k3s's whole generated configuration, which the runtime below is added to.
 {{ template "base" . }}
 
-# A second runc runtime whose containers get their own cgroup mounted writable, which the RuntimeClass of the same name selects. SystemdCgroup, as k3s's runc runtime has under systemd: with it runc also hands the cgroup to the user the container's root maps to in a pod with its own user namespace.
+# A second runc runtime whose containers get their own cgroup mounted writable, which the RuntimeClass of the same name selects. SystemdCgroup is k3s's own value for its runc runtime, true under systemd: with it runc also hands the cgroup to the user the container's root maps to in a pod with its own user namespace.
 [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.'runc-cgroup-writable']
   runtime_type = "io.containerd.runc.v2"
   cgroup_writable = true
 
 [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.'runc-cgroup-writable'.options]
-  SystemdCgroup = true
+  SystemdCgroup = {{ .SystemdCgroup }}
