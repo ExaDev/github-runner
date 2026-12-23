@@ -1,5 +1,5 @@
 ---
-# Places, or removes, the containerd template that adds the writable-cgroup runtime (github_runner_cluster_native_cgroup_writable), before the node's unit is started or restarted. Registers github_runner_cluster_native_containerd_template, whose change restarts the unit (config.yml). A containerd template the role did not write is never replaced or removed. Turning the setting off removes the node's label first, so that no more pods are placed by it, and only then the template, so that a failed removal is made by the next run.
+# Places, or removes, the containerd template that adds the writable-cgroup runtime (github_runner_cluster_native_cgroup_writable), before the node's unit is started or restarted. Registers github_runner_cluster_native_containerd_template, whose change restarts the unit (config.yml). A containerd template the role did not write is never replaced or removed. Turning the setting off removes the node's label first, so that no more pods are placed by it, and only then the template, so that a failed removal is made by the next run. With github_runner_cluster_native_start false both stay, for a run that starts the node to remove.
 
 - name: Read the containerd templates the host has
   become: true
@@ -77,6 +77,14 @@
       vars:
         github_runner_cluster_native_api_self: "{{ github_runner_cluster_native_current_role == 'server' }}"
 
+    - name: Say that no server of this inventory can remove the label
+      ansible.builtin.debug:
+        msg: >-
+          {{ github_runner_cluster_group }} has no server to reach the cluster through, so the label
+          {{ github_runner_cluster_native_cgroup_writable_label }} stays on {{ github_runner_cluster_effective_node_name }};
+          remove it from the cluster that owns the servers.
+      when: github_runner_cluster_native_api_host | length == 0
+
     - name: Remove the node's writable-cgroup label
       become: "{{ github_runner_cluster_native_api_become }}"
       ansible.builtin.command:
@@ -96,6 +104,7 @@
   when:
     - not github_runner_cluster_native_cgroup_writable | bool
     - github_runner_cluster_native_own_template.rc == 0
+    - github_runner_cluster_native_start | bool
 
 - name: Record whether the containerd template changed
   ansible.builtin.set_fact:
