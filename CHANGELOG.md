@@ -1,3 +1,9 @@
+## [4.6.0](https://github.com/ExaDev/github-runner/compare/v4.5.1...v4.6.0) (2026-12-23)
+
+### Features
+
+* **tart-runner:** register runners for a whole organisation ([b3cf39c](https://github.com/ExaDev/github-runner/commit/b3cf39cbece3682758695b5002fbd75a4d2c1320)), closes [#317](https://github.com/ExaDev/github-runner/issues/317)
+
 ## [4.5.1](https://github.com/ExaDev/github-runner/compare/v4.5.0...v4.5.1) (2026-12-23)
 
 ### Bug Fixes
