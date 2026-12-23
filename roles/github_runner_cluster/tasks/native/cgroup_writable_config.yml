@@ -53,6 +53,7 @@
   ansible.builtin.file:
     path: "{{ github_runner_cluster_native_containerd_dir }}"
     state: directory
+    mode: "0755"
   when: github_runner_cluster_native_cgroup_writable | bool
 
 - name: Place the containerd template with the writable-cgroup runtime
