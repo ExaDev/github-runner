@@ -286,7 +286,7 @@ class AutoscalerTest(unittest.TestCase):
         self.assertNotIn("would patch", result.stdout)
 
     def test_a_pooled_total_above_the_ceiling_is_lowered_to_the_ceiling(self) -> None:
-        ceiling = (RUNNING - 1) * len(NAMESPACES)
+        ceiling = RUNNING * len(NAMESPACES)
         result = self.poll({"ns-a": [SCHEDULED_POD], "ns-b": [SCHEDULED_POD]}, running=0, ceiling=ceiling)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("above the ceiling", result.stdout)
@@ -556,7 +556,7 @@ class AutoscalerTest(unittest.TestCase):
 
     # As on 21 Dec 2026: a deploy created ns-b's namespace before its AutoscalingRunnerSet, and every poll stopped on it, so ns-a, which was above the ceiling, was never lowered.
     def test_a_pooled_set_whose_scale_set_does_not_exist_yet_is_skipped_and_the_rest_are_still_scaled(self) -> None:
-        result = self.poll({"ns-a": [SCHEDULED_POD]}, running=0, ceiling=2, max_runners={"ns-a": 5}, ephemeral={"ns-a": [], "ns-b": []}, missing_sets=("ns-b",))
+        result = self.poll({"ns-a": [SCHEDULED_POD]}, running=0, ceiling=3, max_runners={"ns-a": 5}, ephemeral={"ns-a": [], "ns-b": []}, missing_sets=("ns-b",))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("FAIL-SAFE", result.stderr)
         self.assertIn("ns-b/release-ns-b has no AutoscalingRunnerSet", result.stderr)
@@ -578,7 +578,7 @@ class AutoscalerTest(unittest.TestCase):
         result = self.ceiling_poll(cluster_pods=[self.SYSTEM_POD_ON_SMALL, *leftover], max_runners={"ns-a": 5}, ephemeral={"ns-a": [], "ns-b": ["Running", "Running"]}, missing_sets=("ns-b",))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("ceiling=3 measured_ceiling=true", result.stdout)
-        self.assertEqual(self.patched_maximums(result), {"ns-a": 4})
+        self.assertEqual(self.patched_maximums(result), {"ns-a": 3})
 
     # Their memory is not in the usage, which is read for the pooled namespaces only.
     def test_the_runners_left_behind_by_a_missing_scale_set_hold_back_a_raise(self) -> None:
@@ -591,7 +591,7 @@ class AutoscalerTest(unittest.TestCase):
     def test_a_pooled_set_that_cannot_be_read_still_lets_the_others_be_lowered(self) -> None:
         for case, failure in {"its scale set": {"unreadable_sets": ("ns-b",)}, "its runners": {"ephemeral_failing_namespaces": ("ns-b",)}}.items():
             with self.subTest(case):
-                result = self.poll({"ns-a": [SCHEDULED_POD]}, running=0, ceiling=2, max_runners={"ns-a": 5}, **failure)  # type: ignore[arg-type]
+                result = self.poll({"ns-a": [SCHEDULED_POD]}, running=0, ceiling=3, max_runners={"ns-a": 5}, **failure)  # type: ignore[arg-type]
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertNotIn("FAIL-SAFE", result.stderr)
                 self.assertIn("ERROR: could not read ns-b/release-ns-b", result.stderr)
@@ -777,6 +777,34 @@ class AutoscalerTest(unittest.TestCase):
         result = self.floor_poll(running, max_runners={"ns-2": 2, "ns-7": 2}, ceiling=7)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.patched_maximums(result), {"ns-7": 1})
+
+    def test_a_slot_whose_pod_has_not_started_is_kept_while_the_busy_set_climbs_to_the_ceiling(self) -> None:
+        # Quiet sets start with spare slots, and each slot the busy set gains has no pod for two polls, as ARC takes a while to start one.
+        ceiling = 11
+        maximums = {ns: 1 for ns in self.NINE} | {"ns-1": 2, "ns-9": 2}
+        running = 1
+        unstarted = 0
+        for _ in range(ceiling * 8):
+            result = self.floor_poll({"ns-3": running}, max_runners=maximums, ceiling=ceiling)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            moved = self.patched_maximums(result)
+            self.assertGreaterEqual(moved.get("ns-3", maximums["ns-3"]), maximums["ns-3"])
+            maximums |= moved
+            unstarted = unstarted + 1 if maximums["ns-3"] > running else 0
+            if unstarted > 2:
+                running += 1
+                unstarted = 0
+        self.assertEqual(maximums["ns-3"], ceiling)
+
+    def test_nothing_is_raised_past_a_total_at_the_ceiling_while_no_set_has_used_its_slots(self) -> None:
+        result = self.floor_poll({"ns-3": 1}, max_runners={"ns-3": 3}, ceiling=11, configmap={"raise-confirm-count": "1"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("would patch", result.stdout)
+
+    def test_with_nothing_running_every_slot_counts_against_the_ceiling(self) -> None:
+        result = self.floor_poll({}, max_runners={"ns-3": 5}, ceiling=11)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.patched_maximums(result), {"ns-3": 3})
 
     @staticmethod
     def runner_pod(name: str, node: str | None = "node", phase: str = "Running", limit: str | None = "7Gi") -> dict[str, object]:

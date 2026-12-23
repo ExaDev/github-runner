@@ -529,8 +529,16 @@ if [ -n "$CEILING_BOUND" ] && { [ -z "$CEILING" ] || [ "$CEILING" -gt "$CEILING_
   CEILING="$CEILING_BOUND"
 fi
 
-# What the ceiling bounds: the running runners plus every spare slot beyond each set's floor. An unused floor slot is left out, since it is kept only so a quiet set can always start a job, and counting it would hold the ceiling's room for sets that want none while a busy one queues. A raise is granted only while this figure is below the ceiling, so the runners the pool asks for never pass the ceiling by more than one per quiet set: should those sets start jobs at once on full nodes, the scheduler (which places no pod beyond its requests) leaves them Pending until a runner finishes, and an unschedulable pod lowers the pool to its running count.
-COUNTED=$(( MAX_TOTAL - IDLE_FLOOR_SLOTS ))
+# What the ceiling bounds. With nothing running anywhere it is the pooled maxRunners, every slot, since no set wants room another is holding. Once any runner runs, or when the floors alone reach the ceiling (one slot per read set, which no rule lowers, at or above it), an unused floor slot is left out: it is kept only so a quiet set can always start a job, and counting it would hold the ceiling's room for sets that want none while a busy one queues. A raise is granted only while this figure is below the ceiling, so the runners the pool asks for pass the ceiling by at most one per quiet set. Should those sets start jobs while the ceiling's worth are running, the scheduler (which places no pod beyond its requests) leaves what the nodes cannot hold Pending, and an unschedulable pod lowers the pool to its running count; where CEILING_BOUND is what set the ceiling, the nodes may hold them, and they run above the bound until jobs finish.
+COUNTED=$MAX_TOTAL
+if [ -n "$CEILING" ] && { [ "$R_TOTAL" -gt 0 ] || [ $(( ${#TARGETS[@]} * MIN_MAX_PER_TARGET )) -ge "$CEILING" ]; }; then
+  COUNTED=$(( MAX_TOTAL - IDLE_FLOOR_SLOTS ))
+fi
+# Whether any set has used all of its slots. Once the pooled maxRunners has reached the ceiling, the room idle floor slots leave is for a set that wants it, not for another quiet one.
+SATURATED=false
+for i in "${!TARGETS[@]}"; do
+  [ "${R[$i]}" -lt "${MAX[$i]}" ] || SATURATED=true
+done
 
 # ---- Algorithm ---------------------------------------------------------
 
@@ -581,7 +589,7 @@ elif [ "$UNREAD_TARGETS" -gt 0 ] || [ "$ABSENT_R" -gt 0 ]; then
   hold_reason="${UNREAD_TARGETS} pooled scale set(s) could not be read"
   [ "$UNREAD_TARGETS" -gt 0 ] || hold_reason="${ABSENT_R} runner(s) remain in the namespace of a pooled scale set that no longer exists"
   write_status "$MAX_TOTAL" "steady: ${hold_reason}, so the pool is not raised or rebalanced" "$HEADROOM_MIB"
-elif [ "$WORST_HEADROOM_MIB" -ge "$WH_MIB" ] && [ "$CEILING_FRESH" = "true" ] && [ "$COUNTED" -lt "$CEILING" ] && [ "$unmeasured_nodes" -eq 0 ]; then
+elif [ "$WORST_HEADROOM_MIB" -ge "$WH_MIB" ] && [ "$CEILING_FRESH" = "true" ] && [ "$COUNTED" -lt "$CEILING" ] && { [ "$MAX_TOTAL" -lt "$CEILING" ] || [ "$SATURATED" = "true" ]; } && [ "$unmeasured_nodes" -eq 0 ]; then
   configmap_set "$REBALANCE_CONFIRM_KEY" "0"
   confirm_count="$(configmap_get 'raise-confirm-count')"
   [ -n "$confirm_count" ] || confirm_count=0
@@ -610,7 +618,7 @@ elif [ "$unmeasured_nodes" -gt 0 ] && [ "$HEADROOM_MIB" -ge "$WH_MIB" ] && [ "$C
   configmap_set "$REBALANCE_CONFIRM_KEY" "0"
   write_status "$MAX_TOTAL" "steady: ${unmeasured_nodes} node(s) have no fresh pressure report, so the pool is not raised" "$HEADROOM_MIB"
 else
-  # Here the pool is healthy and holds as many runners as it may (below the ceiling with enough headroom is the raise branch above, or a hold when the ceiling or a node is unmeasured; pressure, an unschedulable pod and a total over the ceiling are the lower branch). Slots are fixed per target, so a target that has used all of its own while another sits idle would queue for capacity the pool has. Move one slot at a time, and only once the same imbalance has been seen for as many polls as a raise needs, so a burst that ends within a poll or two moves nothing.
+  # Here the pool is healthy and is not to grow (below the ceiling with enough headroom and a use for the slot is the raise branch above, or a hold when the ceiling or a node is unmeasured; pressure, an unschedulable pod and a total over the ceiling are the lower branch). Slots are fixed per target, so a target that has used all of its own while another sits idle would queue for capacity the pool has. Move one slot at a time, and only once the same imbalance has been seen for as many polls as a raise needs, so a burst that ends within a poll or two moves nothing.
   configmap_set "raise-confirm-count" "0"
   if rebalance_one; then
     rebalance_count="$(configmap_get "$REBALANCE_CONFIRM_KEY")"
