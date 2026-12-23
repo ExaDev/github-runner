@@ -152,7 +152,7 @@ apply_new_max() {
   write_status "$total" "$reason" "$headroom_mib"
 }
 
-# Lowers the combined total toward $1 by taking slack (a target's own MAX above the larger of its own R and MIN_MAX_PER_TARGET) from whichever pooled target currently has the most of it, one runner at a time, so the target closest to actually using its allotment keeps the most of what it has. Never takes a target below its own R, since a currently-running job must never be orphaned by its own scale set shrinking under it, nor below MIN_MAX_PER_TARGET, since a set at 0 cannot start a job queued for it; the combined result can stay above $1 when those alone already exceed it.
+# Lowers the combined total toward $1 by taking slack (a target's own MAX above the larger of its own R and MIN_MAX_PER_TARGET) from whichever pooled target currently has the most of it (of equals, the one running the fewest, so a slot granted to a busy set whose pod has not started yet outlasts a quiet set's), one runner at a time, so the target closest to actually using its allotment keeps the most of what it has. Never takes a target below its own R, since a currently-running job must never be orphaned by its own scale set shrinking under it, nor below MIN_MAX_PER_TARGET, since a set at 0 cannot start a job queued for it; the combined result can stay above $1 when those alone already exceed it.
 lower_to() {
   local combined_target=$1 i combined=0
   for ((i = 0; i < ${#TARGETS[@]}; i++)); do
@@ -164,7 +164,7 @@ lower_to() {
     for ((i = 0; i < ${#TARGETS[@]}; i++)); do
       local keep=$(( R[i] > MIN_MAX_PER_TARGET ? R[i] : MIN_MAX_PER_TARGET ))
       local slack=$(( NEW_MAX[i] - keep ))
-      if [ "$slack" -gt "$best_slack" ]; then
+      if [ "$slack" -gt "$best_slack" ] || { [ "$best" -ge 0 ] && [ "$slack" -eq "$best_slack" ] && [ "${R[$i]}" -lt "${R[$best]}" ]; }; then
         best_slack=$slack
         best=$i
       fi
@@ -413,7 +413,7 @@ record_measured_peaks || echo "WARN: could not record the jobs' measured peak me
 # Only the targets that were read: a left-out target's running pods count against the nodes in the ceiling instead (see ABSENT_R), and the algorithm below never raises while one is unreadable or still holds runners.
 R_TOTAL=0
 MAX_TOTAL=0
-# The floor slots no runner is using: each set's slots up to MIN_MAX_PER_TARGET less its running count, never below zero. Only the floors-bound reading of the ceiling below uses it.
+# The floor slots no runner is using: each set's slots up to MIN_MAX_PER_TARGET less its running count, never below zero. The ceiling below leaves them out.
 IDLE_FLOOR_SLOTS=0
 for i in "${!TARGETS[@]}"; do
   R_TOTAL=$(( R_TOTAL + R[i] ))
@@ -529,11 +529,8 @@ if [ -n "$CEILING_BOUND" ] && { [ -z "$CEILING" ] || [ "$CEILING" -gt "$CEILING_
   CEILING="$CEILING_BOUND"
 fi
 
-# What the ceiling bounds. While the sets' floors fit under it, that is the pooled maxRunners: every slot, used or not, so the runner pods the pool could start at once never outnumber the ones the nodes place. When the floors alone reach the ceiling (one slot per read set, which no rule lowers, at or above it), that bound can never hold, and holding the pooled maxRunners to it locks the pool: every poll would be above the ceiling, nothing would be raised or rebalanced, and a set that has used its one slot would wait for capacity the nodes have. There the ceiling bounds the running runners plus every spare slot beyond each set's floor: an unused floor slot is the overcommit the floors already make, kept so a quiet set can always start a job, and is left out; every other slot counts. A raise is then granted only while that figure is below the ceiling, so the pool never asks for a runner pod beyond the nodes' room except through a set's own floor slot, and a burst of quiet sets starting at once that the nodes cannot place leaves pods unschedulable, which lowers the pool to its running count. At equality the floors alone fill the ceiling, and a set at its one slot has no donor to rebalance from (no rule takes a floor slot), so equality is in this reading too.
-COUNTED=$MAX_TOTAL
-if [ -n "$CEILING" ] && [ $(( ${#TARGETS[@]} * MIN_MAX_PER_TARGET )) -ge "$CEILING" ]; then
-  COUNTED=$(( MAX_TOTAL - IDLE_FLOOR_SLOTS ))
-fi
+# What the ceiling bounds: the running runners plus every spare slot beyond each set's floor. An unused floor slot is left out, since it is kept only so a quiet set can always start a job, and counting it would hold the ceiling's room for sets that want none while a busy one queues. A raise is granted only while this figure is below the ceiling, so the runners the pool asks for never pass the ceiling by more than one per quiet set: should those sets start jobs at once on full nodes, the scheduler (which places no pod beyond its requests) leaves them Pending until a runner finishes, and an unschedulable pod lowers the pool to its running count.
+COUNTED=$(( MAX_TOTAL - IDLE_FLOOR_SLOTS ))
 
 # ---- Algorithm ---------------------------------------------------------
 

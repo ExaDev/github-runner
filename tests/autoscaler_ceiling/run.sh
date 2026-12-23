@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Integration test for the autoscaler's ceiling (scripts/autoscaler.sh, which runs scripts/autoscaler-ceiling.jq) on a real cluster. Two scale sets are installed from the chart the fleet runs, with no controller, so nothing reconciles them and no GitHub credential is needed. The autoscaler polls as its own service account would, through kubectl impersonation, holding exactly the RBAC the role's install_platform.yml grants (rendered from that file), and patches the scale sets for real:
 #
-# - the ceiling it works out equals the role's install-time measurement (plugins/filter/arc.py's arc_measured_max_runners) of the same nodes and pods, and a pool above it is lowered to it;
+# - the ceiling it works out equals the role's install-time measurement (plugins/filter/arc.py's arc_measured_max_runners) of the same nodes and pods, and a pool above it is lowered until its spare slots beyond each set's floor slot fit in it;
 # - a pod of another workload taking a runner's worth of cpu lowers the ceiling and the pool, and once it is gone the pool is raised back after the confirmation polls;
 # - a runner template the ceiling cannot be worked out from keeps the last ceiling and never raises the pool;
 # - a runner pod placed on the node with no metrics (one whose image never pulls, so it never runs) is counted as unmeasured, where `kubectl top pod` fails the whole namespace, and does not fail the poll safe;
@@ -26,7 +26,7 @@ pooled_namespaces=(grtest-ceiling-a grtest-ceiling-b)
 other_namespace=grtest-ceiling-other
 eligibility_label=grtest.example/eligible
 control_label=grtest.example/control
-initial_max_runners=3
+initial_max_runners=4
 # The cpu request is the node's free cpu divided by this, so that cpu alone places this many runners on the node.
 runners_by_cpu=4
 # A memory request small enough that memory never decides the ceiling on any node this test runs on.
@@ -231,12 +231,14 @@ expect_log() { grep -qF -- "$1" "$work/poll.log" || fail "the poll did not print
 # What the poll recorded as its decision, which a poll that changes nothing reports only there.
 expect_mode() { [ "$(status | jq -r .mode)" = "$1" ] || fail "the poll recorded '$(status | jq -r .mode)', not '$1'"; }
 expect_total() { [ "$(pooled_total)" -eq "$1" ] || fail "the pooled maxRunners total is $(pooled_total), not $1"; }
+# No runner runs in these sets, so each one's floor slot is left out of what the ceiling bounds.
+idle_floors=${#pooled_namespaces[@]}
 
-log "A pool above the ceiling comes down to it"
+log "A pool above the ceiling comes down until its spare slots fit in it"
 poll
 expect_log "ceiling=${expected} measured_ceiling=true"
 expect_log "above the ceiling ${expected}"
-expect_total "$expected"
+expect_total $(( expected + idle_floors ))
 [ "$(status | jq -c --arg node "$node" '[.ceiling, .ceiling_measured, (.ceiling_nodes[] | select(.name == $node) | .runners)]')" = "[${expected},true,${expected}]" ] || fail "the status does not record the ceiling: $(status)"
 
 log "A runner pod with no metrics is unmeasured, not a reason to fail safe"
@@ -258,16 +260,16 @@ read -r lowered _ < <(reference "$runner_cpu")
 [ "$lowered" -eq $(( expected - 1 )) ] || fail "the reference places ${lowered} beside the consumer, not $(( expected - 1 ))"
 poll
 expect_log "ceiling=${lowered} measured_ceiling=true"
-expect_total "$lowered"
+expect_total $(( lowered + idle_floors ))
 
 log "Once it is gone the pool is raised back after the confirmation polls"
 kubectl delete pod consumer -n "$other_namespace" --wait=true >/dev/null
 poll
 expect_mode "watching: headroom confirmed for 1/2 polls"
-expect_total "$lowered"
+expect_total $(( lowered + idle_floors ))
 poll
 expect_log "raise:"
-expect_total "$expected"
+expect_total $(( expected + idle_floors ))
 
 log "A template the ceiling cannot be worked out from keeps the last ceiling and never raises"
 # No cpu request or limit, so how many fit cannot be worked out; the memory limit stays, since without it the poll fails safe before the ceiling is read.
