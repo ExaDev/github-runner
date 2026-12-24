@@ -1,3 +1,9 @@
+## [4.12.3](https://github.com/ExaDev/github-runner/compare/v4.12.2...v4.12.3) (2026-12-24)
+
+### Build System
+
+* **deps:** replace the unused semantic-release npm plugin with a stub ([1b0265a](https://github.com/ExaDev/github-runner/commit/1b0265a12ed3a035751567a9761e56c05e47821c))
+
 ## [4.12.2](https://github.com/ExaDev/github-runner/compare/v4.12.1...v4.12.2) (2026-12-24)
 
 ### Bug Fixes
