@@ -1,3 +1,9 @@
+## [3.28.0](https://github.com/ExaDev/github-runner/compare/v3.27.0...v3.28.0) (2026-12-24)
+
+### Features
+
+* **tart-runner:** admit a new VM only when the host has headroom ([17ec736](https://github.com/ExaDev/github-runner/commit/17ec736a40d47fc3bc39aa2cbdec3f0328e7d249))
+
 ## [3.27.0](https://github.com/ExaDev/github-runner/compare/v3.26.1...v3.27.0) (2026-12-24)
 
 ### Features
