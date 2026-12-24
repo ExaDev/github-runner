@@ -59,6 +59,7 @@ class Settings:
     organization: str
     repository: str
     label: str
+    extra_labels: list[str]
     runner_group_id: int
     runner_dir: str
     guest_path: str
@@ -204,7 +205,7 @@ class GitHub:
         response = self._request(
             "POST",
             f"{self._runners_path}/generate-jitconfig",
-            {"name": name, "runner_group_id": self.settings.runner_group_id, "labels": [*PLATFORM_LABELS, self.settings.label]},
+            {"name": name, "runner_group_id": self.settings.runner_group_id, "labels": [*PLATFORM_LABELS, self.settings.label, *self.settings.extra_labels]},
         )
         runner = response["runner"]
         assert isinstance(runner, dict)
