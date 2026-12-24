@@ -203,6 +203,22 @@ class SupervisorTest(unittest.TestCase):
                 self.assertEqual(github._mint_installation_token(), "made-up-token")
                 self.assertEqual(request.call_args.args[2], {"permissions": permissions})
 
+    def test_pressure_defers_registration_and_clone_until_headroom_recovers(self) -> None:
+        self.supervisor.settings = dataclasses.replace(self.settings, min_free_disk_gib=40, max_load_per_core=3.0)
+        free_space = [mock.Mock(free=gib * 2**30) for gib in (39, 40, 40)]
+        with (
+            mock.patch.dict(os.environ, {"TART_HOME": str(self.dir)}),
+            mock.patch.object(shutil, "disk_usage", side_effect=free_space) as usage,
+            mock.patch.object(os, "cpu_count", return_value=12),
+            mock.patch.object(os, "getloadavg", side_effect=[(37, 0, 0), (36, 0, 0)]),
+        ):
+            self.assertFalse(self.supervisor.cycle())
+            self.assertFalse(self.supervisor.cycle())
+            self.assertEqual(self.api.requests, [])
+            self.assertEqual(self.calls(), [])
+            self.assertTrue(self.supervisor.cycle())
+            usage.assert_called_with(self.dir)
+
     def test_the_runner_configuration_reaches_the_guest_only_through_standard_input(self) -> None:
         self.supervisor.cycle()
         self.assertEqual((self.dir / "stdin.txt").read_text(), JIT_CONFIG + "\n")
