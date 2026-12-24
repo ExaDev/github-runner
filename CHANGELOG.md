@@ -1,3 +1,9 @@
+## [3.29.0](https://github.com/ExaDev/github-runner/compare/v3.28.0...v3.29.0) (2026-12-24)
+
+### Features
+
+* **cluster:** let a native node keep CPU out of its allocatable ([fd1e7c9](https://github.com/ExaDev/github-runner/commit/fd1e7c992ac7a699f25de35606d3a845208d6f34))
+
 ## [3.28.0](https://github.com/ExaDev/github-runner/compare/v3.27.0...v3.28.0) (2026-12-24)
 
 ### Features
