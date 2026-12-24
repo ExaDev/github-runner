@@ -42,7 +42,7 @@ github_runner_macos_tart_runner_instances:
     memory_mb: 8192 # optional, default the role's
 ```
 
-The other keys an entry takes are `extra_labels`, `state`, `slots` (default 1), `disk_gb`, `job_timeout_seconds`, `runner_group_id` (default 1), `op_ssh_host` and `op_ssh_account`. Everything that identifies the supervisor comes from the name: its state directory and logs are `<root>-<name>`, its launchd label `<launchd_label>.<name>`, and its VM prefix the role's prefix with `_<name>` before the final hyphen. GitHub may refuse a long runner name, so keep the name short.
+The other keys an entry takes are `extra_labels`, `state`, `slots` (default 1), `disk_gb`, `min_free_disk_gib` and `max_load_per_core` (default the role's, see Settings), `job_timeout_seconds`, `runner_group_id` (default 1), `op_ssh_host` and `op_ssh_account`. Everything that identifies the supervisor comes from the name: its state directory and logs are `<root>-<name>`, its launchd label `<launchd_label>.<name>`, and its VM prefix the role's prefix with `_<name>` before the final hyphen. GitHub may refuse a long runner name, so keep the name short.
 
 The slots of the role's own supervisor and of every present instance add up to at most two, so a host with an instance has `github_runner_macos_tart_runner_slots: 1`. All of them share the programs, the Tart home, the base image and the one template, so an instance cannot have its own template commands: put what any instance's jobs need in `github_runner_macos_tart_runner_template_commands`. An instance adds no image or template to the disk, only what its running VM writes into its copy-on-write clone, up to `disk_gb`, which is freed when the VM is deleted.
 
@@ -68,6 +68,8 @@ The supervisor only ever stops or deletes a VM, or deregisters a runner, whose n
 `github_runner_macos_tart_runner_enabled` is false by default. Enabling it needs an owner (`..._organization`), a repository of it (`..._repository`) unless the runners serve the whole organisation, a GitHub App with the permissions above installed there (`..._app_id`, `..._installation_id` and either `..._private_key` or `..._private_key_op_reference`), and `..._base_image`, an image reference pinned by digest (`name@sha256:...`). The role asserts the pin, because a template built from a moving tag would change under the fleet without a commit. Every other setting has a documented default in `defaults/main.yml`.
 
 `github_runner_macos_tart_runner_slots` is at most two. Virtualization.framework runs at most two macOS guests at once on one host, and Apple's macOS licence allows two additional macOS instances per Apple-branded computer for software development and testing, so the limit is the host's, not the supervisor's.
+
+Before registering or cloning a new VM, the supervisor checks the Tart storage volume and one-minute host load. The defaults are 40 GiB free (`github_runner_macos_tart_runner_min_free_disk_gib`) and at most 3.0 load per core (`github_runner_macos_tart_runner_max_load_per_core`). Set either value to zero to disable that check. A deferred slot retries at the normal retry interval. These checks apply at admission, while existing jobs continue. Each instance checks for itself, before each VM of its own, with the role's limits unless its entry sets `min_free_disk_gib` or `max_load_per_core`.
 
 ## The template VM
 

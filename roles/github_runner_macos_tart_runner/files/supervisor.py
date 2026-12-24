@@ -17,7 +17,10 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
+import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -72,6 +75,8 @@ class Settings:
     ready_interval_seconds: int
     retry_seconds: int
     reap_interval_seconds: int
+    min_free_disk_gib: int = 0
+    max_load_per_core: float = 0
 
     @property
     def owned_name(self) -> re.Pattern[str]:
@@ -84,6 +89,8 @@ def load_settings(path: Path) -> Settings:
     settings = Settings(**json.loads(path.read_text()))
     if not 1 <= settings.slots <= MAX_MACOS_VMS:
         raise ValueError(f"slots must be between 1 and {MAX_MACOS_VMS}, got {settings.slots}")
+    if settings.min_free_disk_gib < 0 or not math.isfinite(settings.max_load_per_core) or settings.max_load_per_core < 0:
+        raise ValueError("host admission limits must be finite and nonnegative")
     return settings
 
 
@@ -240,10 +247,25 @@ class Supervisor:
         self._active: set[str] = set()
         self._doomed: set[str] = set()
 
+    def _has_host_headroom(self) -> bool:
+        """Check the Tart storage volume and short-term host load before starting a job."""
+        if self.settings.min_free_disk_gib:
+            tart_home = Path(os.environ.get("TART_HOME", str(Path.home() / ".tart")))
+            free_gib = shutil.disk_usage(tart_home).free / 2**30
+            if free_gib < self.settings.min_free_disk_gib:
+                LOG.info("deferring new runner: %.1f GiB free, minimum %s GiB", free_gib, self.settings.min_free_disk_gib)
+                return False
+        if self.settings.max_load_per_core:
+            load = os.getloadavg()[0] / (os.cpu_count() or 1)
+            if load > self.settings.max_load_per_core:
+                LOG.info("deferring new runner: %.2f load per core, maximum %s", load, self.settings.max_load_per_core)
+                return False
+        return True
+
     def _claim(self, name: str) -> bool:
-        """Take a slot for name unless active and undeleted VMs already fill them."""
+        """Take a free slot only when the host has headroom."""
         with self._lock:
-            if len(self._active) + len(self._doomed) >= self.settings.slots:
+            if len(self._active) + len(self._doomed) >= self.settings.slots or not self._has_host_headroom():
                 return False
             self._active.add(name)
             return True
@@ -289,7 +311,7 @@ class Supervisor:
                 self.github.remove_runner(runner_id)
 
     def cycle(self) -> bool:
-        """Run one VM through one job. Return False when every slot is taken."""
+        """Run one VM through one job. Return False when a new VM cannot be admitted."""
         name = self.settings.vm_prefix + uuid.uuid4().hex
         if not self._claim(name):
             return False
