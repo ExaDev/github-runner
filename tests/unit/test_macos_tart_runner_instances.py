@@ -239,6 +239,13 @@ class InstancesTest(Host):
         self.assertEqual((first["private_key"], second["private_key"]), ("made-up-first-key", "made-up-second-key"))
         self.assertEqual((int(first["cpu"]), int(second["cpu"])), (4, 2))
 
+    def test_an_instance_inherits_the_admission_limits_it_does_not_set(self) -> None:
+        limits = (PREFIX + "min_free_disk_gib", PREFIX + "max_load_per_core")
+        result = self.resolve(instance(), instance(name="gone", state="absent", min_free_disk_gib=0, max_load_per_core=0), **dict(zip(limits, (50, 2.5))))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        resolved = [(int(entry["min_free_disk_gib"]), float(entry["max_load_per_core"])) for entry in self.resolved()]
+        self.assertEqual(resolved, [(50, 2.5), (50, 2.5), (0, 0.0)])
+
     def test_three_guests_on_one_host_are_refused(self) -> None:
         for slots, instances in ((2, [instance()]), (1, [instance(slots=2)]), (1, [instance(), instance(name="third")])):
             with self.subTest(slots=slots, instances=len(instances)):
@@ -325,6 +332,21 @@ class InstancesTest(Host):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         labels = [json.loads((self.dir / directory / "supervisor.json").read_text())["extra_labels"] for directory in ("root", "root-second")]
         self.assertEqual(labels, [["first-extra", "first-other"], ["second-extra"]])
+
+    def test_each_instance_is_written_its_own_admission_limits(self) -> None:
+        result = self.install_files(instance(min_free_disk_gib=0, max_load_per_core=1.5))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        written = [json.loads((self.dir / root / "supervisor.json").read_text()) for root in ("root", "root-second")]
+        self.assertEqual([(entry["min_free_disk_gib"], entry["max_load_per_core"]) for entry in written], [(40, 3.0), (0, 1.5)])
+
+    def test_the_argument_spec_admits_every_setting_an_instance_has(self) -> None:
+        # Role argument validation refuses a key in an instance entry that the spec does not declare.
+        tasks = yaml.safe_load((ROLE / "tasks" / "resolve_instances.yml").read_text())
+        add = next(task for task in tasks if task["name"] == "Add each additional instance to the list")
+        spec = yaml.safe_load((ROLE / "meta" / "argument_specs.yml").read_text())
+        options = spec["argument_specs"]["main"]["options"][PREFIX + "instances"]["options"]
+        self.assertEqual(set(add["vars"][PREFIX + "instance_defaults"]) - set(options), set())
+        self.assertLessEqual({"min_free_disk_gib", "max_load_per_core"}, set(options))
 
     def agent(self, **variables: object) -> subprocess.CompletedProcess[str]:
         root = self.dir / "root"

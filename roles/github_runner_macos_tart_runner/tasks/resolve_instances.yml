@@ -15,6 +15,8 @@
         extra_labels: "{{ github_runner_macos_tart_runner_extra_labels }}"
         runner_group_id: "{{ github_runner_macos_tart_runner_runner_group_id }}"
         slots: "{{ github_runner_macos_tart_runner_slots }}"
+        min_free_disk_gib: "{{ github_runner_macos_tart_runner_min_free_disk_gib }}"
+        max_load_per_core: "{{ github_runner_macos_tart_runner_max_load_per_core }}"
         cpu: "{{ github_runner_macos_tart_runner_cpu }}"
         memory_mb: "{{ github_runner_macos_tart_runner_memory_mb }}"
         disk_gb: "{{ github_runner_macos_tart_runner_disk_gb }}"
@@ -41,6 +43,8 @@
       extra_labels: []
       runner_group_id: 1
       slots: 1
+      min_free_disk_gib: "{{ github_runner_macos_tart_runner_min_free_disk_gib }}"
+      max_load_per_core: "{{ github_runner_macos_tart_runner_max_load_per_core }}"
       cpu: "{{ github_runner_macos_tart_runner_cpu }}"
       memory_mb: "{{ github_runner_macos_tart_runner_memory_mb }}"
       disk_gb: "{{ github_runner_macos_tart_runner_disk_gb }}"
