@@ -1,3 +1,9 @@
+## [4.9.0](https://github.com/ExaDev/github-runner/compare/v4.8.1...v4.9.0) (2026-12-24)
+
+### Features
+
+* **tart-runner:** let a runner carry further labels ([72356e5](https://github.com/ExaDev/github-runner/commit/72356e5def003038728da3a490f3f6e8a4822e98))
+
 ## [4.8.1](https://github.com/ExaDev/github-runner/compare/v4.8.0...v4.8.1) (2026-12-24)
 
 ### Bug Fixes
