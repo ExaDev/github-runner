@@ -1,0 +1,31 @@
+name: OOM watch
+
+# Runs the out-of-memory watcher (tests/oom_watch/run.sh) against a kind cluster, where the kernel kills a pod at its memory limit and the kubelet reports it. Only on changes that can affect it. Publishes nothing.
+#
+# GitHub-hosted ubuntu-latest has Docker, kind, kubectl and jq already.
+
+on:
+  pull_request:
+    paths:
+      - scripts/oom-watch.sh
+      - tests/oom_watch/**
+      - .github/workflows/oom-watch.yml
+  workflow_dispatch:
+
+concurrency:
+  group: oom-watch-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  oom-watch:
+    name: OOM watch in kind
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Run the OOM watch test
+        run: tests/oom_watch/run.sh

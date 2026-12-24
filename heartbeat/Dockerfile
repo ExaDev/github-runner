@@ -14,7 +14,9 @@ RUN apk add --no-cache bash curl jq kubectl
 
 COPY heartbeat/loop.sh /app/loop.sh
 COPY scripts/heartbeat.sh /app/scripts/heartbeat.sh
-RUN chmod +x /app/loop.sh /app/scripts/heartbeat.sh
+# The Deployment's second container runs this from the same image.
+COPY scripts/oom-watch.sh /app/scripts/oom-watch.sh
+RUN chmod +x /app/loop.sh /app/scripts/heartbeat.sh /app/scripts/oom-watch.sh
 
 WORKDIR /app
 ENTRYPOINT ["/app/loop.sh"]

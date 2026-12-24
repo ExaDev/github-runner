@@ -148,6 +148,24 @@ class HeartbeatTest(unittest.TestCase):
         self.assertFalse(health["healthy"])
         self.assertTrue(health["reasons"])
 
+    def test_oom_kills_are_published_as_figures_without_names_and_keep_the_fleet_healthy(self) -> None:
+        records = [
+            {"at": "2026-01-01T09:00:00Z", "cause": "Evicted", "limit": "4Gi", "scale_set": "arc-runners-a/runners-a", "repository": "example-org/secret-repo", "job": "secret-job"},
+            {"at": "2026-01-01T10:00:00Z", "cause": "OOMKilled", "limit": "8Gi", "scale_set": "arc-runners-a/runners-a", "repository": "example-org/secret-repo", "job": "secret-job"},
+        ]
+        result, files = self.tick(state_extra={"configmaps": {"oom-kills": {"records": json.dumps(records)}}})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        health = json.loads(files[HEALTH_FILE])
+        self.assertTrue(health["healthy"])
+        self.assertEqual(health["oom_kills"], {"recorded": 2, "latest_at": "2026-01-01T10:00:00Z", "latest_cause": "OOMKilled", "latest_limit": "8Gi"})
+        self.assertNotIn("secret", json.dumps(files))
+
+    def test_an_empty_oom_record_differs_from_an_unreadable_one(self) -> None:
+        _, files = self.tick(state_extra={"configmaps": {"oom-kills": {"records": "[]"}}})
+        self.assertEqual(json.loads(files[HEALTH_FILE])["oom_kills"], {"recorded": 0, "latest_at": None, "latest_cause": None, "latest_limit": None})
+        _, files = self.tick()
+        self.assertIsNone(json.loads(files[HEALTH_FILE])["oom_kills"])
+
     def test_a_healthy_fleet_refreshes_the_gist(self) -> None:
         result, files = self.tick()
         self.assertEqual(result.returncode, 0, result.stderr)
