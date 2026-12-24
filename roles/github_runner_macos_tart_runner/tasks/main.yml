@@ -72,10 +72,11 @@
           - github_runner_macos_tart_runner_installation_id | string | regex_search('^[0-9]+$') is not none
           - github_runner_macos_tart_runner_private_key | length > 0
           - github_runner_macos_tart_runner_label | regex_search('^[A-Za-z0-9_.-]+$') is not none
+          - github_runner_macos_tart_runner_extra_labels | reject('regex', '^[A-Za-z0-9_.-]+$') | list | length == 0
           - github_runner_macos_tart_runner_vm_prefix | regex_search('^[A-Za-z0-9_.-]+$') is not none
           - github_runner_macos_tart_runner_base_image is regex('@sha256:[0-9a-f]{64}$')
         fail_msg: >-
-          The Tart runner needs an Apple Silicon host, one or two slots (the macOS guest limit), an organisation, App credentials, a safe label and VM prefix, and a base image pinned by digest.
+          The Tart runner needs an Apple Silicon host, one or two slots (the macOS guest limit), an organisation, App credentials, safe labels and VM prefix, and a base image pinned by digest.
         quiet: true
       no_log: true
 
@@ -263,6 +264,7 @@
         github_runner_macos_tart_runner_app_id: "{{ github_runner_macos_tart_runner_instance.app_id }}"
         github_runner_macos_tart_runner_installation_id: "{{ github_runner_macos_tart_runner_instance.installation_id }}"
         github_runner_macos_tart_runner_label: "{{ github_runner_macos_tart_runner_instance.label }}"
+        github_runner_macos_tart_runner_extra_labels: "{{ github_runner_macos_tart_runner_instance.extra_labels }}"
         github_runner_macos_tart_runner_runner_group_id: "{{ github_runner_macos_tart_runner_instance.runner_group_id }}"
         github_runner_macos_tart_runner_slots: "{{ github_runner_macos_tart_runner_instance.slots }}"
         github_runner_macos_tart_runner_cpu: "{{ github_runner_macos_tart_runner_instance.cpu }}"
@@ -371,6 +373,7 @@
         github_runner_macos_tart_runner_app_id: "{{ github_runner_macos_tart_runner_instance.app_id }}"
         github_runner_macos_tart_runner_installation_id: "{{ github_runner_macos_tart_runner_instance.installation_id }}"
         github_runner_macos_tart_runner_label: "{{ github_runner_macos_tart_runner_instance.label }}"
+        github_runner_macos_tart_runner_extra_labels: "{{ github_runner_macos_tart_runner_instance.extra_labels }}"
         github_runner_macos_tart_runner_runner_group_id: "{{ github_runner_macos_tart_runner_instance.runner_group_id }}"
         github_runner_macos_tart_runner_slots: "{{ github_runner_macos_tart_runner_instance.slots }}"
         github_runner_macos_tart_runner_cpu: "{{ github_runner_macos_tart_runner_instance.cpu }}"

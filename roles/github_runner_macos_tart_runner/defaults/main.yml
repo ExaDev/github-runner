@@ -13,6 +13,8 @@ github_runner_macos_tart_runner_op_ssh_host: ""
 # The 1Password account (its URL) the remote `op` uses; needed when that machine has several accounts. Used only with github_runner_macos_tart_runner_op_ssh_host.
 github_runner_macos_tart_runner_op_ssh_account: ""
 github_runner_macos_tart_runner_label: exadev-macos-vm
+# Further labels the runners carry beside that one, so that one host's VMs can serve jobs that ask for either, such as a label for an image with more in it beside the one every macOS job uses.
+github_runner_macos_tart_runner_extra_labels: []
 # The just-in-time endpoint registers into a runner group by id; 1 is the default group. For organisation runners the group decides which repositories may use them.
 github_runner_macos_tart_runner_runner_group_id: 1
 # The image the template is built from. It must be pinned by digest (name@sha256:...), so a template never changes under a running fleet.

@@ -34,6 +34,10 @@ argument_specs:
       github_runner_macos_tart_runner_label:
         type: str
         default: "exadev-macos-vm"
+      github_runner_macos_tart_runner_extra_labels:
+        type: list
+        elements: str
+        default: []
       github_runner_macos_tart_runner_runner_group_id:
         type: int
         default: 1
@@ -146,6 +150,9 @@ argument_specs:
             type: str
           label:
             type: str
+          extra_labels:
+            type: list
+            elements: str
           runner_group_id:
             type: int
           slots:
