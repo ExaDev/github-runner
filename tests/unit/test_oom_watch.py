@@ -115,13 +115,13 @@ class OomWatchTest(unittest.TestCase):
         records: list[dict[str, Any]] = json.loads(self.store.read_text())
         return records
 
-    def start(self, pods: list[dict[str, Any]], runners: list[dict[str, Any]] | None = None) -> subprocess.Popen[str]:
+    def start(self, pods: list[dict[str, Any]], runners: list[dict[str, Any]] | None = None, timeout_seconds: int = 30) -> subprocess.Popen[str]:
         """The script as it runs in the pod, with watches that stay open, in a process group of its own so that everything it starts can be cleared up."""
         state = self.dir / "state.json"
         state.write_text(json.dumps({"block": True, "pod_events": pods, "runner_events": runners or [], "runners": {}, "patch_fails": 0}))
         process = subprocess.Popen(
             ["bash", str(SCRIPT)],
-            env={**os.environ, "PATH": f"{self.dir}{os.pathsep}{os.environ['PATH']}", "FAKE_STATE": str(state), "FAKE_CONFIGMAP": str(self.store), "FAKE_LOG": str(self.dir / "log")},
+            env={**os.environ, "PATH": f"{self.dir}{os.pathsep}{os.environ['PATH']}", "FAKE_STATE": str(state), "FAKE_CONFIGMAP": str(self.store), "FAKE_LOG": str(self.dir / "log"), "OOM_WATCH_TIMEOUT_SECONDS": str(timeout_seconds)},
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             text=True,
@@ -219,15 +219,22 @@ class OomWatchTest(unittest.TestCase):
         self.assertNotEqual(self.result.returncode, 0)
         self.assertIn("could not record", self.result.stderr)
 
-    def test_every_scale_set_is_watched_with_a_bounded_watch(self) -> None:
+    def calls(self) -> list[list[str]]:
+        log = self.dir / "log"
+        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+    def test_every_scale_set_is_watched(self) -> None:
         self.watch([])
-        calls = [json.loads(line) for line in (self.dir / "log").read_text().splitlines()]
-        watches = [call for call in calls if "--watch" in call]
+        watches = [call for call in self.calls() if "--watch" in call]
         self.assertEqual({call[1] for call in watches}, {"pods", "ephemeralrunners.actions.github.com"})
         for call in watches:
             self.assertIn("-A", call)
-            self.assertTrue(any(arg.startswith("--request-timeout=") for arg in call), call)
+            # kubectl given --request-timeout no longer takes its in-cluster credentials and dials localhost.
+            self.assertFalse(any(arg.startswith("--request-timeout") for arg in call), call)
 
+    def test_a_watch_is_reopened_after_its_bound(self) -> None:
+        self.start([], timeout_seconds=1)
+        self.wait_for(lambda: sum(1 for call in self.calls() if "--watch" in call and call[1] == "pods") >= 2)
 
 if __name__ == "__main__":
     unittest.main()

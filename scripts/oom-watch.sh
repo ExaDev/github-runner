@@ -53,7 +53,8 @@ KILL_LINES='select(.type == "ADDED" or .type == "MODIFIED" or .type == "DELETED"
 watch() {
   local resource="$1" filter="$2"
   shift 2
-  kubectl get "$resource" -A "$@" --watch --output-watch-events -o json --request-timeout="${timeout_seconds}s" \
+  # Bounded by timeout, not --request-timeout: given that flag kubectl no longer takes its in-cluster credentials and dials localhost.
+  timeout "$timeout_seconds" kubectl get "$resource" -A "$@" --watch --output-watch-events -o json \
     | jq --unbuffered -c "$filter"
 }
 
