@@ -101,8 +101,9 @@ take() {
 flush() {
   [ -s "$work/pending" ] || return 0
   kubectl get configmap "$configmap" -n "$namespace" -o jsonpath='{.data.records}' > "$work/stored" || return 1
-  jq -c --slurpfile new "$work/pending" --argjson max "$max_records" \
-    '(. // []) as $old | ($old + $new | unique_by(.key) | sort_by(.at) | .[-$max:]) as $merged
+  # Slurped, so that an emptied record reads as no entries rather than as no input, which would drop the queued kills unsaid.
+  jq -sc --slurpfile new "$work/pending" --argjson max "$max_records" \
+    '(.[0] // []) as $old | ($old + $new | unique_by(.key) | sort_by(.at) | .[-$max:]) as $merged
      | {records: $merged, added: [$merged[] | select(.key as $k | $old | all(.key != $k))]}' "$work/stored" > "$work/merged" || return 1
   if [ "$(jq '.added | length' "$work/merged")" -gt 0 ]; then
     jq '{data: {records: (.records | tojson)}}' "$work/merged" > "$work/patch"
