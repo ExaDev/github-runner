@@ -12,6 +12,7 @@
         installation_id: "{{ github_runner_macos_tart_runner_installation_id }}"
         private_key: "{{ github_runner_macos_tart_runner_private_key }}"
         label: "{{ github_runner_macos_tart_runner_label }}"
+        extra_labels: "{{ github_runner_macos_tart_runner_extra_labels }}"
         runner_group_id: "{{ github_runner_macos_tart_runner_runner_group_id }}"
         slots: "{{ github_runner_macos_tart_runner_slots }}"
         cpu: "{{ github_runner_macos_tart_runner_cpu }}"
@@ -37,6 +38,7 @@
       app_id: ""
       installation_id: ""
       label: ""
+      extra_labels: []
       runner_group_id: 1
       slots: 1
       cpu: "{{ github_runner_macos_tart_runner_cpu }}"
@@ -81,8 +83,9 @@
       - github_runner_macos_tart_runner_checked.state == 'absent' or github_runner_macos_tart_runner_checked.installation_id | string is regex('^[0-9]+$')
       - github_runner_macos_tart_runner_checked.state == 'absent' or github_runner_macos_tart_runner_checked.private_key | length > 0
       - github_runner_macos_tart_runner_checked.state == 'absent' or github_runner_macos_tart_runner_checked.label is regex('^[A-Za-z0-9_.-]+$')
+      - github_runner_macos_tart_runner_checked.extra_labels | reject('regex', '^[A-Za-z0-9_.-]+$') | list | length == 0
       - github_runner_macos_tart_runner_checked.state == 'absent' or github_runner_macos_tart_runner_checked.vm_prefix is regex('^[A-Za-z0-9_.-]+$')
-    fail_msg: "Tart runner instance {{ github_runner_macos_tart_runner_checked.name }} needs a lower-case name, an organisation, App credentials, a safe label and at least one slot."
+    fail_msg: "Tart runner instance {{ github_runner_macos_tart_runner_checked.name }} needs a lower-case name, an organisation, App credentials, safe labels and at least one slot."
     quiet: true
   vars:
     github_runner_macos_tart_runner_checked: "{{ github_runner_macos_tart_runner_resolved[item] }}"
