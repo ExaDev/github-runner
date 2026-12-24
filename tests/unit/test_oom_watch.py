@@ -205,6 +205,10 @@ class OomWatchTest(unittest.TestCase):
         pods = [pod(f"p{i}", containers=[status(state=terminated(finished=f"2026-01-01T10:00:0{i}Z"))]) for i in range(4)]
         self.assertEqual([r["pod"] for r in self.watch(pods, OOM_WATCH_MAX_RECORDS="2")], ["p2", "p3"])
 
+    def test_a_record_emptied_by_hand_still_takes_kills(self) -> None:
+        self.store.write_text("")
+        self.assertEqual(len(self.watch([pod(containers=[status(state=terminated())])])), 1, self.result.stderr)
+
     def test_a_failed_write_is_retried(self) -> None:
         records = self.watch([pod(containers=[status(state=terminated())])], patch_fails=1)
         self.assertEqual(len(records), 1, self.result.stderr)
