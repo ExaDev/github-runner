@@ -1,3 +1,9 @@
+## [4.12.1](https://github.com/ExaDev/github-runner/compare/v4.12.0...v4.12.1) (2026-12-24)
+
+### Tests
+
+* wait for etcd peer streams before reading the live cluster ([7cf55c6](https://github.com/ExaDev/github-runner/commit/7cf55c60e4da81d7be4991b71160b052d66e9897))
+
 ## [4.12.0](https://github.com/ExaDev/github-runner/compare/v4.11.1...v4.12.0) (2026-12-24)
 
 ### Features
