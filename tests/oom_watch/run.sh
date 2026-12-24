@@ -1,23 +1,28 @@
 #!/usr/bin/env bash
-# Checks scripts/oom-watch.sh against a real kubelet and kubectl, which the unit tests stand in for: in a throwaway kind cluster it runs a pod labelled as a runner pod until the kernel kills it at its memory limit, and requires the kill, with its job and limit, in the record ConfigMap. Needs docker, kind, kubectl and jq.
+# Checks scripts/oom-watch.sh against a real kubelet and kubectl, which the unit tests stand in for: in a throwaway kind cluster it runs the watcher from the heartbeat image under the memory limit the role gives it, runs a pod labelled as a runner pod until the kernel kills it at its own limit, and requires the kill, with its job and limit, in the record ConfigMap, and the watcher still running. What the ServiceAccount is granted is held by tests/unit/test_oom_watch_role.py, not here. Needs docker, kind, kubectl and jq.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cluster=oom-watch-test
 platform=platform
 runners=arc-runners-example
+image=oom-watch-test:local
 work="$(mktemp -d)"
 export KUBECONFIG="$work/kubeconfig"
-watcher=""
 
 cleanup() {
-  [ -z "$watcher" ] || kill "$watcher" 2>/dev/null || true
   kind delete cluster --name "$cluster" >/dev/null 2>&1 || true
   rm -rf "$work"
 }
 trap cleanup EXIT
 
+# The role's own figure, so that a limit too low for the watcher fails here.
+limit="$(sed -n '/- name: oom-watch$/,/^  vars:/p' "$root/roles/github_runner_arc/tasks/install_platform.yml" | sed -n '/limits:/,$p' | sed -n 's/.*memory: "\(.*\)"/\1/p')"
+[ -n "$limit" ] || { echo "could not read the oom-watch memory limit from the role" >&2; exit 1; }
+
+docker build -q -t "$image" -f "$root/heartbeat/Dockerfile" "$root"
 kind create cluster --name "$cluster" --wait 120s
+kind load docker-image "$image" --name "$cluster"
 kubectl create namespace "$platform"
 kubectl create namespace "$runners"
 kubectl create configmap oom-kills -n "$platform" --from-literal=records='[]'
@@ -40,8 +45,24 @@ spec:
 CRD
 kubectl wait --for=condition=Established crd/ephemeralrunners.actions.github.com --timeout=60s
 
-OOM_WATCH_NAMESPACE="$platform" "$root/scripts/oom-watch.sh" > "$work/watch.log" 2>&1 &
-watcher=$!
+kubectl create serviceaccount oom-watch -n "$platform"
+kubectl create clusterrolebinding oom-watch --clusterrole=cluster-admin --serviceaccount="$platform:oom-watch"
+kubectl apply -n "$platform" -f - <<MANIFEST
+apiVersion: v1
+kind: Pod
+metadata: {name: oom-watch}
+spec:
+  serviceAccountName: oom-watch
+  containers:
+    - name: oom-watch
+      image: $image
+      imagePullPolicy: Never
+      command: ["/app/scripts/oom-watch.sh"]
+      env: [{name: OOM_WATCH_NAMESPACE, value: $platform}]
+      resources:
+        limits: {memory: $limit}
+MANIFEST
+kubectl wait --for=condition=Ready pod/oom-watch -n "$platform" --timeout=120s
 
 kubectl apply -n "$runners" -f - <<'MANIFESTS'
 apiVersion: actions.github.com/v1alpha1
@@ -75,8 +96,13 @@ done
 if ! jq -e --arg set "$runners/runners-example" \
   'length == 1 and .[0].cause == "OOMKilled" and .[0].scale_set == $set and .[0].limit == "32Mi" and .[0].repository == "example-org/example-repo" and .[0].job == "build"' <<< "$records"; then
   echo "expected one OOMKilled record, got: ${records}" >&2
-  cat "$work/watch.log" >&2
+  kubectl logs oom-watch -n "$platform" >&2 || true
   kubectl get pod -n "$runners" -o yaml >&2 || true
   exit 1
 fi
 echo "recorded: ${records}"
+
+restarts="$(kubectl get pod oom-watch -n "$platform" -o jsonpath='{.status.containerStatuses[0].restartCount}')"
+[ "$restarts" = 0 ] || { echo "the watcher restarted ${restarts} time(s)" >&2; kubectl describe pod oom-watch -n "$platform" >&2; exit 1; }
+echo "watcher peak memory, in bytes, under a limit of ${limit}: $(kubectl exec oom-watch -n "$platform" -- cat /sys/fs/cgroup/memory.peak)"
+kubectl delete pod oom-watch -n "$platform" --timeout=15s
