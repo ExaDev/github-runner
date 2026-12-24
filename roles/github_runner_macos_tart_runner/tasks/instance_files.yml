@@ -1,0 +1,23 @@
+---
+# Included once per present instance, with the role's per-supervisor variables set to that instance's.
+- name: Install the App key for the supervisor
+  ansible.builtin.copy:
+    content: "{{ github_runner_macos_tart_runner_instance.private_key }}"
+    dest: "{{ github_runner_macos_tart_runner_root }}/app-key.pem"
+    mode: "0400"
+  no_log: true
+  register: github_runner_macos_tart_runner_key_file
+
+- name: Install the supervisor settings
+  ansible.builtin.template:
+    src: supervisor.json.j2
+    dest: "{{ github_runner_macos_tart_runner_root }}/supervisor.json"
+    mode: "0400"
+  register: github_runner_macos_tart_runner_settings_file
+
+- name: Record that the supervisor must restart for its new key or settings
+  ansible.builtin.file:
+    path: "{{ github_runner_macos_tart_runner_root }}/restart.pending"
+    state: touch
+    mode: "0600"
+  when: github_runner_macos_tart_runner_key_file is changed or github_runner_macos_tart_runner_settings_file is changed

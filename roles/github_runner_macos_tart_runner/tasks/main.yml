@@ -12,20 +12,28 @@
   ansible.builtin.meta: end_role
   when: ansible_facts['system'] != 'Darwin'
 
+# Additional instances' agents are named after the role's own, so those installed earlier are found even when the inventory no longer lists them.
+- name: Find the installed launch agents of additional instances
+  ansible.builtin.find:
+    paths: "{{ github_runner_macos_tart_runner_plist | dirname }}"
+    patterns: "{{ github_runner_macos_tart_runner_launchd_label }}.*.plist"
+  register: github_runner_macos_tart_runner_installed_agents
+
 - name: Stop and remove a disabled Tart runner supervisor
   when: not (github_runner_macos_tart_runner_enabled | bool)
   block:
-    # Stopping the supervisor stops and deletes the VMs it owns, and a just-in-time registration disappears with its VM, so nothing else needs deregistering.
+    # Stopping a supervisor stops and deletes the VMs it owns, and a just-in-time registration disappears with its VM, so nothing else needs deregistering.
     - name: Stop a disabled Tart runner supervisor
-      ansible.builtin.command:
-        argv: [launchctl, bootout, "gui/{{ ansible_facts['user_uid'] }}/{{ github_runner_macos_tart_runner_launchd_label }}"]
-      failed_when: false
-      changed_when: false
+      ansible.builtin.include_tasks: stop_supervisors.yml
+      vars:
+        github_runner_macos_tart_runner_stop_labels: >-
+          {{ [github_runner_macos_tart_runner_launchd_label] + (github_runner_macos_tart_runner_installed_agents.files | map(attribute='path') | map('basename') | map('regex_replace', '\\.plist$', '') | list) }}
 
-    - name: Remove the disabled supervisor's launch agent
+    - name: Remove the disabled supervisors' launch agents
       ansible.builtin.file:
-        path: "{{ github_runner_macos_tart_runner_plist }}"
+        path: "{{ item }}"
         state: absent
+      loop: "{{ [github_runner_macos_tart_runner_plist] + (github_runner_macos_tart_runner_installed_agents.files | map(attribute='path') | list) }}"
 
 - name: Configure the enabled Tart runner
   when: github_runner_macos_tart_runner_enabled | bool
@@ -70,6 +78,40 @@
           The Tart runner needs an Apple Silicon host, one or two slots (the macOS guest limit), an organisation, App credentials, a safe label and VM prefix, and a base image pinned by digest.
         quiet: true
       no_log: true
+
+    - name: Read the additional instances' App keys from 1Password
+      delegate_to: localhost
+      ansible.builtin.command:
+        argv:
+          - "{{ (role_path ~ '/../github_runner_secrets_onepassword/files/op-over-ssh.sh') if item.op_ssh_host | default(github_runner_macos_tart_runner_op_ssh_host) | length > 0 else 'op' }}"
+          - read
+          - "{{ item.private_key_op_reference }}"
+      environment: >-
+        {{ {'OP_SSH_HOST': item.op_ssh_host | default(github_runner_macos_tart_runner_op_ssh_host), 'OP_ACCOUNT': item.op_ssh_account | default(github_runner_macos_tart_runner_op_ssh_account)} if item.op_ssh_host | default(github_runner_macos_tart_runner_op_ssh_host) | length > 0 else {} }}
+      loop: "{{ github_runner_macos_tart_runner_instances }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: github_runner_macos_tart_runner_instance_keys
+      changed_when: false
+      check_mode: false
+      no_log: true
+      when:
+        - item.state | default('present') == 'present'
+        - item.private_key | default('') | length == 0
+        - item.private_key_op_reference | default('') | length > 0
+
+    - name: Resolve the Tart runner instances
+      ansible.builtin.include_tasks: resolve_instances.yml
+
+    # An agent the inventory no longer lists would keep running uncounted against the guest limit.
+    - name: Require every installed instance to be listed
+      ansible.builtin.assert:
+        that: item.path in (github_runner_macos_tart_runner_resolved | map(attribute='plist') | list)
+        fail_msg: "{{ item.path }} belongs to an instance the inventory no longer lists; list it with `state: absent` to remove it."
+        quiet: true
+      loop: "{{ github_runner_macos_tart_runner_installed_agents.files }}"
+      loop_control:
+        label: "{{ item.path }}"
 
     # Homebrew refuses to install a formula while the Command Line Tools are older than the macOS release requires, and a Mac that took a macOS update can be in that state with no Tools update applied. The first failure that says so is answered by installing the Tools update Software Update lists, which needs no restart, and then installing Tart again.
     - name: Install Tart
@@ -155,6 +197,33 @@
         - "{{ github_runner_macos_tart_runner_tart_home }}"
         - "{{ github_runner_macos_tart_runner_plist | dirname }}"
 
+    - name: Create each additional instance's working directory
+      ansible.builtin.file:
+        path: "{{ github_runner_macos_tart_runner_resolved[item].root }}"
+        state: directory
+        mode: "0700"
+      loop: "{{ range(1, github_runner_macos_tart_runner_resolved | length) | list }}"
+      when: github_runner_macos_tart_runner_resolved[item].state == 'present'
+
+    # The inventory's way to remove an instance: its agent is stopped once idle, and its agent and key are removed. Removed before anything is started, so its slots are free.
+    - name: Stop the absent instances' supervisors
+      ansible.builtin.include_tasks: stop_supervisors.yml
+      vars:
+        github_runner_macos_tart_runner_stop_labels: "{{ github_runner_macos_tart_runner_resolved | selectattr('state', 'equalto', 'absent') | map(attribute='launchd_label') | list }}"
+      when: github_runner_macos_tart_runner_resolved | selectattr('state', 'equalto', 'absent') | list | length > 0
+
+    - name: Remove the absent instances' launch agents and keys
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: >-
+        {{ (github_runner_macos_tart_runner_absent | map(attribute='plist') | list)
+        + (github_runner_macos_tart_runner_absent | map(attribute='root') | map('regex_replace', '$', '/app-key.pem') | list)
+        + (github_runner_macos_tart_runner_absent | map(attribute='root') | map('regex_replace', '$', '/restart.pending') | list) }}
+      vars:
+        github_runner_macos_tart_runner_absent: "{{ github_runner_macos_tart_runner_resolved | selectattr('state', 'equalto', 'absent') | list }}"
+      no_log: true
+
     # The programs are root's, outside the user's own directory, so a compromised supervisor cannot rewrite the code launchd starts next.
     - name: Install the supervisor programs
       become: true
@@ -173,30 +242,51 @@
           dest: generate_app_jwt.py
       loop_control:
         label: "{{ item.dest }}"
-      notify: Restart Tart runner supervisor
+      register: github_runner_macos_tart_runner_programs
 
-    - name: Install the App key for the supervisor
-      ansible.builtin.copy:
-        content: "{{ github_runner_macos_tart_runner_private_key }}"
-        dest: "{{ github_runner_macos_tart_runner_root }}/app-key.pem"
-        mode: "0400"
-      no_log: true
-      notify: Restart Tart runner supervisor
+    - name: Record that every supervisor must restart for new programs
+      ansible.builtin.file:
+        path: "{{ github_runner_macos_tart_runner_resolved[item].root }}/restart.pending"
+        state: touch
+        mode: "0600"
+      loop: "{{ range(github_runner_macos_tart_runner_resolved | length) | list }}"
+      when:
+        - github_runner_macos_tart_runner_programs is changed
+        - github_runner_macos_tart_runner_resolved[item].state == 'present'
 
-    - name: Install the supervisor settings
-      ansible.builtin.template:
-        src: supervisor.json.j2
-        dest: "{{ github_runner_macos_tart_runner_root }}/supervisor.json"
-        mode: "0400"
-      notify: Restart Tart runner supervisor
+    - name: Install each supervisor's key and settings
+      ansible.builtin.include_tasks: instance_files.yml
+      vars:
+        github_runner_macos_tart_runner_instance: "{{ github_runner_macos_tart_runner_resolved[github_runner_macos_tart_runner_index] }}"
+        github_runner_macos_tart_runner_organization: "{{ github_runner_macos_tart_runner_instance.organization }}"
+        github_runner_macos_tart_runner_repository: "{{ github_runner_macos_tart_runner_instance.repository }}"
+        github_runner_macos_tart_runner_app_id: "{{ github_runner_macos_tart_runner_instance.app_id }}"
+        github_runner_macos_tart_runner_installation_id: "{{ github_runner_macos_tart_runner_instance.installation_id }}"
+        github_runner_macos_tart_runner_label: "{{ github_runner_macos_tart_runner_instance.label }}"
+        github_runner_macos_tart_runner_runner_group_id: "{{ github_runner_macos_tart_runner_instance.runner_group_id }}"
+        github_runner_macos_tart_runner_slots: "{{ github_runner_macos_tart_runner_instance.slots }}"
+        github_runner_macos_tart_runner_cpu: "{{ github_runner_macos_tart_runner_instance.cpu }}"
+        github_runner_macos_tart_runner_memory_mb: "{{ github_runner_macos_tart_runner_instance.memory_mb }}"
+        github_runner_macos_tart_runner_disk_gb: "{{ github_runner_macos_tart_runner_instance.disk_gb }}"
+        github_runner_macos_tart_runner_job_timeout_seconds: "{{ github_runner_macos_tart_runner_instance.job_timeout_seconds }}"
+        github_runner_macos_tart_runner_root: "{{ github_runner_macos_tart_runner_instance.root }}"
+        github_runner_macos_tart_runner_vm_prefix: "{{ github_runner_macos_tart_runner_instance.vm_prefix }}"
+        github_runner_macos_tart_runner_launchd_label: "{{ github_runner_macos_tart_runner_instance.launchd_label }}"
+        github_runner_macos_tart_runner_plist: "{{ github_runner_macos_tart_runner_instance.plist }}"
+        github_runner_macos_tart_runner_tart_home: "{{ github_runner_macos_tart_runner_shared_tart_home }}"
+      loop: "{{ range(github_runner_macos_tart_runner_resolved | length) | list }}"
+      loop_control:
+        loop_var: github_runner_macos_tart_runner_index
+      when: github_runner_macos_tart_runner_resolved[github_runner_macos_tart_runner_index].state == 'present'
 
     # The template is built from these inputs only, so a change to any of them is a request for a new template, and the fingerprint file is how the next run tells.
-    - name: Record what the template is built from
+    - name: Check whether the template's inputs changed
       ansible.builtin.copy:
         content: "{{ [github_runner_macos_tart_runner_base_image, github_runner_macos_tart_runner_runner_version, github_runner_macos_tart_runner_runner_sha256, github_runner_macos_tart_runner_template_commands] | to_json | hash('sha256') }}\n"
         dest: "{{ github_runner_macos_tart_runner_root }}/template.inputs"
         mode: "0600"
-      register: github_runner_macos_tart_runner_template_inputs
+      check_mode: true
+      register: github_runner_macos_tart_runner_template_inputs_check
 
     - name: List the host's local Tart VMs
       ansible.builtin.command:
@@ -207,6 +297,37 @@
       changed_when: false
       check_mode: false
       when: not ansible_check_mode
+
+    # A build boots a third guest beside two supervisors' VMs, and a new template is followed by a restart, so every supervisor is stopped first, once idle.
+    - name: Stop every supervisor before the template is built
+      ansible.builtin.include_tasks: stop_supervisors.yml
+      vars:
+        github_runner_macos_tart_runner_stop_labels: "{{ github_runner_macos_tart_runner_resolved | selectattr('state', 'equalto', 'present') | map(attribute='launchd_label') | list }}"
+      when:
+        - not ansible_check_mode
+        - >-
+          github_runner_macos_tart_runner_template_inputs_check is changed
+          or github_runner_macos_tart_runner_template_name not in (github_runner_macos_tart_runner_local_vms.stdout | from_json | map(attribute='Name') | list)
+
+    - name: Record that every supervisor must start again after the build
+      ansible.builtin.file:
+        path: "{{ github_runner_macos_tart_runner_resolved[item].root }}/restart.pending"
+        state: touch
+        mode: "0600"
+      loop: "{{ range(github_runner_macos_tart_runner_resolved | length) | list }}"
+      when:
+        - not ansible_check_mode
+        - github_runner_macos_tart_runner_resolved[item].state == 'present'
+        - >-
+          github_runner_macos_tart_runner_template_inputs_check is changed
+          or github_runner_macos_tart_runner_template_name not in (github_runner_macos_tart_runner_local_vms.stdout | from_json | map(attribute='Name') | list)
+
+    - name: Record what the template is built from
+      ansible.builtin.copy:
+        content: "{{ [github_runner_macos_tart_runner_base_image, github_runner_macos_tart_runner_runner_version, github_runner_macos_tart_runner_runner_sha256, github_runner_macos_tart_runner_template_commands] | to_json | hash('sha256') }}\n"
+        dest: "{{ github_runner_macos_tart_runner_root }}/template.inputs"
+        mode: "0600"
+      register: github_runner_macos_tart_runner_template_inputs
 
     - name: Delete a template built from other inputs
       ansible.builtin.command:
@@ -240,12 +361,28 @@
         - >-
           github_runner_macos_tart_runner_template_inputs is changed
           or github_runner_macos_tart_runner_template_name not in (github_runner_macos_tart_runner_local_vms.stdout | from_json | map(attribute='Name') | list)
-      notify: Restart Tart runner supervisor
 
-    - name: Install the supervisor launch agent
-      ansible.builtin.template:
-        src: supervisor.plist.j2
-        dest: "{{ github_runner_macos_tart_runner_plist }}"
-        mode: "0644"
-        validate: plutil -lint %s
-      notify: Restart Tart runner supervisor
+    - name: Install each launch agent and restart its supervisor when it must
+      ansible.builtin.include_tasks: instance_agent.yml
+      vars:
+        github_runner_macos_tart_runner_instance: "{{ github_runner_macos_tart_runner_resolved[github_runner_macos_tart_runner_index] }}"
+        github_runner_macos_tart_runner_organization: "{{ github_runner_macos_tart_runner_instance.organization }}"
+        github_runner_macos_tart_runner_repository: "{{ github_runner_macos_tart_runner_instance.repository }}"
+        github_runner_macos_tart_runner_app_id: "{{ github_runner_macos_tart_runner_instance.app_id }}"
+        github_runner_macos_tart_runner_installation_id: "{{ github_runner_macos_tart_runner_instance.installation_id }}"
+        github_runner_macos_tart_runner_label: "{{ github_runner_macos_tart_runner_instance.label }}"
+        github_runner_macos_tart_runner_runner_group_id: "{{ github_runner_macos_tart_runner_instance.runner_group_id }}"
+        github_runner_macos_tart_runner_slots: "{{ github_runner_macos_tart_runner_instance.slots }}"
+        github_runner_macos_tart_runner_cpu: "{{ github_runner_macos_tart_runner_instance.cpu }}"
+        github_runner_macos_tart_runner_memory_mb: "{{ github_runner_macos_tart_runner_instance.memory_mb }}"
+        github_runner_macos_tart_runner_disk_gb: "{{ github_runner_macos_tart_runner_instance.disk_gb }}"
+        github_runner_macos_tart_runner_job_timeout_seconds: "{{ github_runner_macos_tart_runner_instance.job_timeout_seconds }}"
+        github_runner_macos_tart_runner_root: "{{ github_runner_macos_tart_runner_instance.root }}"
+        github_runner_macos_tart_runner_vm_prefix: "{{ github_runner_macos_tart_runner_instance.vm_prefix }}"
+        github_runner_macos_tart_runner_launchd_label: "{{ github_runner_macos_tart_runner_instance.launchd_label }}"
+        github_runner_macos_tart_runner_plist: "{{ github_runner_macos_tart_runner_instance.plist }}"
+        github_runner_macos_tart_runner_tart_home: "{{ github_runner_macos_tart_runner_shared_tart_home }}"
+      loop: "{{ range(github_runner_macos_tart_runner_resolved | length) | list }}"
+      loop_control:
+        loop_var: github_runner_macos_tart_runner_index
+      when: github_runner_macos_tart_runner_resolved[github_runner_macos_tart_runner_index].state == 'present'

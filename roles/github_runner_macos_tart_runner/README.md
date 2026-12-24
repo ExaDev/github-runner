@@ -25,9 +25,36 @@ The playbook runs on the hosts named by `github_runner_macos_tart_runner_hosts`,
 
 A workflow job then selects the VM with `runs-on: exadev-macos-vm` (the label is `github_runner_macos_tart_runner_label`). Each runner is also registered with `self-hosted`, `macOS` and `ARM64`, so a job written for a bare macOS runner, such as `runs-on: [self-hosted, macOS, <label>]`, selects it unchanged. The custom label is what separates these runners from any other macOS runner of the repository, including those of `github_runner_macos_actions_runner`, which carry `self-hosted` and `macOS` too: a job that lists only those two can land on either kind, so give a job the custom label to reach the VM and use the same label on both kinds to move a job between them. The supervisor logs to `supervisor.stderr.log` in `github_runner_macos_tart_runner_root`.
 
+## A second instance on one host
+
+`github_runner_macos_tart_runner_instances` adds supervisors beside the role's own, for example to serve a second organisation while the first keeps its repository. The role's own settings stay as they are, and a host that does not set the list behaves as before.
+
+```yaml
+github_runner_macos_tart_runner_instances:
+  - name: second # lower-case letters, digits and hyphens
+    organization: other-org
+    repository: "" # empty: register at the organisation
+    app_id: "234567"
+    installation_id: "8765432"
+    private_key_op_reference: op://vault/item/private-key # or private_key
+    label: other-macos-vm
+    cpu: 4 # optional, default the role's
+    memory_mb: 8192 # optional, default the role's
+```
+
+The other keys an entry takes are `state`, `slots` (default 1), `disk_gb`, `job_timeout_seconds`, `runner_group_id` (default 1), `op_ssh_host` and `op_ssh_account`. Everything that identifies the supervisor comes from the name: its state directory and logs are `<root>-<name>`, its launchd label `<launchd_label>.<name>`, and its VM prefix the role's prefix with `_<name>` before the final hyphen. GitHub may refuse a long runner name, so keep the name short.
+
+The slots of the role's own supervisor and of every present instance add up to at most two, so a host with an instance has `github_runner_macos_tart_runner_slots: 1`. All of them share the programs, the Tart home, the base image and the one template, so an instance cannot have its own template commands: put what any instance's jobs need in `github_runner_macos_tart_runner_template_commands`. An instance adds no image or template to the disk, only what its running VM writes into its copy-on-write clone, up to `disk_gb`, which is freed when the VM is deleted.
+
+To remove an instance, keep its entry and set `state: absent`. The role then stops it, and removes its launch agent and key; the state directory and logs remain. A run fails if it finds an instance's agent that the list no longer names.
+
+## Changing a running host
+
+Stopping a supervisor stops its VMs, so the role stops one only while none of its VMs has a job. It freezes the supervisor and each guest's runner listener, asks each guest for a job's worker process, and stops nothing if any has one or cannot answer. It asks every `github_runner_macos_tart_runner_drain_interval_seconds` for `github_runner_macos_tart_runner_drain_timeout_seconds`, then fails. A restart that is owed stays recorded in `restart.pending` in the state directory, and a later run makes it. The same applies to disabling the role, removing an instance and building a new template, which stops every supervisor first.
+
 ## How a job runs
 
-A launchd agent in the connecting user's login session starts `supervisor.py`, which keeps up to `github_runner_macos_tart_runner_slots` VMs cycling. Each cycle:
+A launchd agent in the connecting user's login session, one per instance, starts `supervisor.py`, which keeps up to `github_runner_macos_tart_runner_slots` VMs cycling. Each cycle:
 
 1. registers a single-use runner for the repository or organisation through GitHub's just-in-time runner endpoint, using a GitHub App installation token;
 2. clones the local template VM to a fresh VM named with `github_runner_macos_tart_runner_vm_prefix` and 32 hexadecimal digits, sets its CPU, memory and disk, and boots it headless on an isolated network;
