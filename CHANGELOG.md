@@ -1,3 +1,9 @@
+## [4.12.2](https://github.com/ExaDev/github-runner/compare/v4.12.1...v4.12.2) (2026-12-24)
+
+### Bug Fixes
+
+* **deps:** patch cross-spawn and es-toolkit in the release tooling ([f345ef5](https://github.com/ExaDev/github-runner/commit/f345ef5b64bdb31090ef6f8e4a9136b61ee0bcf1))
+
 ## [4.12.1](https://github.com/ExaDev/github-runner/compare/v4.12.0...v4.12.1) (2026-12-24)
 
 ### Tests
