@@ -1,3 +1,11 @@
+## [4.8.1](https://github.com/ExaDev/github-runner/compare/v4.8.0...v4.8.1) (2026-12-24)
+
+### Bug Fixes
+
+* **autoscaler:** count each pooled set at its own request in the ceiling ([1001936](https://github.com/ExaDev/github-runner/commit/10019360b0d4a650fe37a11a5e9408a83f5b5ef4))
+* **autoscaler:** keep a quiet set from being raised past a waiting one ([e6a7d83](https://github.com/ExaDev/github-runner/commit/e6a7d8319d150eb6aca94dd615416e5fe40e4abd))
+* **autoscaler:** let a fail-safe lower before the slot rule is worked out ([d1f71ba](https://github.com/ExaDev/github-runner/commit/d1f71ba2a901a313bd77f8f081b8942fec4acbb0))
+
 ## [4.8.0](https://github.com/ExaDev/github-runner/compare/v4.7.0...v4.8.0) (2026-12-24)
 
 ### Features
