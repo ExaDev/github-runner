@@ -1,0 +1,89 @@
+---
+# Builds github_runner_macos_tart_runner_resolved, the role's own supervisor followed by the additional instances, each with every setting concrete, and checks them. It changes nothing on the host.
+- name: Start the list of Tart runner instances with the role's own settings
+  ansible.builtin.set_fact:
+    github_runner_macos_tart_runner_shared_tart_home: "{{ github_runner_macos_tart_runner_tart_home }}"
+    github_runner_macos_tart_runner_resolved:
+      - name: ""
+        state: present
+        organization: "{{ github_runner_macos_tart_runner_organization }}"
+        repository: "{{ github_runner_macos_tart_runner_repository }}"
+        app_id: "{{ github_runner_macos_tart_runner_app_id }}"
+        installation_id: "{{ github_runner_macos_tart_runner_installation_id }}"
+        private_key: "{{ github_runner_macos_tart_runner_private_key }}"
+        label: "{{ github_runner_macos_tart_runner_label }}"
+        runner_group_id: "{{ github_runner_macos_tart_runner_runner_group_id }}"
+        slots: "{{ github_runner_macos_tart_runner_slots }}"
+        cpu: "{{ github_runner_macos_tart_runner_cpu }}"
+        memory_mb: "{{ github_runner_macos_tart_runner_memory_mb }}"
+        disk_gb: "{{ github_runner_macos_tart_runner_disk_gb }}"
+        job_timeout_seconds: "{{ github_runner_macos_tart_runner_job_timeout_seconds }}"
+        root: "{{ github_runner_macos_tart_runner_root }}"
+        vm_prefix: "{{ github_runner_macos_tart_runner_vm_prefix }}"
+        launchd_label: "{{ github_runner_macos_tart_runner_launchd_label }}"
+        plist: "{{ github_runner_macos_tart_runner_plist }}"
+  no_log: true
+
+# The underscore keeps an instance's VM prefix apart from another host's, unless an inventory host is named with it, which is checked below.
+- name: Add each additional instance to the list
+  ansible.builtin.set_fact:
+    github_runner_macos_tart_runner_resolved: >-
+      {{ github_runner_macos_tart_runner_resolved + [github_runner_macos_tart_runner_instance_defaults | combine(item) | combine(github_runner_macos_tart_runner_instance_derived)] }}
+  vars:
+    github_runner_macos_tart_runner_instance_defaults:
+      state: present
+      organization: ""
+      repository: ""
+      app_id: ""
+      installation_id: ""
+      label: ""
+      runner_group_id: 1
+      slots: 1
+      cpu: "{{ github_runner_macos_tart_runner_cpu }}"
+      memory_mb: "{{ github_runner_macos_tart_runner_memory_mb }}"
+      disk_gb: "{{ github_runner_macos_tart_runner_disk_gb }}"
+      job_timeout_seconds: "{{ github_runner_macos_tart_runner_job_timeout_seconds }}"
+    github_runner_macos_tart_runner_instance_derived:
+      private_key: >-
+        {{ item.private_key | default((github_runner_macos_tart_runner_instance_keys.results | default([]))[github_runner_macos_tart_runner_instance_position].stdout | default(''), true) if github_runner_macos_tart_runner_instance_position < (github_runner_macos_tart_runner_instance_keys.results | default([]) | length) else item.private_key | default('') }}
+      root: "{{ github_runner_macos_tart_runner_root }}-{{ item.name }}"
+      vm_prefix: "{{ github_runner_macos_tart_runner_vm_prefix | regex_replace('-$', '') }}_{{ item.name }}-"
+      launchd_label: "{{ github_runner_macos_tart_runner_launchd_label }}.{{ item.name }}"
+      plist: "{{ github_runner_macos_tart_runner_plist | dirname }}/{{ github_runner_macos_tart_runner_launchd_label }}.{{ item.name }}.plist"
+  loop: "{{ github_runner_macos_tart_runner_instances }}"
+  loop_control:
+    index_var: github_runner_macos_tart_runner_instance_position
+    label: "{{ item.name }}"
+  no_log: true
+
+- name: Require distinct instances within the macOS guest limit
+  ansible.builtin.assert:
+    that:
+      - github_runner_macos_tart_runner_resolved | map(attribute='name') | unique | length == github_runner_macos_tart_runner_resolved | length
+      - github_runner_macos_tart_runner_resolved | map(attribute='root') | unique | length == github_runner_macos_tart_runner_resolved | length
+      - github_runner_macos_tart_runner_resolved | map(attribute='vm_prefix') | unique | length == github_runner_macos_tart_runner_resolved | length
+      - github_runner_macos_tart_runner_resolved | map(attribute='launchd_label') | unique | length == github_runner_macos_tart_runner_resolved | length
+      - github_runner_macos_tart_runner_resolved | selectattr('state', 'equalto', 'present') | map(attribute='slots') | map('int') | sum <= 2
+    fail_msg: >-
+      Tart runner instances need distinct names, and the slots of the role's own supervisor and of every present instance add up to at most two, the macOS guests one host can run.
+    quiet: true
+
+# The loop is over positions, so that no item holds a key.
+- name: Require each additional instance's settings
+  ansible.builtin.assert:
+    that:
+      - github_runner_macos_tart_runner_checked.name is regex('^[a-z0-9][a-z0-9-]*$')
+      - github_runner_macos_tart_runner_checked.state in ['present', 'absent']
+      - github_runner_macos_tart_runner_checked.state == 'absent' or github_runner_macos_tart_runner_checked.slots | int >= 1
+      - (inventory_hostname ~ '_' ~ github_runner_macos_tart_runner_checked.name) not in groups.get('all', [])
+      - github_runner_macos_tart_runner_checked.state == 'absent' or github_runner_macos_tart_runner_checked.organization | length > 0
+      - github_runner_macos_tart_runner_checked.state == 'absent' or github_runner_macos_tart_runner_checked.app_id | string is regex('^[0-9]+$')
+      - github_runner_macos_tart_runner_checked.state == 'absent' or github_runner_macos_tart_runner_checked.installation_id | string is regex('^[0-9]+$')
+      - github_runner_macos_tart_runner_checked.state == 'absent' or github_runner_macos_tart_runner_checked.private_key | length > 0
+      - github_runner_macos_tart_runner_checked.state == 'absent' or github_runner_macos_tart_runner_checked.label is regex('^[A-Za-z0-9_.-]+$')
+      - github_runner_macos_tart_runner_checked.state == 'absent' or github_runner_macos_tart_runner_checked.vm_prefix is regex('^[A-Za-z0-9_.-]+$')
+    fail_msg: "Tart runner instance {{ github_runner_macos_tart_runner_checked.name }} needs a lower-case name, an organisation, App credentials, a safe label and at least one slot."
+    quiet: true
+  vars:
+    github_runner_macos_tart_runner_checked: "{{ github_runner_macos_tart_runner_resolved[item] }}"
+  loop: "{{ range(1, github_runner_macos_tart_runner_resolved | length) | list }}"

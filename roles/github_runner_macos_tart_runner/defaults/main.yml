@@ -50,4 +50,9 @@ github_runner_macos_tart_runner_brew_bin: /opt/homebrew/bin/brew
 github_runner_macos_tart_runner_exit_timeout_seconds: 120
 github_runner_macos_tart_runner_launchd_label: io.exadev.tart-runner
 github_runner_macos_tart_runner_plist: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/{{ github_runner_macos_tart_runner_launchd_label }}.plist"
+# Further supervisors on this host, each registering somewhere else: a list of dictionaries with `name` and its own registration (see meta/argument_specs.yml and the README). They share this role's programs, Tart home and template. The slots of this role's own supervisor and of every present instance add up to at most two.
+github_runner_macos_tart_runner_instances: []
+# A supervisor is stopped only while none of its VMs has a job; the role asks every interval and fails after the timeout, leaving it running for a later run.
+github_runner_macos_tart_runner_drain_timeout_seconds: 1800
+github_runner_macos_tart_runner_drain_interval_seconds: 30
 github_runner_macos_tart_runner_path: /opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin:/usr/bin:/bin:/usr/sbin:/sbin
