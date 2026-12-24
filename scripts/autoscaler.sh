@@ -205,13 +205,15 @@ pick_donor() {
     keep=$(( R[i] > MIN_MAX_PER_TARGET ? R[i] : MIN_MAX_PER_TARGET ))
     [ "$(( NEW_MAX[i] - keep ))" -gt 0 ] || continue
     candidates+=("$i")
-    trial=("${NEW_MAX[@]}")
-    trial[i]=$(( trial[i] - 1 ))
-    mixes+=("$(demand "${trial[@]}" | tr ' ' ',')")
   done
   [ "${#candidates[@]}" -gt 0 ] || return 0
   if [ "$only_helpful" = "true" ] && [ "$CEILING_FRESH" = "true" ]; then
-    # The first figure is for NEW_MAX as it is, the rest for one slot fewer on each candidate.
+    for i in "${candidates[@]}"; do
+      trial=("${NEW_MAX[@]}")
+      trial[i]=$(( trial[i] - 1 ))
+      mixes+=("$(demand "${trial[@]}" | tr ' ' ',')")
+    done
+    # The first figure is for NEW_MAX as it is, the rest for one slot fewer on each candidate. Only this branch may ask demand: a fail-safe lowers before what it needs (EXCLUDE_IDLE) is worked out.
     read -ra unplaced <<< "$(unplaced_of "$(demand "${NEW_MAX[@]}" | tr ' ' ',')" "${mixes[@]}")"
   fi
   for n in "${!candidates[@]}"; do
