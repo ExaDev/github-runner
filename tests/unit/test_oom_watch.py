@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "oom-watch.sh"
 NAMESPACE = "arc-runners-a"
@@ -26,6 +28,10 @@ FAKE_KUBECTL = textwrap.dedent(
     store = os.environ["FAKE_CONFIGMAP"]
     with open(os.environ["FAKE_LOG"], "a") as log:
         log.write(json.dumps(args) + "\\n")
+    if state.get("block") and "--watch" in args:
+        for event in state["pod_events" if args[1] == "pods" else "runner_events"]:
+            print(json.dumps(event, indent=4), flush=True)
+        os.execvp("sleep", ["sleep", "600"])
     if args[:2] == ["get", "pods"] and "--watch" in args:
         for event in state["pod_events"]:
             print(json.dumps(event, indent=4))
@@ -108,6 +114,46 @@ class OomWatchTest(unittest.TestCase):
         )
         records: list[dict[str, Any]] = json.loads(self.store.read_text())
         return records
+
+    def start(self, pods: list[dict[str, Any]], runners: list[dict[str, Any]] | None = None) -> subprocess.Popen[str]:
+        """The script as it runs in the pod, with watches that stay open, in a process group of its own so that everything it starts can be cleared up."""
+        state = self.dir / "state.json"
+        state.write_text(json.dumps({"block": True, "pod_events": pods, "runner_events": runners or [], "runners": {}, "patch_fails": 0}))
+        process = subprocess.Popen(
+            ["bash", str(SCRIPT)],
+            env={**os.environ, "PATH": f"{self.dir}{os.pathsep}{os.environ['PATH']}", "FAKE_STATE": str(state), "FAKE_CONFIGMAP": str(self.store), "FAKE_LOG": str(self.dir / "log")},
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            start_new_session=True,
+        )
+
+        def clear() -> None:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+
+        self.addCleanup(clear)
+        return process
+
+    def wait_for(self, condition: Callable[[], bool]) -> None:
+        deadline = time.monotonic() + 20
+        while not condition():
+            self.assertLess(time.monotonic(), deadline, "timed out")
+            time.sleep(0.1)
+
+    def test_stops_when_its_pod_is_told_to(self) -> None:
+        process = self.start([pod(containers=[status(state=terminated())])])
+        self.wait_for(lambda: self.store.read_text() != "[]")
+        process.send_signal(signal.SIGTERM)
+        self.assertEqual(process.wait(timeout=10), 0)
+
+    def test_exits_when_it_can_no_longer_take_events_so_the_container_restarts(self) -> None:
+        # A runner name with a slash cannot be kept as a file, which stands for any failure while taking an event.
+        process = self.start([], [runner(name="a/b")])
+        self.assertNotEqual(process.wait(timeout=20), 0)
 
     def test_records_an_oom_killed_runner_with_its_job_and_limit(self) -> None:
         [record] = self.watch([pod(containers=[status(state=terminated())])], [runner()])

@@ -150,4 +150,8 @@ consume() {
   [ ! -s "$work/pending" ]
 }
 
-events | consume
+# Two jobs joined by a named pipe, not a pipeline: bash waits for the whole of a pipeline, and puts a trap off until a foreground one ends. So the script ends as soon as it is told to, and ends with consume, for the container to restart, rather than the watches running on with nothing taking their lines.
+mkfifo "$work/lines"
+events > "$work/lines" &
+consume < "$work/lines" &
+wait "$!"
