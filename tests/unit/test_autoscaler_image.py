@@ -24,7 +24,21 @@ def scripts_run_from_the_image() -> set[str]:
             text = path.read_text()
             if "role_controller_image" not in text:
                 found.update(re.findall(r"/app/scripts/([A-Za-z0-9._-]+\.sh)", text))
-    return found
+    return found - scripts_run_from_the_heartbeat_image()
+
+
+def scripts_run_from_the_heartbeat_image() -> set[str]:
+    """The names of the scripts under /app/scripts that a container of the heartbeat image is given as its command."""
+    tasks = yaml.safe_load((ROLE / "tasks" / "install_platform.yml").read_text())
+    containers = [
+        container
+        for task in tasks
+        for definition in [task.get("kubernetes.core.k8s", {}).get("definition")]
+        if isinstance(definition, dict) and definition.get("kind") == "Deployment"
+        for container in definition["spec"]["template"]["spec"]["containers"]
+        if "heartbeat_image" in container["image"]
+    ]
+    return {argument.removeprefix("/app/scripts/") for container in containers for argument in container.get("command", [])}
 
 
 class ImageContentsTest(unittest.TestCase):
@@ -57,6 +71,17 @@ class ImageContentsTest(unittest.TestCase):
                 self.assertIn(f"COPY scripts/{script} /app/scripts/{script}", dockerfile)
                 chmod = re.search(r"RUN chmod \+x ([^\n]+)", dockerfile)
                 assert chmod is not None
+                self.assertIn(f"/app/scripts/{script}", chmod.group(1).split())
+
+    def test_every_script_a_heartbeat_container_is_given_is_copied_into_the_heartbeat_image(self) -> None:
+        dockerfile = (ROOT / "heartbeat" / "Dockerfile").read_text()
+        scripts = scripts_run_from_the_heartbeat_image()
+        self.assertIn("oom-watch.sh", scripts)
+        chmod = re.search(r"RUN chmod \+x ([^\n]+)", dockerfile)
+        assert chmod is not None
+        for script in scripts:
+            with self.subTest(script):
+                self.assertIn(f"COPY scripts/{script} /app/scripts/{script}", dockerfile)
                 self.assertIn(f"/app/scripts/{script}", chmod.group(1).split())
 
     def test_the_image_installs_bash_on_an_alpine_whose_bash_is_at_least_4_4(self) -> None:

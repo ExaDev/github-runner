@@ -12,6 +12,7 @@
 # - AUTOSCALER_STATUS_CONFIGMAP: name of that ConfigMap
 # - FLEET_ROLE_STATUS_CONFIGMAP: name of the ConfigMap, in the state namespace, the role controller (scripts/fleet-role.sh) publishes its status to; empty (the default) when there is no role controller, and nothing is republished
 # - FLEET_ROLE_STATUS_GIST_FILE: the gist file that status is republished to (default fleet-role-status.json)
+# - HEARTBEAT_OOM_CONFIGMAP: name of the ConfigMap, in the state namespace, holding the runner pods killed for running out of memory (scripts/oom-watch.sh; default oom-kills)
 # - HEARTBEAT_REGRADE_LEVEL_LABEL: the label memory-pressure regrading puts on a server it has stepped down, with the level as its value (default github-runner.exadev.com/regrade-level, the cluster role's github_runner_cluster_regrade_level_label)
 # - HEARTBEAT_DEPLOYED_STATE_CONFIGMAP: name of the ConfigMap, in the state namespace, holding the collection version the ARC role last applied (default deployed-state)
 # - HEARTBEAT_DEPLOYED_VERSION_ANNOTATION: the node annotation holding the collection version the cluster role last applied on that node's host
@@ -33,6 +34,7 @@ FLEET_ROLE_STATUS_CONFIGMAP="${FLEET_ROLE_STATUS_CONFIGMAP:-}"
 FLEET_ROLE_STATUS_GIST_FILE="${FLEET_ROLE_STATUS_GIST_FILE:-fleet-role-status.json}"
 DEPLOYED_STATE_CONFIGMAP="${HEARTBEAT_DEPLOYED_STATE_CONFIGMAP:-deployed-state}"
 DEPLOYED_VERSION_ANNOTATION="${HEARTBEAT_DEPLOYED_VERSION_ANNOTATION:-github-runner.exadev.com/deployed-version}"
+OOM_CONFIGMAP="${HEARTBEAT_OOM_CONFIGMAP:-oom-kills}"
 REGRADE_LEVEL_LABEL="${HEARTBEAT_REGRADE_LEVEL_LABEL:-github-runner.exadev.com/regrade-level}"
 # How far in the future to set the timestamp: comfortably longer than the loop interval, so a single missed/slow tick doesn't look like an outage, but short enough that a real outage is detected promptly.
 HEARTBEAT_WINDOW_SECONDS="${HEARTBEAT_WINDOW_SECONDS:-600}"
@@ -124,8 +126,12 @@ not_ready_json="$(jq -c --arg at "$at" --arg level_label "$REGRADE_LEVEL_LABEL" 
 unhealthy_since="$(jq -nc --arg at "$at" --argjson healthy "$healthy" --argjson previous "${previous_health:-null}" \
   'if $healthy then null else (if $previous.healthy == false then ($previous.unhealthy_since // $at) else $at end) end')"
 
-health_json="$(jq -nc --argjson healthy "$healthy" --argjson reasons "$reasons_json" --argjson node_pressure "$node_pressure" --argjson deployed "$deployed_json" --argjson not_ready "$not_ready_json" --argjson unhealthy_since "$unhealthy_since" --arg at "$at" \
-  '{healthy: $healthy, reasons: $reasons, unhealthy_since: $unhealthy_since, not_ready_nodes: $not_ready, node_pressure: $node_pressure, deployed: $deployed, at: $at}')"
+# Runner pods killed for running out of memory (scripts/oom-watch.sh) are reported without making the fleet unhealthy, since the fleet still takes work. Figures only, as for the job peaks below: the record's scale set, repository and job names stay in the cluster. null means the record could not be read, which is not the same as nothing recorded.
+oom_json="$(kubectl get configmap "$OOM_CONFIGMAP" -n "$HEARTBEAT_STATE_NAMESPACE" -o jsonpath='{.data.records}' 2>/dev/null \
+  | jq -c '(sort_by(.at) | last) as $l | {recorded: length, latest_at: $l.at, latest_cause: $l.cause, latest_limit: $l.limit}' 2>/dev/null || true)"
+
+health_json="$(jq -nc --argjson oom "${oom_json:-null}" --argjson healthy "$healthy" --argjson reasons "$reasons_json" --argjson node_pressure "$node_pressure" --argjson deployed "$deployed_json" --argjson not_ready "$not_ready_json" --argjson unhealthy_since "$unhealthy_since" --arg at "$at" \
+  '{healthy: $healthy, reasons: $reasons, unhealthy_since: $unhealthy_since, not_ready_nodes: $not_ready, node_pressure: $node_pressure, deployed: $deployed, oom_kills: $oom, at: $at}')"
 files_json="$(jq -n --arg content "$health_json" --arg file "$HEALTH_GIST_FILE" '{($file): {content: $content}}')"
 
 if [ "$healthy" = "true" ]; then
