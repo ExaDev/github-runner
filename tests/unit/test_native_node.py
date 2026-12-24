@@ -481,6 +481,17 @@ class NativeRoleTest(NativeRoleHarness):
         self.assertIn("After=network-online.target tailscaled.service", sections["Unit"])
         self.assertEqual(sections["Install"], ["WantedBy=multi-user.target"])
 
+    def test_a_cpu_reservation_is_passed_to_the_kubelet_and_none_is_by_default(self) -> None:
+        first = self.run_role()
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertNotIn("kubelet-arg", yaml.safe_load(self.file("github_runner_cluster_native_config_dir", "agent.yaml").read_text()))
+        self.assertEqual(self.run_role(host_vars={"github_runner_cluster_native_kube_reserved_cpu": "2000m"}).returncode, 0)
+        config = yaml.safe_load(self.file("github_runner_cluster_native_config_dir", "agent.yaml").read_text())
+        self.assertEqual(config["kubelet-arg"], ["kube-reserved=cpu=2000m"])
+
+    def test_a_cpu_reservation_that_is_not_millicores_is_refused(self) -> None:
+        self.assertNotEqual(self.run_role(host_vars={"github_runner_cluster_native_kube_reserved_cpu": "2"}).returncode, 0)
+
     def test_node_taints_are_written_as_k3s_node_taints(self) -> None:
         taints = ["github-runner.example.com/excluded=true:NoExecute", "dedicated=ci:NoSchedule"]
         self.assertEqual(self.run_role(host_vars={"github_runner_cluster_node_taints": taints}).returncode, 0)
