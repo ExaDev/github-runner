@@ -19,6 +19,7 @@ COPY autoscaler/loop.sh /app/loop.sh
 COPY scripts/autoscaler.sh /app/scripts/autoscaler.sh
 # The jq programs autoscaler.sh runs from its own directory, and the module they share.
 COPY scripts/autoscaler-ceiling.jq /app/scripts/autoscaler-ceiling.jq
+COPY scripts/autoscaler-pack.jq /app/scripts/autoscaler-pack.jq
 COPY scripts/autoscaler-usage.jq /app/scripts/autoscaler-usage.jq
 COPY scripts/autoscaler-quantity.jq /app/scripts/autoscaler-quantity.jq
 COPY scripts/autoscaler-node.jq /app/scripts/autoscaler-node.jq

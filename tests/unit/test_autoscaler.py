@@ -907,6 +907,80 @@ class AutoscalerTest(unittest.TestCase):
             **options,
         )
 
+    # A light 1Gi set (ns-a) and a heavy 3Gi set (ns-b) on two nearly full nodes. Cpu never decides.
+    LIGHT = {"containers": [{"name": "runner", "resources": {"requests": {"cpu": "100m", "memory": "1Gi"}}}]}
+    HEAVY = {"containers": [{"name": "runner", "resources": {"requests": {"cpu": "100m", "memory": "3Gi"}}}]}
+    MIXED = {"ns-a": LIGHT, "ns-b": HEAVY}
+
+    def mixed_poll(self, free_gi: tuple[int, ...], maximums: dict[str, int], running: dict[str, int], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        """One poll over nodes with free_gi GiB each free for runners, large ones filled by another workload so that the memory budget never decides."""
+        options: dict[str, object] = {"ceiling": None, "templates": self.MIXED, "configmap": {"raise-confirm-count": "1", "rebalance-confirm-count": "1"}, **kwargs}
+        nodes = [{"name": f"n{n}", "labels": [], "mem": "20%", "allocatable": {"cpu": "64", "memory": "64Gi", "pods": "110"}} for n in range(len(free_gi))]
+        other = [{"metadata": {"name": f"other-{n}", "namespace": "other"}, "spec": {"nodeName": f"n{n}", "containers": [{"name": "other", "resources": {"requests": {"memory": f"{64 - free}Gi"}}}]}, "status": {"phase": "Running"}} for n, free in enumerate(free_gi)]
+        return self.poll(  # type: ignore[arg-type]
+            options.pop("pods", self.FULL_POOL),
+            nodes=nodes,
+            cluster_pods=other,
+            max_runners=maximums,
+            ephemeral={ns: ["Running"] * running.get(ns, 0) for ns in NAMESPACES},
+            **options,
+        )
+
+    def test_each_set_counts_at_its_own_request(self) -> None:
+        # Two 1Gi and two 3Gi runners are 8Gi, which two nodes with 4Gi each hold. Sizing every slot at 3Gi would allow two in all.
+        result = self.mixed_poll((4, 4), {"ns-a": 2, "ns-b": 2}, {"ns-a": 2, "ns-b": 2})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("would patch", result.stdout)
+        self.assertIn("counted=4 ", result.stdout)
+        self.assertIn("ceiling=4 ", result.stdout)
+
+    def test_lowering_one_sets_request_raises_the_ceiling(self) -> None:
+        light = self.mixed_poll((9, 9), {"ns-a": 3, "ns-b": 1}, {"ns-a": 1, "ns-b": 1})
+        heavy = self.mixed_poll((9, 9), {"ns-a": 3, "ns-b": 1}, {"ns-a": 1, "ns-b": 1}, templates={"ns-a": self.HEAVY, "ns-b": self.HEAVY})
+        self.assertIn("ceiling=16 ", light.stdout)
+        self.assertIn("ceiling=6 ", heavy.stdout)
+
+    def test_room_left_on_different_nodes_is_not_added_together(self) -> None:
+        # 2Gi free on each of two nodes is 4Gi in all and no room for one 3Gi pod: the saturated heavy set is not raised, and the light one, which fits, is left to it only once it has used its own.
+        result = self.mixed_poll((5, 2), {"ns-a": 1, "ns-b": 1}, {"ns-b": 1})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.patched_maximums(result), {"ns-a": 2})
+        full = self.mixed_poll((5, 2), {"ns-a": 4, "ns-b": 1}, {"ns-a": 4, "ns-b": 1})
+        self.assertNotIn("would patch", full.stdout)
+
+    def test_a_saturated_small_set_is_raised_when_only_the_large_one_no_longer_fits(self) -> None:
+        result = self.mixed_poll((4, 2), {"ns-a": 1, "ns-b": 1}, {"ns-a": 1, "ns-b": 1})
+        self.assertEqual(self.patched_maximums(result), {"ns-a": 2})
+
+    def test_a_small_slot_is_not_moved_to_a_large_set_that_would_not_fit(self) -> None:
+        # One light slot spare, and freeing it leaves 1Gi, not the 3Gi the heavy set needs.
+        result = self.mixed_poll((3, 2), {"ns-a": 2, "ns-b": 1}, {"ns-b": 1})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("would patch", result.stdout)
+
+    def test_as_many_small_slots_as_a_large_runner_needs_move_at_once(self) -> None:
+        result = self.mixed_poll((6, 3), {"ns-a": 6, "ns-b": 1}, {"ns-b": 1}, ceiling=None)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("rebalance:", result.stdout)
+        # ns-a's idle floor slot is not counted, so its three counted slots fill the 3Gi node beside two heavy runners.
+        self.assertEqual(self.patched_maximums(result), {"ns-a": 4, "ns-b": 2})
+
+    def test_a_pool_that_does_not_fit_is_lowered_until_it_does(self) -> None:
+        # Three heavy and three light slots are 12Gi on 7Gi of room.
+        result = self.mixed_poll((4, 3), {"ns-a": 3, "ns-b": 3}, {})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        after = {"ns-a": 3, "ns-b": 3} | self.patched_maximums(result)
+        self.assertLessEqual(after["ns-a"] + 3 * after["ns-b"], 7)
+        self.assertGreaterEqual(min(after.values()), 1)
+
+    def test_a_stale_ceiling_moves_no_small_slot_to_a_large_set(self) -> None:
+        result = self.mixed_poll((6, 3), {"ns-a": 6, "ns-b": 1}, {"ns-b": 1}, cluster_pods_fail=True, configmap={"ceiling": "6", "rebalance-confirm-count": "1"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("would patch", result.stdout)
+        (self.dir / "state.json.configmap").unlink()
+        smaller = self.mixed_poll((6, 3), {"ns-a": 1, "ns-b": 6}, {"ns-a": 1}, cluster_pods_fail=True, configmap={"ceiling": "6", "rebalance-confirm-count": "1"})
+        self.assertEqual(self.patched_maximums(smaller), {"ns-a": 2, "ns-b": 5})
+
     def pooled_total_after(self, result: subprocess.CompletedProcess[str], before: dict[str, int] | None = None) -> int:
         """The pooled maxRunners total once the poll's patches apply, from what each target held before it."""
         after = {ns: MAX_RUNNERS for ns in NAMESPACES} | (before or {})
@@ -1036,17 +1110,14 @@ class AutoscalerTest(unittest.TestCase):
         result = self.ceiling_poll(nodes=[self.LARGE, self.SMALL], templates={"ns-b": nowhere}, template=nowhere)
         self.assertIn("ceiling=0 ", result.stdout)
 
-    def test_a_node_is_sized_by_the_largest_request_among_the_templates_placeable_on_it(self) -> None:
-        # The larger set cannot use the voter, so the voter is sized by the smaller pod alone (one there by memory) and the large node by the larger (one there by memory), where sizing every node by the larger would leave the voter room for none.
+    def test_a_node_a_set_may_not_use_holds_none_of_its_runners(self) -> None:
+        # The larger set cannot use the voter, so the voter holds the smaller pod (one there by memory) and the large node the larger (one there by memory).
         owned = {"key": "node-taint.github-runner.exadev.com/pooled-only", "value": "true", "effect": "NoSchedule"}
         tolerant = {**self.ELIGIBLE_TEMPLATE, "tolerations": [{"key": owned["key"], "operator": "Exists", "effect": "NoSchedule"}]}
         larger = {**self.ELIGIBLE_TEMPLATE, "containers": [{"name": "runner", "resources": {"requests": {"cpu": "2", "memory": "30Gi"}}}]}
-        self.assertIn("ceiling=2 ", self.ceiling_poll(nodes=[self.LARGE, {**self.SMALL, "taints": [owned]}], template=tolerant, templates={"ns-b": larger}).stdout)
-
-    def test_the_largest_pooled_request_is_the_runner_pod_counted(self) -> None:
-        larger = {**self.ELIGIBLE_TEMPLATE, "containers": [{"name": "runner", "resources": {"requests": {"cpu": "4", "memory": "7Gi"}}}]}
-        # Two on the large node by cpu, and the small one's memory still holds one.
-        self.assertIn("ceiling=3 ", self.ceiling_poll(templates={"ns-b": larger}).stdout)
+        result = self.ceiling_poll(nodes=[self.LARGE, {**self.SMALL, "taints": [owned]}], template=tolerant, templates={"ns-b": larger}, max_runners={"ns-a": 1, "ns-b": 1}, running=1)
+        self.assertIn("counted=2 ", result.stdout)
+        self.assertNotIn("would patch", result.stdout)
 
     def test_a_template_that_sets_only_limits_is_counted_at_those_limits(self) -> None:
         limits_only = {**self.ELIGIBLE_TEMPLATE, "containers": [{"name": "runner", "resources": {"limits": {"cpu": "2", "memory": "7Gi"}}}]}
@@ -1230,14 +1301,68 @@ class CeilingProgramTest(unittest.TestCase):
         """The comparison above means something only if the drawn clusters make cpu, memory and the pod capacity each the limit on some node, leave some node out and give some node room for none."""
         seen: set[str] = set()
         for result in self.results:
-            for node in result["nodes"]:  # type: ignore[attr-defined]
-                bounds = {"cpu": node["by_cpu"], "memory": node["by_memory"], "pods": node["by_pods"]}
-                seen.update(name for name, value in bounds.items() if value == node["runners"] and sum(v == node["runners"] for v in bounds.values()) == 1)
-                if node["runners"] == 0:
+            request = result["capacity"]["sets"][0]  # type: ignore[index]
+            for node in result["capacity"]["nodes"]:  # type: ignore[index]
+                runners = next(n["runners"] for n in result["nodes"] if n["name"] == node["name"])  # type: ignore[attr-defined]
+                bounds = {"cpu": max(0, int(node["cpu"] // request["cpu"])), "memory": max(0, int(node["memory"] // request["memory"])), "pods": max(0, node["pods"])}
+                seen.update(name for name, value in bounds.items() if value == runners and sum(v == runners for v in bounds.values()) == 1)
+                if runners == 0:
                     seen.add("none")
             if result["skipped"]:
                 seen.add("skipped")
         self.assertEqual(seen, {"cpu", "memory", "pods", "none", "skipped"})
+
+
+PACK_PROGRAM = 'include "autoscaler-pack"; pack($demand)'
+
+
+class PackTest(unittest.TestCase):
+    """The packing the autoscaler admits slots by (scripts/autoscaler-pack.jq), against an exhaustive search on clusters small enough for one."""
+
+    CASES = 250
+    SEED = 20261224
+
+    @staticmethod
+    def pack(capacity: dict[str, object], demand: list[int]) -> dict[str, object]:
+        out = subprocess.run(["jq", "-c", "-L", str(SCRIPT.parent), "--argjson", "demand", json.dumps(demand), PACK_PROGRAM], input=json.dumps(capacity), capture_output=True, text=True, check=True)
+        result: dict[str, object] = json.loads(out.stdout)
+        return result
+
+    @staticmethod
+    def placeable(sets: list[dict[str, int]], nodes: list[dict[str, object]], items: list[int]) -> bool:
+        if not items:
+            return True
+        size = sets[items[0]]
+        for node in nodes:
+            if items[0] in node["sets"] and node["cpu"] >= size["cpu"] and node["memory"] >= size["memory"] and node["pods"] >= 1:  # type: ignore[operator]
+                rest = {**node, "cpu": node["cpu"] - size["cpu"], "memory": node["memory"] - size["memory"], "pods": node["pods"] - 1}  # type: ignore[operator]
+                if PackTest.placeable(sets, [rest if n is node else n for n in nodes], items[1:]):
+                    return True
+        return False
+
+    def test_nothing_is_admitted_that_no_placement_holds(self) -> None:
+        rng = random.Random(self.SEED)
+        for case in range(self.CASES):
+            sets = [{"cpu": rng.randint(1, 4), "memory": rng.randint(1, 4)} for _ in range(rng.randint(1, 3))]
+            nodes = [{"name": f"n{n}", "cpu": rng.randint(0, 9), "memory": rng.randint(0, 9), "pods": rng.randint(0, 5), "sets": [i for i in range(len(sets)) if rng.random() < 0.85]} for n in range(rng.randint(1, 3))]
+            demand = [rng.randint(0, 3) for _ in sets]
+            if self.pack({"sets": sets, "nodes": nodes}, demand)["unplaced"] == 0:
+                with self.subTest(case=case, sets=sets, nodes=nodes, demand=demand):
+                    self.assertTrue(self.placeable(sets, nodes, [i for i, count in enumerate(demand) for _ in range(count)]))
+
+    def test_equal_requests_give_the_sum_of_what_each_node_holds(self) -> None:
+        rng = random.Random(self.SEED)
+        for case in range(self.CASES):
+            size = {"cpu": rng.randint(1, 4), "memory": rng.randint(1, 4)}
+            count = rng.randint(1, 4)
+            nodes = [{"name": f"n{n}", "cpu": rng.randint(-2, 20), "memory": rng.randint(-2, 20), "pods": rng.randint(0, 9), "sets": list(range(count))} for n in range(rng.randint(1, 4))]
+            expected = sum(max(0, min(n["cpu"] // size["cpu"], n["memory"] // size["memory"], n["pods"])) for n in nodes)  # type: ignore[operator,type-var]
+            demand = [rng.randint(0, 6) for _ in range(count)]
+            result = self.pack({"sets": [size] * count, "nodes": nodes}, demand)
+            with self.subTest(case=case):
+                self.assertEqual(result["ceiling"], expected)
+                self.assertEqual(result["unplaced"], max(0, sum(demand) - expected))
+
 
 if __name__ == "__main__":
     unittest.main()
