@@ -1,3 +1,9 @@
+## [4.11.1](https://github.com/ExaDev/github-runner/compare/v4.11.0...v4.11.1) (2026-12-24)
+
+### Documentation
+
+* **github-runner-arc:** say how pnpm 10 uses the node cache ([9db825e](https://github.com/ExaDev/github-runner/commit/9db825e834986babe3fba83d7e0400080ed81df0))
+
 ## [4.11.0](https://github.com/ExaDev/github-runner/compare/v4.10.0...v4.11.0) (2026-12-24)
 
 ### Features
