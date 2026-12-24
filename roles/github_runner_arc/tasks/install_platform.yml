@@ -77,7 +77,11 @@
       rules:
         - apiGroups: [""]
           resources: ["pods"]
-          verbs: ["get", "list"]
+          # watch: the oom-watch container records runner pods killed for running out of memory (scripts/oom-watch.sh).
+          verbs: ["get", "list", "watch"]
+        - apiGroups: ["actions.github.com"]
+          resources: ["ephemeralrunners"]
+          verbs: ["get", "list", "watch"]
   register: github_runner_arc_api_call
   until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
   retries: "{{ github_runner_arc_api_retries }}"
@@ -191,8 +195,12 @@
       rules:
         - apiGroups: [""]
           resources: ["configmaps"]
-          resourceNames: "{{ ['autoscaler-status', github_runner_arc_deployed_state_configmap] + ([github_runner_arc_role_controller_status_configmap] if github_runner_arc_role_controller_enabled | bool else []) }}"
+          resourceNames: "{{ ['autoscaler-status', 'oom-kills', github_runner_arc_deployed_state_configmap] + ([github_runner_arc_role_controller_status_configmap] if github_runner_arc_role_controller_enabled | bool else []) }}"
           verbs: ["get"]
+        - apiGroups: [""]
+          resources: ["configmaps"]
+          resourceNames: ["oom-kills"]
+          verbs: ["patch"]
   register: github_runner_arc_api_call
   until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
   retries: "{{ github_runner_arc_api_retries }}"
@@ -429,6 +437,33 @@
   retries: "{{ github_runner_arc_api_retries }}"
   delay: "{{ github_runner_arc_api_delay }}"
 
+# Created only when absent, like autoscaler-status above, so a run never wipes what the oom-watch container has recorded. It outlives the runner pods it names (scripts/oom-watch.sh).
+- name: "Platform: check whether the oom-kills ConfigMap exists"
+  kubernetes.core.k8s_info:
+    kind: ConfigMap
+    namespace: "{{ github_runner_arc_platform_namespace }}"
+    name: oom-kills
+  register: github_runner_arc_oom_configmap
+  until: github_runner_arc_oom_configmap is not failed or github_runner_arc_oom_configmap is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
+
+- name: "Platform: pre-create the oom-kills ConfigMap"
+  when: github_runner_arc_oom_configmap.resources | length == 0
+  kubernetes.core.k8s:
+    definition:
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: oom-kills
+        namespace: "{{ github_runner_arc_platform_namespace }}"
+      data:
+        records: "[]"
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
+
 - name: "Platform: create/update heartbeat's GitHub PAT secret"
   kubernetes.core.k8s:
     definition:
@@ -515,6 +550,22 @@
                   limits:
                     cpu: "200m"
                     memory: "64Mi"
+                    ephemeral-storage: "{{ github_runner_arc_platform_ephemeral_storage_limit }}"
+              # A container of its own, so its long-running watches never share the heartbeat's memory limit.
+              - name: oom-watch
+                image: "{{ github_runner_arc_heartbeat_image }}"
+                command: ["/app/scripts/oom-watch.sh"]
+                env:
+                  - name: OOM_WATCH_NAMESPACE
+                    value: "{{ github_runner_arc_platform_namespace }}"
+                resources:
+                  requests:
+                    cpu: "20m"
+                    memory: "32Mi"
+                    ephemeral-storage: "{{ github_runner_arc_platform_ephemeral_storage_request }}"
+                  limits:
+                    cpu: "200m"
+                    memory: "128Mi"
                     ephemeral-storage: "{{ github_runner_arc_platform_ephemeral_storage_limit }}"
   vars:
     github_runner_arc_heartbeat_env:

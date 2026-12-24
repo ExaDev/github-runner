@@ -134,6 +134,39 @@ class FleetAlertTest(unittest.TestCase):
     def writes(self) -> list[dict[str, Any]]:
         return [call for call in self.calls() if call["method"] != "GET"]
 
+    # Out-of-memory kills, which are reported beside outages and never as one.
+
+    def oom(self, seconds_ago: int) -> dict[str, Any]:
+        return {**health(), "oom_kills": {"recorded": 1, "latest_at": stamp(seconds_ago), "latest_cause": "OOMKilled", "latest_limit": "8Gi"}}
+
+    def test_a_recent_oom_kill_opens_its_own_issue_and_sends_one_webhook(self) -> None:
+        document = self.oom(60)
+        result = self.alert(document, **self.issue_env(), **self.webhook_env())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        issue, webhook = self.writes()
+        self.assertIn("<!-- github-runner-oom-alert -->", json.loads(issue["body"])["body"])
+        self.assertNotIn(MARKER, json.loads(issue["body"])["body"])
+        self.assertEqual(json.loads(webhook["body"])["event"], "oom_kill")
+        self.log.unlink()
+        self.alert(document, [open_issue(7, "<!-- github-runner-oom-alert -->")], **self.issue_env(), **self.webhook_env())
+        self.assertEqual(self.writes(), [])
+
+    def test_an_old_oom_kill_closes_the_issue_and_sends_nothing(self) -> None:
+        result = self.alert(self.oom(7200), [open_issue(7, "<!-- github-runner-oom-alert -->")], **self.issue_env(), **self.webhook_env())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([call["method"] for call in self.writes()], ["POST", "PATCH"])
+
+    def test_an_oom_kill_does_not_stand_in_for_an_outage(self) -> None:
+        document = {**self.oom(60), "healthy": False, "reasons": ["no node reports Ready"], "unhealthy_since": stamp(AFTER_SECONDS * 2)}
+        self.alert(document, [open_issue(7, "<!-- github-runner-oom-alert -->")], **self.issue_env())
+        [issue] = self.writes()
+        self.assertIn(MARKER, json.loads(issue["body"])["body"])
+
+    def test_a_later_kill_sends_another_webhook_and_keeps_the_outage_state(self) -> None:
+        self.alert(self.oom(120), **self.webhook_env())
+        self.alert(self.oom(60), **self.webhook_env())
+        self.assertEqual([json.loads(call["body"])["event"] for call in self.writes()], ["oom_kill", "oom_kill"])
+
     # What counts as an outage.
 
     def test_a_healthy_fleet_delivers_nothing(self) -> None:
