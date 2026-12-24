@@ -88,6 +88,10 @@ argument_specs:
         type: bool
         default: false
         description: Add the runc-cgroup-writable containerd runtime to a native node, with its RuntimeClass and node label.
+      github_runner_cluster_native_kube_reserved_cpu:
+        type: str
+        default: ""
+        description: CPU, in whole millicores such as 2000m, the kubelet keeps out of a native node's allocatable. Empty reserves nothing.
       github_runner_cluster_native_data_dir:
         type: path
         default: /var/lib/rancher/k3s
