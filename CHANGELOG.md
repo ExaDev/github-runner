@@ -1,3 +1,15 @@
+## [3.26.0](https://github.com/ExaDev/github-runner/compare/v3.25.0...v3.26.0) (2026-12-24)
+
+### Features
+
+* **heartbeat:** record and announce runners killed for running out of memory ([5c9cb55](https://github.com/ExaDev/github-runner/commit/5c9cb5534284d00f36d237d0179918ca5e281622)), closes [#105](https://github.com/ExaDev/github-runner/issues/105)
+
+### Bug Fixes
+
+* **heartbeat:** end the OOM watcher on a signal or when it stops taking events ([a428310](https://github.com/ExaDev/github-runner/commit/a4283108d610583f7bc46d836940ae43ab136ced)), closes [#105](https://github.com/ExaDev/github-runner/issues/105)
+* **heartbeat:** keep recording OOM kills after the record is emptied ([2c13d3b](https://github.com/ExaDev/github-runner/commit/2c13d3b08f4c7fda08f7f4a31518ba4d7419e1f0)), closes [#105](https://github.com/ExaDev/github-runner/issues/105)
+* **heartbeat:** let the OOM watcher reach the API from its pod ([f78c105](https://github.com/ExaDev/github-runner/commit/f78c105f8bff616053e2f5b0ee6457e3cb5ccae1)), closes [#105](https://github.com/ExaDev/github-runner/issues/105)
+
 ## [3.25.0](https://github.com/ExaDev/github-runner/compare/v3.24.1...v3.25.0) (2026-12-24)
 
 ### Features
