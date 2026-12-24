@@ -23,6 +23,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.request
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -599,10 +600,16 @@ class LiveEtcd:
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             done = subprocess.run([self.etcdctl, "--endpoints", self.endpoints(), "endpoint", "health"], capture_output=True, check=False)
-            if done.returncode == 0:
+            if done.returncode == 0 and self.connected_peers(0) == len(self.ports) - 1:
                 return
             time.sleep(0.5)
-        raise AssertionError("the local etcd cluster did not become healthy")
+        raise AssertionError("the local etcd cluster did not become healthy with its peers connected")
+
+    def connected_peers(self, index: int) -> int:
+        """The number of peers this member's metrics page reports a stream to. A healthy cluster can still be opening streams, and a follower's can lag the leader's quorum."""
+        with urllib.request.urlopen(self.metrics_url(index), timeout=5) as response:
+            lines = response.read().decode().splitlines()
+        return sum(int(line.rsplit(" ", 1)[1]) for line in lines if line.startswith("etcd_network_active_peers{"))
 
     def stop(self) -> None:
         for process in self.processes:
