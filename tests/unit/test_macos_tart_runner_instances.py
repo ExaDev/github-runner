@@ -249,7 +249,7 @@ class InstancesTest(Host):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_an_instance_without_its_own_key_or_name_is_refused_without_printing_a_key(self) -> None:
-        for bad in (instance(private_key=""), instance(name="Has Space"), instance(label="")):
+        for bad in (instance(private_key=""), instance(name="Has Space"), instance(label=""), instance(extra_labels=["has space"])):
             with self.subTest(bad=bad["name"]):
                 result = self.resolve(bad)
                 self.assertNotEqual(result.returncode, 0)
@@ -317,7 +317,14 @@ class InstancesTest(Host):
         written = json.loads((second / "supervisor.json").read_text())
         self.assertEqual((written["organization"], written["repository"], written["label"], written["vm_prefix"], written["cpu"]), ("other", "", "second-label", "unit_second-", 2))
         self.assertEqual(written["key_path"], f"{second}/app-key.pem")
+        self.assertEqual(written["extra_labels"], [])
         self.assertEqual(written["base_image"], json.loads((first / "supervisor.json").read_text())["base_image"])
+
+    def test_extra_labels_belong_to_the_supervisor_they_are_set_on(self) -> None:
+        result = self.install_files(instance(extra_labels=["second-extra"]), **{PREFIX + "extra_labels": ["first-extra", "first-other"]})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        labels = [json.loads((self.dir / directory / "supervisor.json").read_text())["extra_labels"] for directory in ("root", "root-second")]
+        self.assertEqual(labels, [["first-extra", "first-other"], ["second-extra"]])
 
     def agent(self, **variables: object) -> subprocess.CompletedProcess[str]:
         root = self.dir / "root"
