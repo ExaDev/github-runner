@@ -1,3 +1,9 @@
+## [3.27.0](https://github.com/ExaDev/github-runner/compare/v3.26.1...v3.27.0) (2026-12-24)
+
+### Features
+
+* **tart-runner:** let a runner carry further labels ([5296c18](https://github.com/ExaDev/github-runner/commit/5296c188fd84d1f8401b505ed820e6c8e03bd69b))
+
 ## [3.26.1](https://github.com/ExaDev/github-runner/compare/v3.26.0...v3.26.1) (2026-12-24)
 
 ### Bug Fixes
