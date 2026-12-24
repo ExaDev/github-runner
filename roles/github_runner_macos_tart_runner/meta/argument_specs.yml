@@ -50,6 +50,12 @@ argument_specs:
       github_runner_macos_tart_runner_slots:
         type: int
         default: 1
+      github_runner_macos_tart_runner_min_free_disk_gib:
+        type: int
+        default: 40
+      github_runner_macos_tart_runner_max_load_per_core:
+        type: float
+        default: 3.0
       github_runner_macos_tart_runner_cpu:
         type: int
         default: 4
@@ -157,6 +163,10 @@ argument_specs:
             type: int
           slots:
             type: int
+          min_free_disk_gib:
+            type: int
+          max_load_per_core:
+            type: float
           cpu:
             type: int
           memory_mb:

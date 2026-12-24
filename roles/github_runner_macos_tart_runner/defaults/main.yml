@@ -22,6 +22,9 @@ github_runner_macos_tart_runner_base_image: ""
 github_runner_macos_tart_runner_template_name: exadev-macos-template
 # Concurrent VMs on this host, at most the two macOS guests Virtualization.framework allows.
 github_runner_macos_tart_runner_slots: 1
+# Admission limits apply only before a new VM starts. Zero disables that limit.
+github_runner_macos_tart_runner_min_free_disk_gib: 40
+github_runner_macos_tart_runner_max_load_per_core: 3.0
 github_runner_macos_tart_runner_cpu: 4
 github_runner_macos_tart_runner_memory_mb: 8192
 github_runner_macos_tart_runner_disk_gb: 80
