@@ -31,6 +31,10 @@ node-taint:
   - {{ taint | to_json }}
 {% endfor %}
 {% endif %}
+{% if github_runner_cluster_native_kube_reserved_cpu | string | length > 0 %}
+kubelet-arg:
+  - {{ ('kube-reserved=cpu=' ~ github_runner_cluster_native_kube_reserved_cpu) | to_json }}
+{% endif %}
 {% if github_runner_cluster_node_labels | length > 0 %}
 node-label:
 {% for label in github_runner_cluster_node_labels %}
