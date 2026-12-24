@@ -9,6 +9,8 @@ on:
     paths:
       - scripts/oom-watch.sh
       - tests/oom_watch/**
+      - heartbeat/Dockerfile
+      - roles/github_runner_arc/tasks/install_platform.yml
       - .github/workflows/oom-watch.yml
   workflow_dispatch:
 
