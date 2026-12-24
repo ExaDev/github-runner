@@ -116,6 +116,54 @@ argument_specs:
       github_runner_macos_tart_runner_plist:
         type: path
         default: ""
+      github_runner_macos_tart_runner_instances:
+        type: list
+        elements: dict
+        default: []
+        options:
+          name:
+            type: str
+            required: true
+          state:
+            type: str
+            choices: [present, absent]
+          organization:
+            type: str
+          repository:
+            type: str
+          app_id:
+            type: str
+          installation_id:
+            type: str
+          private_key:
+            type: str
+            no_log: true
+          private_key_op_reference:
+            type: str
+          op_ssh_host:
+            type: str
+          op_ssh_account:
+            type: str
+          label:
+            type: str
+          runner_group_id:
+            type: int
+          slots:
+            type: int
+          cpu:
+            type: int
+          memory_mb:
+            type: int
+          disk_gb:
+            type: int
+          job_timeout_seconds:
+            type: int
+      github_runner_macos_tart_runner_drain_timeout_seconds:
+        type: int
+        default: 1800
+      github_runner_macos_tart_runner_drain_interval_seconds:
+        type: int
+        default: 30
       github_runner_macos_tart_runner_path:
         type: str
         default: "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin:/usr/bin:/bin:/usr/sbin:/sbin"

@@ -20,6 +20,22 @@ def defaults() -> dict[str, object]:
     return yaml.safe_load((ROLE / "defaults" / "main.yml").read_text())
 
 
+def enabled_tasks() -> list[dict[str, object]]:
+    """The enabled block of main.yml followed by the tasks it includes for each supervisor."""
+    tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
+    enabled = next(task for task in tasks if task["name"] == "Configure the enabled Tart runner")["block"]
+    return [*enabled, *flatten(included("instance_files.yml")), *flatten(included("instance_agent.yml"))]
+
+
+def included(name: str) -> list[dict[str, object]]:
+    return yaml.safe_load((ROLE / "tasks" / name).read_text())
+
+
+def flatten(tasks: list[dict[str, object]]) -> list[dict[str, object]]:
+    """Tasks with each block's tasks following the block."""
+    return [inner for task in tasks for inner in (task, *flatten(task.get("block", [])))]
+
+
 def render(template: str, variables: dict[str, object]) -> str:
     environment = jinja2.Environment(undefined=jinja2.StrictUndefined)
     environment.filters["to_nice_json"] = lambda value: json.dumps(value, indent=2)
@@ -68,11 +84,11 @@ class TartRunnerRoleTest(unittest.TestCase):
         self.assertTrue(assertion["no_log"])
 
     def test_secret_bearing_tasks_do_not_log(self) -> None:
-        tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
-        enabled = next(task for task in tasks if task["name"] == "Configure the enabled Tart runner")["block"]
-        for task in enabled:
-            if task["name"] in ("Read the Tart runner App key from 1Password", "Set the Tart runner App key", "Install the App key for the supervisor"):
-                self.assertTrue(task["no_log"], task["name"])
+        secret = ("Read the Tart runner App key from 1Password", "Set the Tart runner App key", "Read the additional instances' App keys from 1Password", "Install the App key for the supervisor")
+        found = {task["name"]: task for task in enabled_tasks() if task["name"] in secret}
+        self.assertEqual(set(found), set(secret))
+        for name, task in found.items():
+            self.assertTrue(task["no_log"], name)
 
     def test_a_failed_tart_install_on_outdated_command_line_tools_is_repaired_and_retried(self) -> None:
         tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
@@ -95,16 +111,11 @@ class TartRunnerRoleTest(unittest.TestCase):
         self.assertTrue(enabled[names.index("Install the supervisor programs")]["become"])
 
     def test_the_supervisor_runs_in_the_connecting_users_session_without_privilege(self) -> None:
-        tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
-        enabled = next(task for task in tasks if task["name"] == "Configure the enabled Tart runner")["block"]
-        for name in ("Build the VM template from the pinned image", "Install the supervisor launch agent", "Install the App key for the supervisor"):
-            task = next(task for task in enabled if task["name"] == name)
-            self.assertNotIn("become", task, name)
-            self.assertNotIn("become_user", task, name)
-        handlers = yaml.safe_load((ROLE / "handlers" / "main.yml").read_text())
-        for handler in handlers:
-            self.assertNotIn("become", handler)
-            self.assertIn("gui/", " ".join(handler["ansible.builtin.command"]["argv"]))
+        tasks = {task["name"]: task for task in [*enabled_tasks(), *included("stop_supervisors.yml")]}
+        for name in ("Build the VM template from the pinned image", "Install the supervisor launch agent", "Install the App key for the supervisor", "Start the Tart runner supervisor", "Stop Tart runner supervisors with no job running"):
+            self.assertNotIn("become", tasks[name], name)
+            self.assertNotIn("become_user", tasks[name], name)
+        self.assertIn("gui/", " ".join(tasks["Start the Tart runner supervisor"]["ansible.builtin.command"]["argv"]))
 
     def test_the_tap_is_trusted_only_where_homebrew_has_the_command(self) -> None:
         tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
@@ -146,22 +157,29 @@ class TartRunnerRoleTest(unittest.TestCase):
         self.assertIn("\ncleanup\n", script[trap:clone])
 
     def test_the_supervisor_start_is_retried_while_launchd_removes_the_old_agent(self) -> None:
-        handlers = yaml.safe_load((ROLE / "handlers" / "main.yml").read_text())
-        start = next(handler for handler in handlers if handler["name"] == "Start the Tart runner supervisor")
+        start = next(task for task in enabled_tasks() if task["name"] == "Start the Tart runner supervisor")
         self.assertGreater(start["retries"], 1)
         self.assertIn(".rc == 0", start["until"])
+
+    def test_nothing_but_the_idle_stop_ever_boots_a_supervisor_out(self) -> None:
+        for path in (ROLE / "tasks").glob("*.yml"):
+            self.assertNotIn("bootout", "".join(line for line in path.read_text().splitlines() if "argv" in line), path.name)
+        self.assertFalse((ROLE / "handlers").exists())
 
     def test_a_changed_template_input_deletes_the_template_before_it_is_built_again(self) -> None:
         tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
         enabled = next(task for task in tasks if task["name"] == "Configure the enabled Tart runner")["block"]
         names = [task["name"] for task in enabled]
-        order = ["Record what the template is built from", "List the host's local Tart VMs", "Delete a template built from other inputs", "Build the VM template from the pinned image"]
+        order = ["Check whether the template's inputs changed", "List the host's local Tart VMs", "Stop every supervisor before the template is built", "Record what the template is built from", "Delete a template built from other inputs", "Build the VM template from the pinned image"]
         self.assertEqual([names.index(name) for name in order], sorted(names.index(name) for name in order))
         record = enabled[names.index("Record what the template is built from")]
         for variable in ("base_image", "runner_version", "runner_sha256", "template_commands"):
             self.assertIn("github_runner_macos_tart_runner_" + variable, record["ansible.builtin.copy"]["content"])
         build = enabled[names.index("Build the VM template from the pinned image")]
         self.assertIn("template_inputs is changed", " ".join(build["when"]))
+        check = enabled[names.index("Check whether the template's inputs changed")]
+        self.assertTrue(check["check_mode"])
+        self.assertEqual(check["ansible.builtin.copy"], record["ansible.builtin.copy"])
         self.assertIn("TEMPLATE_COMMANDS", build["environment"])
 
     def test_the_guest_path_reaches_the_supervisor_settings(self) -> None:
@@ -174,13 +192,14 @@ class TartRunnerRoleTest(unittest.TestCase):
         spec = yaml.safe_load((ROLE / "meta" / "argument_specs.yml").read_text())["argument_specs"]["main"]["options"]
         self.assertEqual(spec[PREFIX + "vm_prefix"]["default"], defaults[PREFIX + "vm_prefix"])
 
-    def test_every_notified_handler_exists(self) -> None:
-        handlers = yaml.safe_load((ROLE / "handlers" / "main.yml").read_text())
-        listened = {handler["listen"] for handler in handlers}
-        text = (ROLE / "tasks" / "main.yml").read_text()
-        notified = set(re.findall(r"notify: (.+)", text))
-        self.assertTrue(notified)
-        self.assertLessEqual(notified, listened)
+    def test_a_host_with_only_the_roles_own_supervisor_keeps_its_paths_label_and_prefix(self) -> None:
+        variables = resolved_defaults()
+        self.assertEqual(variables[PREFIX + "instances"], [])
+        self.assertEqual(variables[PREFIX + "root"], "/Users/example/.exadev-tart-runner")
+        self.assertEqual(variables[PREFIX + "tart_home"], "/Users/example/.exadev-tart-runner/tart")
+        self.assertEqual(variables[PREFIX + "launchd_label"], "io.exadev.tart-runner")
+        self.assertEqual(variables[PREFIX + "plist"], "/Users/example/Library/LaunchAgents/io.exadev.tart-runner.plist")
+        self.assertEqual(variables[PREFIX + "vm_prefix"], "exadev-tart-example-host-")
 
     def test_the_launch_agent_runs_the_root_owned_supervisor_in_the_login_session(self) -> None:
         variables = resolved_defaults()

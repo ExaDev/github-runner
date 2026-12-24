@@ -1,0 +1,45 @@
+---
+# Included once per present instance, in list order. restart.pending outlives a run that could not restart the supervisor, so a later run does.
+- name: Install the supervisor launch agent
+  ansible.builtin.template:
+    src: supervisor.plist.j2
+    dest: "{{ github_runner_macos_tart_runner_plist }}"
+    mode: "0644"
+    validate: plutil -lint %s
+  register: github_runner_macos_tart_runner_agent_file
+
+# Recorded on disk, not notified: the restart may have to wait for a job, past the end of this run.
+- name: Record that the supervisor must restart for its new launch agent  # noqa: no-handler
+  ansible.builtin.file:
+    path: "{{ github_runner_macos_tart_runner_root }}/restart.pending"
+    state: touch
+    mode: "0600"
+  when: github_runner_macos_tart_runner_agent_file is changed
+
+- name: Look for a pending supervisor restart
+  ansible.builtin.stat:
+    path: "{{ github_runner_macos_tart_runner_root }}/restart.pending"
+  register: github_runner_macos_tart_runner_pending
+
+- name: Restart the supervisor once it has no job running
+  when: github_runner_macos_tart_runner_pending.stat.exists and not ansible_check_mode
+  block:
+    - name: Stop the previous Tart runner supervisor
+      ansible.builtin.include_tasks: stop_supervisors.yml
+      vars:
+        github_runner_macos_tart_runner_stop_labels: ["{{ github_runner_macos_tart_runner_launchd_label }}"]
+
+    # bootout returns before launchd has finished removing the agent, and a bootstrap in that window fails with an input/output error, so the start is retried until the old agent is gone.
+    - name: Start the Tart runner supervisor
+      ansible.builtin.command:
+        argv: [launchctl, bootstrap, "gui/{{ ansible_facts['user_uid'] }}", "{{ github_runner_macos_tart_runner_plist }}"]
+      register: github_runner_macos_tart_runner_bootstrap
+      until: github_runner_macos_tart_runner_bootstrap.rc == 0
+      retries: 10
+      delay: 3
+      changed_when: true
+
+    - name: Clear the pending restart
+      ansible.builtin.file:
+        path: "{{ github_runner_macos_tart_runner_root }}/restart.pending"
+        state: absent

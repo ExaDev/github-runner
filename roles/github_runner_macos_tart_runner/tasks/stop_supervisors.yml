@@ -1,0 +1,13 @@
+---
+# Stops the agents named by github_runner_macos_tart_runner_stop_labels, waiting while any of their VMs has a job.
+- name: Stop Tart runner supervisors with no job running
+  when: not ansible_check_mode
+  ansible.builtin.script:
+    cmd: >-
+      {{ role_path }}/files/stop_supervisors.py --uid {{ ansible_facts['user_uid'] }} --tart-bin {{ github_runner_macos_tart_runner_tart_bin | quote }} --tart-home {{ github_runner_macos_tart_runner_tart_home | quote }} --runner-dir {{ github_runner_macos_tart_runner_runner_dir | quote }} --timeout {{ github_runner_macos_tart_runner_exit_timeout_seconds | int + 30 }} {{ github_runner_macos_tart_runner_stop_labels | map('quote') | join(' ') }}
+    executable: python3
+  register: github_runner_macos_tart_runner_stopped
+  until: github_runner_macos_tart_runner_stopped.rc == 0
+  retries: "{{ (github_runner_macos_tart_runner_drain_timeout_seconds | int / github_runner_macos_tart_runner_drain_interval_seconds | int) | round(0, 'ceil') | int }}"
+  delay: "{{ github_runner_macos_tart_runner_drain_interval_seconds | int }}"
+  changed_when: "'stopped ' in github_runner_macos_tart_runner_stopped.stdout"
