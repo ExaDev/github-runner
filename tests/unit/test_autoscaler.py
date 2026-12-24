@@ -941,16 +941,23 @@ class AutoscalerTest(unittest.TestCase):
         self.assertIn("ceiling=6 ", heavy.stdout)
 
     def test_room_left_on_different_nodes_is_not_added_together(self) -> None:
-        # 2Gi free on each of two nodes is 4Gi in all and no room for one 3Gi pod: the saturated heavy set is not raised, and the light one, which fits, is left to it only once it has used its own.
+        # 2Gi free on each of two nodes is 4Gi in all and no room for one 3Gi pod: the saturated heavy set is not raised, and neither is the quiet light one, though its runner fits.
         result = self.mixed_poll((5, 2), {"ns-a": 1, "ns-b": 1}, {"ns-b": 1})
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.patched_maximums(result), {"ns-a": 2})
+        self.assertNotIn("would patch", result.stdout)
         full = self.mixed_poll((5, 2), {"ns-a": 4, "ns-b": 1}, {"ns-a": 4, "ns-b": 1})
         self.assertNotIn("would patch", full.stdout)
 
     def test_a_saturated_small_set_is_raised_when_only_the_large_one_no_longer_fits(self) -> None:
         result = self.mixed_poll((4, 2), {"ns-a": 1, "ns-b": 1}, {"ns-a": 1, "ns-b": 1})
         self.assertEqual(self.patched_maximums(result), {"ns-a": 2})
+
+    def test_a_quiet_set_is_not_raised_past_a_waiting_larger_one_which_is_given_its_room(self) -> None:
+        # One light runner's room is left over beside the pool, and the heavy set has used its slot: its room comes from the light set's spare slots rather than that fragment going to them.
+        result = self.mixed_poll((6, 3), {"ns-a": 5, "ns-b": 1}, {"ns-b": 1})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("raise:", result.stdout)
+        self.assertIn("rebalance:", result.stdout)
 
     def test_a_small_slot_is_not_moved_to_a_large_set_that_would_not_fit(self) -> None:
         # One light slot spare, and freeing it leaves 1Gi, not the 3Gi the heavy set needs.

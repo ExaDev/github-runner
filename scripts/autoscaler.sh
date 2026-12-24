@@ -176,13 +176,20 @@ pack() {
   jq -c -L "$JQ_MODULES" --argjson demand "[$(IFS=,; echo "$*")]" 'include "autoscaler-pack"; pack($demand)' "$WORK/capacity"
 }
 
+# How many runners of each of the given mixes (each a comma-separated figure per target) would find no node, in one jq run, since the autoscaler's cpu limit makes each process dear.
+unplaced_of() {
+  local mix mixes=""
+  for mix in "$@"; do mixes="${mixes:+${mixes},}[${mix}]"; done
+  jq -r -L "$JQ_MODULES" --argjson mixes "[${mixes}]" 'include "autoscaler-pack"; . as $capacity | [$mixes[] as $mix | $capacity | pack($mix).unplaced] | join(" ")' "$WORK/capacity"
+}
+
 # Whether that many runners per target may be asked for: within CEILING_BOUND, and every one of them held by the nodes at its own request. A poll that could not measure the nodes has only the last ceiling's count to go by, and none at all allows anything.
 fits() {
   local total
   total="$(sum "$@")"
   if [ "$CEILING_FRESH" = "true" ]; then
     [ -z "$CEILING_BOUND" ] || [ "$total" -le "$CEILING_BOUND" ] || return 1
-    [ "$(pack "$@" | jq '.unplaced')" -eq 0 ]
+    [ "$(unplaced_of "$(IFS=,; echo "$*")")" -eq 0 ]
   else
     [ -z "$CEILING" ] || [ "$total" -le "$CEILING" ]
   fi
@@ -190,25 +197,29 @@ fits() {
 
 # Which of the targets (indices after $1) gives up a slot next: the one with the most slack in NEW_MAX (a target's own slots above the larger of its own R and MIN_MAX_PER_TARGET), of equals the one running the fewest, so a slot granted to a busy set whose pod has not started yet outlasts a quiet set's. With $1 "true", a target whose slot would leave fewer runners without a node comes before one whose slot would not, as when the sets may use different nodes. Sets PICKED, or -1 when none has slack.
 pick_donor() {
-  local only_helpful="$1" i keep slack best_slack=0 helps best_helps=0 unplaced=0
-  local -a trial
+  local only_helpful="$1" i n keep slack best_slack=0 helps best_helps=0
+  local -a trial candidates=() mixes=() unplaced=()
   PICKED=-1
-  if [ "$only_helpful" = "true" ] && [ "$CEILING_FRESH" = "true" ]; then
-    # shellcheck disable=SC2046 # one figure per target
-    unplaced="$(pack $(demand "${NEW_MAX[@]}") | jq '.unplaced')"
-  fi
   shift
   for i in "$@"; do
     keep=$(( R[i] > MIN_MAX_PER_TARGET ? R[i] : MIN_MAX_PER_TARGET ))
+    [ "$(( NEW_MAX[i] - keep ))" -gt 0 ] || continue
+    candidates+=("$i")
+    trial=("${NEW_MAX[@]}")
+    trial[i]=$(( trial[i] - 1 ))
+    mixes+=("$(demand "${trial[@]}" | tr ' ' ',')")
+  done
+  [ "${#candidates[@]}" -gt 0 ] || return 0
+  if [ "$only_helpful" = "true" ] && [ "$CEILING_FRESH" = "true" ]; then
+    # The first figure is for NEW_MAX as it is, the rest for one slot fewer on each candidate.
+    read -ra unplaced <<< "$(unplaced_of "$(demand "${NEW_MAX[@]}" | tr ' ' ',')" "${mixes[@]}")"
+  fi
+  for n in "${!candidates[@]}"; do
+    i=${candidates[$n]}
+    keep=$(( R[i] > MIN_MAX_PER_TARGET ? R[i] : MIN_MAX_PER_TARGET ))
     slack=$(( NEW_MAX[i] - keep ))
-    [ "$slack" -gt 0 ] || continue
     helps=0
-    if [ "$unplaced" -gt 0 ]; then
-      trial=("${NEW_MAX[@]}")
-      trial[i]=$(( trial[i] - 1 ))
-      # shellcheck disable=SC2046
-      [ "$(pack $(demand "${trial[@]}") | jq '.unplaced')" -ge "$unplaced" ] || helps=1
-    fi
+    if [ "${#unplaced[@]}" -gt 0 ] && [ "${unplaced[n + 1]}" -lt "${unplaced[0]}" ]; then helps=1; fi
     if [ "$PICKED" -lt 0 ] || [ "$helps" -gt "$best_helps" ] \
       || { [ "$helps" -eq "$best_helps" ] && { [ "$slack" -gt "$best_slack" ] || { [ "$slack" -eq "$best_slack" ] && [ "${R[$i]}" -lt "${R[$PICKED]}" ]; }; }; }; then
       PICKED=$i
@@ -239,10 +250,13 @@ lower_until_fits() {
   done
 }
 
-# Sets RAISABLE to the targets one more slot may go to: one whose runner fits beside those already counted, and which has used all of its own slots unless the pooled maxRunners, idle floor slots included, has room for it too (that room is for a set that wants it, not for another quiet one). Only a measured capacity can say so.
+# Sets RAISABLE to the targets one more slot may go to: one whose runner fits beside those already counted, and which has used all of its own slots unless the pooled maxRunners, idle floor slots included, has room for it too (that room is for a set that wants it, not for another quiet one). While any set has used all of its slots, only such sets qualify: a quiet set is never raised past one that is waiting, whose larger runner rebalance_one then makes room for. Only a measured capacity can say so.
 find_raisable() {
-  local i
+  local i saturated=false
   local -a counted trial
+  for ((i = 0; i < ${#TARGETS[@]}; i++)); do
+    [ "${R[$i]}" -lt "${MAX[$i]}" ] || saturated=true
+  done
   RAISABLE=()
   [ "$CEILING_FRESH" = "true" ] || return 0
   read -ra counted <<< "$(demand "${MAX[@]}")"
@@ -251,6 +265,7 @@ find_raisable() {
     trial[i]=$(( trial[i] + 1 ))
     fits "${trial[@]}" || continue
     if [ "${R[$i]}" -lt "${MAX[$i]}" ]; then
+      [ "$saturated" = "false" ] || continue
       trial=("${MAX[@]}")
       trial[i]=$(( trial[i] + 1 ))
       fits "${trial[@]}" || continue
@@ -275,7 +290,7 @@ raise_by_one() {
 
 # Whether a slot of target $1 can be given to target $2 without the nodes being measured: the receiving set's request is no larger in cpu or memory than the giving set's, and the two may be placed on the same nodes.
 no_larger() {
-  jq -en --argjson from "${SHAPES[$1]}" --argjson to "${SHAPES[$2]}" '$to.cpu <= $from.cpu and $to.memory <= $from.memory and $to.placement == $from.placement' >/dev/null
+  jq -en --argjson from "${SHAPES[$1]}" --argjson to "${SHAPES[$2]}" '$from != null and $to != null and $to.cpu <= $from.cpu and $to.memory <= $from.memory and $to.placement == $from.placement' >/dev/null
 }
 
 # Moves slots to a target that has used all of its own from targets with spare ones, so a pool at its ceiling is not stuck with an idle target's share while another queues. It takes as few slots as make room for the one given: one when the requests are equal, and several when the receiving set's runner is larger than the givers'. Nothing is changed unless that room is reached. Sets NEW_MAX, REBALANCE_FROM and REBALANCE_TO and returns 0 when a move applies, 1 when none does. A target counts as saturated when its running count has reached its own maxRunners; a donor must keep at least its running count and at least MIN_MAX_PER_TARGET runners after giving one up. Saturated targets are tried in order, so a poll's choice is stable.
