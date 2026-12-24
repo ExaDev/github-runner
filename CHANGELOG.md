@@ -1,3 +1,9 @@
+## [4.7.0](https://github.com/ExaDev/github-runner/compare/v4.6.1...v4.7.0) (2026-12-24)
+
+### Features
+
+* **tart-runner:** run further supervisors on one host and stop only idle ones ([9b9db74](https://github.com/ExaDev/github-runner/commit/9b9db74569c879b1989b0193da197d4fc59cd15a))
+
 ## [4.6.1](https://github.com/ExaDev/github-runner/compare/v4.6.0...v4.6.1) (2026-12-23)
 
 ### Bug Fixes
