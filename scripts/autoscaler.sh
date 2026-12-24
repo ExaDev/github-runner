@@ -152,67 +152,163 @@ apply_new_max() {
   write_status "$total" "$reason" "$headroom_mib"
 }
 
-# Lowers the combined total toward $1 by taking slack (a target's own MAX above the larger of its own R and MIN_MAX_PER_TARGET) from whichever pooled target currently has the most of it (of equals, the one running the fewest, so a slot granted to a busy set whose pod has not started yet outlasts a quiet set's), one runner at a time, so the target closest to actually using its allotment keeps the most of what it has. Never takes a target below its own R, since a currently-running job must never be orphaned by its own scale set shrinking under it, nor below MIN_MAX_PER_TARGET, since a set at 0 cannot start a job queued for it; the combined result can stay above $1 when those alone already exceed it.
-lower_to() {
-  local combined_target=$1 i combined=0
-  for ((i = 0; i < ${#TARGETS[@]}; i++)); do
-    NEW_MAX[i]=${MAX[$i]}
-    combined=$(( combined + NEW_MAX[i] ))
+# The pooled slots the ceiling bounds, one figure per target, were the maxRunners those given (COUNTED's rule, see below): an unused floor slot is left out once EXCLUDE_IDLE is true.
+demand() {
+  local i held floor_held out=()
+  local -a maximums=("$@")
+  for ((i = 0; i < ${#maximums[@]}; i++)); do
+    held=${maximums[$i]}
+    floor_held=$(( held < MIN_MAX_PER_TARGET ? held : MIN_MAX_PER_TARGET ))
+    if [ "$EXCLUDE_IDLE" = "true" ] && [ "${R[$i]}" -lt "$floor_held" ]; then held=$(( held - floor_held + R[i] )); fi
+    out+=("$held")
   done
-  while [ "$combined" -gt "$combined_target" ]; do
-    local best=-1 best_slack=0
-    for ((i = 0; i < ${#TARGETS[@]}; i++)); do
-      local keep=$(( R[i] > MIN_MAX_PER_TARGET ? R[i] : MIN_MAX_PER_TARGET ))
-      local slack=$(( NEW_MAX[i] - keep ))
-      if [ "$slack" -gt "$best_slack" ] || { [ "$best" -ge 0 ] && [ "$slack" -eq "$best_slack" ] && [ "${R[$i]}" -lt "${R[$best]}" ]; }; then
-        best_slack=$slack
-        best=$i
-      fi
-    done
-    [ "$best" -ge 0 ] || break # every target is already down at its own R or MIN_MAX_PER_TARGET; lowering further would orphan a running job or leave a set unable to start one
-    NEW_MAX[best]=$(( NEW_MAX[best] - 1 ))
-    combined=$(( combined - 1 ))
+  echo "${out[*]}"
+}
+
+sum() {
+  local total=0 n
+  for n in "$@"; do total=$(( total + n )); done
+  echo "$total"
+}
+
+# What the nodes hold of the given runners per target (scripts/autoscaler-pack.jq), over the capacity this poll measured.
+pack() {
+  jq -c -L "$JQ_MODULES" --argjson demand "[$(IFS=,; echo "$*")]" 'include "autoscaler-pack"; pack($demand)' "$WORK/capacity"
+}
+
+# Whether that many runners per target may be asked for: within CEILING_BOUND, and every one of them held by the nodes at its own request. A poll that could not measure the nodes has only the last ceiling's count to go by, and none at all allows anything.
+fits() {
+  local total
+  total="$(sum "$@")"
+  if [ "$CEILING_FRESH" = "true" ]; then
+    [ -z "$CEILING_BOUND" ] || [ "$total" -le "$CEILING_BOUND" ] || return 1
+    [ "$(pack "$@" | jq '.unplaced')" -eq 0 ]
+  else
+    [ -z "$CEILING" ] || [ "$total" -le "$CEILING" ]
+  fi
+}
+
+# Which of the targets (indices after $1) gives up a slot next: the one with the most slack in NEW_MAX (a target's own slots above the larger of its own R and MIN_MAX_PER_TARGET), of equals the one running the fewest, so a slot granted to a busy set whose pod has not started yet outlasts a quiet set's. With $1 "true", a target whose slot would leave fewer runners without a node comes before one whose slot would not, as when the sets may use different nodes. Sets PICKED, or -1 when none has slack.
+pick_donor() {
+  local only_helpful="$1" i keep slack best_slack=0 helps best_helps=0 unplaced=0
+  local -a trial
+  PICKED=-1
+  if [ "$only_helpful" = "true" ] && [ "$CEILING_FRESH" = "true" ]; then
+    # shellcheck disable=SC2046 # one figure per target
+    unplaced="$(pack $(demand "${NEW_MAX[@]}") | jq '.unplaced')"
+  fi
+  shift
+  for i in "$@"; do
+    keep=$(( R[i] > MIN_MAX_PER_TARGET ? R[i] : MIN_MAX_PER_TARGET ))
+    slack=$(( NEW_MAX[i] - keep ))
+    [ "$slack" -gt 0 ] || continue
+    helps=0
+    if [ "$unplaced" -gt 0 ]; then
+      trial=("${NEW_MAX[@]}")
+      trial[i]=$(( trial[i] - 1 ))
+      # shellcheck disable=SC2046
+      [ "$(pack $(demand "${trial[@]}") | jq '.unplaced')" -ge "$unplaced" ] || helps=1
+    fi
+    if [ "$PICKED" -lt 0 ] || [ "$helps" -gt "$best_helps" ] \
+      || { [ "$helps" -eq "$best_helps" ] && { [ "$slack" -gt "$best_slack" ] || { [ "$slack" -eq "$best_slack" ] && [ "${R[$i]}" -lt "${R[$PICKED]}" ]; }; }; }; then
+      PICKED=$i
+      best_slack=$slack
+      best_helps=$helps
+    fi
   done
 }
 
-# Raises the combined total by exactly one runner, handed to whichever pooled target currently has the least slack (its own MAX minus its own R): the one closest to fully using what it already has, so the extra capacity goes where it is actually needed rather than to whichever target happens to be first.
+# Lowers the combined total toward $1 by taking slack from whichever pooled target pick_donor names, one runner at a time, so the target closest to actually using its allotment keeps the most of what it has. Never takes a target below its own R, since a currently-running job must never be orphaned by its own scale set shrinking under it, nor below MIN_MAX_PER_TARGET, since a set at 0 cannot start a job queued for it; the combined result can stay above $1 when those alone already exceed it.
+lower_to() {
+  local combined_target=$1
+  NEW_MAX=("${MAX[@]}")
+  while [ "$(sum "${NEW_MAX[@]}")" -gt "$combined_target" ]; do
+    pick_donor false "${!TARGETS[@]}"
+    [ "$PICKED" -ge 0 ] || break # every target is already down at its own R or MIN_MAX_PER_TARGET; lowering further would orphan a running job or leave a set unable to start one
+    NEW_MAX[PICKED]=$(( NEW_MAX[PICKED] - 1 ))
+  done
+}
+
+# Takes slots from NEW_MAX, one at a time, until what the ceiling bounds fits (see fits), with the same limits as lower_to.
+lower_until_fits() {
+  # shellcheck disable=SC2046
+  until fits $(demand "${NEW_MAX[@]}"); do
+    pick_donor true "${!TARGETS[@]}"
+    [ "$PICKED" -ge 0 ] || break
+    NEW_MAX[PICKED]=$(( NEW_MAX[PICKED] - 1 ))
+  done
+}
+
+# Sets RAISABLE to the targets one more slot may go to: one whose runner fits beside those already counted, and which has used all of its own slots unless the pooled maxRunners, idle floor slots included, has room for it too (that room is for a set that wants it, not for another quiet one). Only a measured capacity can say so.
+find_raisable() {
+  local i
+  local -a counted trial
+  RAISABLE=()
+  [ "$CEILING_FRESH" = "true" ] || return 0
+  read -ra counted <<< "$(demand "${MAX[@]}")"
+  for ((i = 0; i < ${#TARGETS[@]}; i++)); do
+    trial=("${counted[@]}")
+    trial[i]=$(( trial[i] + 1 ))
+    fits "${trial[@]}" || continue
+    if [ "${R[$i]}" -lt "${MAX[$i]}" ]; then
+      trial=("${MAX[@]}")
+      trial[i]=$(( trial[i] + 1 ))
+      fits "${trial[@]}" || continue
+    fi
+    RAISABLE+=("$i")
+  done
+}
+
+# Raises the combined total by exactly one runner, handed to whichever target of RAISABLE currently has the least slack (its own MAX minus its own R): the one closest to fully using what it already has, so the extra capacity goes where it is actually needed rather than to whichever target happens to be first.
 raise_by_one() {
-  local i best=0 best_slack=$(( MAX[0] - R[0] ))
-  for ((i = 1; i < ${#TARGETS[@]}; i++)); do
-    local slack=$(( MAX[i] - R[i] ))
-    if [ "$slack" -lt "$best_slack" ]; then
+  local i best=-1 best_slack=0 slack
+  for i in "${RAISABLE[@]}"; do
+    slack=$(( MAX[i] - R[i] ))
+    if [ "$best" -lt 0 ] || [ "$slack" -lt "$best_slack" ]; then
       best_slack=$slack
       best=$i
     fi
   done
-  for ((i = 0; i < ${#TARGETS[@]}; i++)); do NEW_MAX[i]=${MAX[$i]}; done
+  NEW_MAX=("${MAX[@]}")
   NEW_MAX[best]=$(( NEW_MAX[best] + 1 ))
 }
 
-# Moves one slot from the pooled target with the most spare slots to a target that has used all of its own, without changing the combined total, so a pool at its ceiling is not stuck with an idle target's share while another queues. Sets NEW_MAX and returns 0 when a move applies, 1 when none does. A target counts as saturated when its running count has reached its own maxRunners; a donor must keep at least its running count and at least MIN_MAX_PER_TARGET runners after giving one up. Ties go to the first target, so a poll's choice is stable.
+# Whether a slot of target $1 can be given to target $2 without the nodes being measured: the receiving set's request is no larger in cpu or memory than the giving set's, and the two may be placed on the same nodes.
+no_larger() {
+  jq -en --argjson from "${SHAPES[$1]}" --argjson to "${SHAPES[$2]}" '$to.cpu <= $from.cpu and $to.memory <= $from.memory and $to.placement == $from.placement' >/dev/null
+}
+
+# Moves slots to a target that has used all of its own from targets with spare ones, so a pool at its ceiling is not stuck with an idle target's share while another queues. It takes as few slots as make room for the one given: one when the requests are equal, and several when the receiving set's runner is larger than the givers'. Nothing is changed unless that room is reached. Sets NEW_MAX, REBALANCE_FROM and REBALANCE_TO and returns 0 when a move applies, 1 when none does. A target counts as saturated when its running count has reached its own maxRunners; a donor must keep at least its running count and at least MIN_MAX_PER_TARGET runners after giving one up. Saturated targets are tried in order, so a poll's choice is stable.
 rebalance_one() {
-  local i saturated=-1 donor=-1 donor_slack=0 slack
-  for ((i = 0; i < ${#TARGETS[@]}; i++)); do
-    NEW_MAX[i]=${MAX[$i]}
-    if [ "$saturated" -lt 0 ] && [ "${R[$i]}" -ge "${MAX[$i]}" ]; then
-      saturated=$i
-    fi
+  local i to
+  local -a donors taken
+  for ((to = 0; to < ${#TARGETS[@]}; to++)); do
+    [ "${R[$to]}" -ge "${MAX[$to]}" ] || continue
+    donors=()
+    for ((i = 0; i < ${#TARGETS[@]}; i++)); do
+      [ "$i" -eq "$to" ] || donors+=("$i")
+    done
+    [ "${#donors[@]}" -gt 0 ] || return 1
+    NEW_MAX=("${MAX[@]}")
+    NEW_MAX[to]=$(( NEW_MAX[to] + 1 ))
+    taken=()
+    while :; do
+      pick_donor true "${donors[@]}"
+      [ "$PICKED" -ge 0 ] || break
+      [ "$CEILING_FRESH" = "true" ] || no_larger "$PICKED" "$to" || break
+      NEW_MAX[PICKED]=$(( NEW_MAX[PICKED] - 1 ))
+      taken+=("$PICKED")
+      # shellcheck disable=SC2046
+      if fits $(demand "${NEW_MAX[@]}"); then
+        REBALANCE_TO=$to
+        REBALANCE_FROM=("${taken[@]}")
+        return 0
+      fi
+      [ "$CEILING_FRESH" = "true" ] || break
+    done
   done
-  [ "$saturated" -ge 0 ] || return 1
-  for ((i = 0; i < ${#TARGETS[@]}; i++)); do
-    [ "$i" -ne "$saturated" ] || continue
-    slack=$(( MAX[i] - R[i] ))
-    [ "$(( MAX[i] - 1 ))" -ge "$MIN_MAX_PER_TARGET" ] || continue
-    if [ "$slack" -gt "$donor_slack" ]; then
-      donor_slack=$slack
-      donor=$i
-    fi
-  done
-  [ "$donor" -ge 0 ] || return 1
-  NEW_MAX[donor]=$(( MAX[donor] - 1 ))
-  NEW_MAX[saturated]=$(( MAX[saturated] + 1 ))
-  REBALANCE_FROM=$donor
-  REBALANCE_TO=$saturated
+  NEW_MAX=("${MAX[@]}")
+  return 1
 }
 
 # Merges {repo, workflow, job, mib} entries into the JSON object kept under a ConfigMap key, one entry per repository, workflow ref and job, holding the highest figure seen and when it was last seen. $3 is true when each merge counts as an observation (the sampled record, where one job is seen many times); the measured record is re-read from Events that stay around, so counting there would count the same job again. Entries unseen for the retention are dropped, and the oldest go first past the cap.
@@ -304,6 +400,8 @@ READ_NAMESPACES=()
 READ_RELEASES=()
 READ_R=()
 READ_MAX=()
+# Each read target's runner pod request and where it may be placed, for a poll that cannot measure the nodes (see no_larger).
+READ_SHAPES=()
 # The runners still left in the namespaces of targets whose AutoscalingRunnerSet does not exist. They are not added to the pooled totals: once a target is left out, the ceiling counts its namespace's pods as another workload's, so they already lower it. Their memory is not in the usage, though, which is read for the pooled namespaces only, so while any remain the pool is not raised.
 ABSENT_R=0
 # How many targets could not be read for a reason other than their AutoscalingRunnerSet not existing.
@@ -337,6 +435,8 @@ for i in "${!TARGETS[@]}"; do
       continue
     fi
     max="$(jq -r '.spec.maxRunners // ""' <<< "$scale_set")" || max=""
+    # A request that cannot be read is larger than any, so no slot moves to or from such a set unmeasured.
+    shape="$(jq -c -L "$JQ_MODULES" 'include "autoscaler-pack"; .spec.template.spec | {cpu: pod_request("cpu"), memory: pod_request("memory"), placement: [.nodeSelector, .tolerations]}' <<< "$scale_set")" || shape=null
   else
     max=""
   fi
@@ -366,6 +466,7 @@ for i in "${!TARGETS[@]}"; do
   READ_RELEASES+=("$release")
   READ_R+=("$r")
   READ_MAX+=("$max")
+  READ_SHAPES+=("$shape")
 done
 [ "${#READ_TARGETS[@]}" -gt 0 ] || die "no pooled scale set could be read ($(jq -r 'map("\(.namespace)/\(.release): \(.reason)") | join("; ")' <<< "$SKIPPED_TARGETS"))"
 # From here on the pool is the targets that were read: every rule below, and every patch, works on these alone.
@@ -374,6 +475,7 @@ NAMESPACES=("${READ_NAMESPACES[@]}")
 RELEASES=("${READ_RELEASES[@]}")
 R=("${READ_R[@]}")
 MAX=("${READ_MAX[@]}")
+SHAPES=("${READ_SHAPES[@]}")
 
 # Phase 2: memory measurements. Any failure fails safe, which can now lower every target because phase 1 read them all.
 USAGE_MIB=0
@@ -508,36 +610,50 @@ if [ -n "$NODE_PRESSURE_CONFIGMAP" ]; then
   done <<< "$ELIGIBLE_NODES"
 fi
 
-# The ceiling: how many pooled runner pods the nodes place now, never above CEILING_BOUND when one is set. When it cannot be worked out, the poll says why, keeps the last ceiling it did work out (or the bound, before there is one) for lowering and rebalancing, and does not raise the pool, since a ceiling it cannot see may have fallen.
+# The ceiling: what the nodes hold of the pooled runners, each set at its own request, never above CEILING_BOUND when one is set. Whether a particular number of runners per set fits is what every change below is judged by (see fits); CEILING is the count that reports it, the runners the ceiling bounds plus whatever still fits beside them. When the nodes cannot be measured, the poll says why, keeps the last count it did work out (or the bound, before there is one) for lowering and rebalancing, and does not raise the pool, since a ceiling it cannot see may have fallen.
 LAST_CEILING="$(configmap_get "$CEILING_KEY")"
 case "$LAST_CEILING" in *[!0-9]*) LAST_CEILING="" ;; esac
 if CEILING_RESULT="$(measure_ceiling)"; then
-  MEASURED_CEILING="$(jq -r '.ceiling' <<< "$CEILING_RESULT")"
-  # Per node, the runners it places or why it is not counted, for the status ConfigMap.
-  CEILING_NODES="$(jq -c '[.nodes[] | {name, runners}] + [.skipped[] | {name, not_counted: .reason}]' <<< "$CEILING_RESULT")"
+  jq -c '.capacity' <<< "$CEILING_RESULT" > "$WORK/capacity"
   CEILING_FRESH=true
-  if [ "$MEASURED_CEILING" != "$LAST_CEILING" ]; then
-    configmap_set "$CEILING_KEY" "$MEASURED_CEILING" || echo "WARN: could not keep the ceiling worked out this poll" >&2
-  fi
 else
-  MEASURED_CEILING="$LAST_CEILING"
+  CEILING="$LAST_CEILING"
+  [ -n "$CEILING" ] || CEILING="$CEILING_BOUND"
+  if [ -n "$CEILING" ] && [ -n "$CEILING_BOUND" ] && [ "$CEILING" -gt "$CEILING_BOUND" ]; then CEILING="$CEILING_BOUND"; fi
   echo "ERROR: could not work out the ceiling from the nodes; ${LAST_CEILING:+keeping the last one (${LAST_CEILING}) and }not raising the pool this poll" >&2
 fi
-CEILING="$MEASURED_CEILING"
-if [ -n "$CEILING_BOUND" ] && { [ -z "$CEILING" ] || [ "$CEILING" -gt "$CEILING_BOUND" ]; }; then
-  CEILING="$CEILING_BOUND"
-fi
 
-# What the ceiling bounds. With nothing running anywhere it is the pooled maxRunners, every slot, since no set wants room another is holding. Once any runner runs, or when the floors alone reach the ceiling (one slot per read set, which no rule lowers, at or above it), an unused floor slot is left out: it is kept only so a quiet set can always start a job, and counting it would hold the ceiling's room for sets that want none while a busy one queues. A raise is granted only while this figure is below the ceiling, so the runners the pool asks for pass the ceiling by at most one per quiet set. Should those sets start jobs while the ceiling's worth are running, the scheduler (which places no pod beyond its requests) leaves what the nodes cannot hold Pending, and an unschedulable pod lowers the pool to its running count; where CEILING_BOUND is what set the ceiling, the nodes may hold them, and they run above the bound until jobs finish.
-COUNTED=$MAX_TOTAL
-if [ -n "$CEILING" ] && { [ "$R_TOTAL" -gt 0 ] || [ $(( ${#TARGETS[@]} * MIN_MAX_PER_TARGET )) -ge "$CEILING" ]; }; then
-  COUNTED=$(( MAX_TOTAL - IDLE_FLOOR_SLOTS ))
+# What the ceiling bounds. With nothing running anywhere it is the pooled maxRunners, every slot, since no set wants room another is holding. Once any runner runs, or when the floors alone leave no set room for a second slot (one slot per read set, which no rule lowers), an unused floor slot is left out: it is kept only so a quiet set can always start a job, and counting it would hold the ceiling's room for sets that want none while a busy one queues. A raise is granted only while this figure and one more of the raised set's runners fit, so the runners the pool asks for pass the ceiling by at most one per quiet set. Should those sets start jobs while the nodes are full, the scheduler (which places no pod beyond its requests) leaves what the nodes cannot hold Pending, and an unschedulable pod lowers the pool to its running count; where CEILING_BOUND is what set the ceiling, the nodes may hold them, and they run above the bound until jobs finish.
+EXCLUDE_IDLE=false
+if [ "$R_TOTAL" -gt 0 ]; then
+  EXCLUDE_IDLE=true
+elif [ "$CEILING_FRESH" = "true" ]; then
+  EXCLUDE_IDLE=true
+  floors=()
+  for i in "${!TARGETS[@]}"; do floors+=("$MIN_MAX_PER_TARGET"); done
+  for i in "${!TARGETS[@]}"; do
+    second=("${floors[@]}")
+    second[i]=$(( second[i] + 1 ))
+    if fits "${second[@]}"; then EXCLUDE_IDLE=false; break; fi
+  done
+elif [ -n "$CEILING" ] && [ $(( ${#TARGETS[@]} * MIN_MAX_PER_TARGET )) -ge "$CEILING" ]; then
+  EXCLUDE_IDLE=true
 fi
-# Whether any set has used all of its slots. Once the pooled maxRunners has reached the ceiling, the room idle floor slots leave is for a set that wants it, not for another quiet one.
-SATURATED=false
-for i in "${!TARGETS[@]}"; do
-  [ "${R[$i]}" -lt "${MAX[$i]}" ] || SATURATED=true
-done
+read -ra DEMAND <<< "$(demand "${MAX[@]}")"
+COUNTED="$(sum "${DEMAND[@]}")"
+
+UNPLACED=0
+if [ "$CEILING_FRESH" = "true" ]; then
+  PACKED="$(pack "${DEMAND[@]}")"
+  UNPLACED="$(jq '.unplaced' <<< "$PACKED")"
+  CEILING="$(jq '.ceiling' <<< "$PACKED")"
+  # Per node, the runners it places or why it is not counted, for the status ConfigMap.
+  CEILING_NODES="$(jq -c --argjson result "$CEILING_RESULT" '.nodes + [$result.skipped[] | {name, not_counted: .reason}]' <<< "$PACKED")"
+  if [ "$CEILING" != "$LAST_CEILING" ]; then
+    configmap_set "$CEILING_KEY" "$CEILING" || echo "WARN: could not keep the ceiling worked out this poll" >&2
+  fi
+  if [ -n "$CEILING_BOUND" ] && [ "$CEILING" -gt "$CEILING_BOUND" ]; then CEILING="$CEILING_BOUND"; fi
+fi
 
 # ---- Algorithm ---------------------------------------------------------
 
@@ -547,18 +663,19 @@ WORST_HEADROOM_MIB=$(( HEADROOM_MIB - ASSUMED_MIB ))
 
 echo "R_total=${R_TOTAL} maxRunners_total=${MAX_TOTAL} counted=${COUNTED} Wh=${WH_MIB}MiB budget=${USABLE_BUDGET_MIB}MiB derived_budget=${DERIVED_BUDGET_MIB}MiB budget_bound=${BUDGET_BOUND_GI:+${BUDGET_BOUND_GI}Gi}${BUDGET_BOUND_GI:-none} usage=${USAGE_MIB}MiB headroom=${HEADROOM_MIB}MiB mem_available=${mem_available_pct}% pressure=${pressure} node_pressure=${node_pressure} unmeasured_nodes=${unmeasured_nodes} unmeasured_pods=${UNMEASURED_PODS} assumed=${ASSUMED_MIB}MiB unschedulable=${UNSCHEDULABLE_TOTAL} ceiling=${CEILING:-none} measured_ceiling=${CEILING_FRESH} ceiling_bound=${CEILING_BOUND:-none} targets=${TARGETS[*]} skipped=$(jq -r 'map("\(.namespace)/\(.release)") | join(",") | if . == "" then "none" else . end' <<< "$SKIPPED_TARGETS")"
 
-# The ceiling is a hard cap on what it bounds (COUNTED), so a figure above it (each profile's own static maxRunners can sum to more, every Helm upgrade restores those, and the ceiling falls when a node goes) is lowered to it even when nothing else is wrong. With no ceiling known at all there is nothing to compare with.
+# The ceiling is a hard cap on what it bounds (COUNTED), so runners the nodes cannot hold, or a figure above the count (each profile's own static maxRunners can sum to more, every Helm upgrade restores those, and the ceiling falls when a node goes) is lowered to it even when nothing else is wrong. With no ceiling known at all there is nothing to compare with.
 over_ceiling=false
-[ -n "$CEILING" ] && [ "$COUNTED" -gt "$CEILING" ] && over_ceiling=true
+{ [ "$UNPLACED" -gt 0 ] || { [ -n "$CEILING" ] && [ "$COUNTED" -gt "$CEILING" ]; }; } && over_ceiling=true
+find_raisable
 
 if [ "$pressure" = "true" ] || [ "$HEADROOM_MIB" -lt "$WH_MIB" ] || [ "$UNSCHEDULABLE_TOTAL" -gt 0 ] || [ "$over_ceiling" = "true" ] || [ "$node_pressure" = "true" ]; then
   # Lower immediately, no delay or averaging — lowering never disrupts in-flight jobs (ARC only gates new claims), so there is no cost to being trigger-happy in this direction. Can drop below FLOOR (even to 0, spread across targets by lower_to) if pressure is severe enough.
   configmap_set "raise-confirm-count" "0"
   configmap_set "$REBALANCE_CONFIRM_KEY" "0"
   target_total=$FLOOR
-  # Only the ceiling is exceeded: the pool is otherwise healthy, so it comes down to the ceiling, not to the floor. lower_to takes only slots above a set's running count and its floor, each of which COUNTED counts, so taking the excess brings COUNTED to the ceiling.
+  # Only the ceiling is exceeded: the pool is otherwise healthy, so it comes down until it fits (lower_until_fits below), not to the floor.
   if [ "$over_ceiling" = "true" ] && [ "$pressure" != "true" ] && [ "$HEADROOM_MIB" -ge "$WH_MIB" ] && [ "$UNSCHEDULABLE_TOTAL" -eq 0 ]; then
-    target_total=$(( MAX_TOTAL - (COUNTED - CEILING) ))
+    target_total=$MAX_TOTAL
   fi
   # Only a node's own pressure: the pool has the memory, so it steps down by one a poll, not to the floor, and stops at the running count.
   if [ "$node_pressure" = "true" ] && [ "$pressure" != "true" ] && [ "$HEADROOM_MIB" -ge "$WH_MIB" ] && [ "$UNSCHEDULABLE_TOTAL" -eq 0 ] && [ "$over_ceiling" != "true" ]; then
@@ -567,16 +684,18 @@ if [ "$pressure" = "true" ] || [ "$HEADROOM_MIB" -lt "$WH_MIB" ] || [ "$UNSCHEDU
   [ "$pressure" = "true" ] && target_total=1
   [ "$UNSCHEDULABLE_TOTAL" -gt 0 ] && target_total=0 # clamped to R_TOTAL below: stop asking for runners no node can host, never orphan a running job
   [ "$target_total" -lt "$R_TOTAL" ] && target_total=$R_TOTAL
-  if [ "$target_total" -lt "$MAX_TOTAL" ]; then
+  lower_to "$target_total"
+  [ "$over_ceiling" != "true" ] || lower_until_fits
+  if [ "$(sum "${NEW_MAX[@]}")" -lt "$MAX_TOTAL" ]; then
     reason="lower: headroom=${HEADROOM_MIB}MiB < Wh=${WH_MIB}MiB"
     if [ "$over_ceiling" = "true" ]; then
       reason="lower: pooled maxRunners ${MAX_TOTAL} is above the ceiling ${CEILING}"
       [ "$COUNTED" -eq "$MAX_TOTAL" ] || reason="lower: ${COUNTED} running runners and spare slots beyond each set's floor slot are above the ceiling ${CEILING}"
+      [ "$UNPLACED" -eq 0 ] || [ "$COUNTED" -gt "$CEILING" ] || reason="lower: the nodes cannot hold ${UNPLACED} of the ${COUNTED} counted runners at their requests (ceiling ${CEILING})"
     fi
     [ "$node_pressure" = "true" ] && reason="lower: node pressure (${node_pressure_reason})"
     [ "$pressure" = "true" ] && reason="lower: host pressure (mem_available=${mem_available_pct}%)"
     [ "$UNSCHEDULABLE_TOTAL" -gt 0 ] && reason="lower: ${UNSCHEDULABLE_TOTAL} runner pod(s) unschedulable, so the budgeted capacity is not all schedulable"
-    lower_to "$target_total"
     apply_new_max "$reason" "$HEADROOM_MIB"
   else
     write_status "$MAX_TOTAL" "steady: already at or below the safe target" "$HEADROOM_MIB"
@@ -588,7 +707,7 @@ elif [ "$UNREAD_TARGETS" -gt 0 ] || [ "$ABSENT_R" -gt 0 ]; then
   hold_reason="${UNREAD_TARGETS} pooled scale set(s) could not be read"
   [ "$UNREAD_TARGETS" -gt 0 ] || hold_reason="${ABSENT_R} runner(s) remain in the namespace of a pooled scale set that no longer exists"
   write_status "$MAX_TOTAL" "steady: ${hold_reason}, so the pool is not raised or rebalanced" "$HEADROOM_MIB"
-elif [ "$WORST_HEADROOM_MIB" -ge "$WH_MIB" ] && [ "$CEILING_FRESH" = "true" ] && [ "$COUNTED" -lt "$CEILING" ] && { [ "$MAX_TOTAL" -lt "$CEILING" ] || [ "$SATURATED" = "true" ]; } && [ "$unmeasured_nodes" -eq 0 ]; then
+elif [ "$WORST_HEADROOM_MIB" -ge "$WH_MIB" ] && [ "${#RAISABLE[@]}" -gt 0 ] && [ "$unmeasured_nodes" -eq 0 ]; then
   configmap_set "$REBALANCE_CONFIRM_KEY" "0"
   confirm_count="$(configmap_get 'raise-confirm-count')"
   [ -n "$confirm_count" ] || confirm_count=0
@@ -606,18 +725,18 @@ elif [ "$CEILING_FRESH" != "true" ] && [ "$HEADROOM_MIB" -ge "$WH_MIB" ] && { [ 
   configmap_set "raise-confirm-count" "0"
   configmap_set "$REBALANCE_CONFIRM_KEY" "0"
   write_status "$MAX_TOTAL" "steady: the ceiling could not be worked out from the nodes, so the pool is not raised" "$HEADROOM_MIB"
-elif [ "$WORST_HEADROOM_MIB" -lt "$WH_MIB" ] && [ "$HEADROOM_MIB" -ge "$WH_MIB" ] && [ "$COUNTED" -lt "$CEILING" ]; then
+elif [ "$WORST_HEADROOM_MIB" -lt "$WH_MIB" ] && [ "$HEADROOM_MIB" -ge "$WH_MIB" ] && [ "${#RAISABLE[@]}" -gt 0 ]; then
   # The measured headroom would raise the pool, but not with the runner pods that have no metrics yet at their limits. Hold until they are measured; nothing says there is pressure, so this does not lower either.
   configmap_set "raise-confirm-count" "0"
   configmap_set "$REBALANCE_CONFIRM_KEY" "0"
   write_status "$MAX_TOTAL" "steady: ${UNMEASURED_PODS} runner pod(s) have no metrics yet, and at their limits (${ASSUMED_MIB}MiB) they would leave less than a pod's room, so the pool is not raised" "$HEADROOM_MIB"
-elif [ "$unmeasured_nodes" -gt 0 ] && [ "$HEADROOM_MIB" -ge "$WH_MIB" ] && [ "$COUNTED" -lt "$CEILING" ]; then
+elif [ "$unmeasured_nodes" -gt 0 ] && [ "$HEADROOM_MIB" -ge "$WH_MIB" ] && [ "${#RAISABLE[@]}" -gt 0 ]; then
   # Headroom would raise the pool, but a node has no fresh pressure report, so whether it can take more is not known. Holding is the safe reading, and it is not lowering, since nothing says there is pressure.
   configmap_set "raise-confirm-count" "0"
   configmap_set "$REBALANCE_CONFIRM_KEY" "0"
   write_status "$MAX_TOTAL" "steady: ${unmeasured_nodes} node(s) have no fresh pressure report, so the pool is not raised" "$HEADROOM_MIB"
 else
-  # Here the pool is healthy and is not to grow (below the ceiling with enough headroom and a use for the slot is the raise branch above, or a hold when the ceiling or a node is unmeasured; pressure, an unschedulable pod and a total over the ceiling are the lower branch). Slots are fixed per target, so a target that has used all of its own while another sits idle would queue for capacity the pool has. Move one slot at a time, and only once the same imbalance has been seen for as many polls as a raise needs, so a burst that ends within a poll or two moves nothing.
+  # Here the pool is healthy and is not to grow (below the ceiling with enough headroom and a use for the slot is the raise branch above, or a hold when the ceiling or a node is unmeasured; pressure, an unschedulable pod and a total over the ceiling are the lower branch). Slots are fixed per target, so a target that has used all of its own while another sits idle would queue for capacity the pool has. Give it one slot at a time, and only once the same imbalance has been seen for as many polls as a raise needs, so a burst that ends within a poll or two moves nothing.
   configmap_set "raise-confirm-count" "0"
   if rebalance_one; then
     rebalance_count="$(configmap_get "$REBALANCE_CONFIRM_KEY")"
@@ -625,7 +744,12 @@ else
     rebalance_count=$(( rebalance_count + 1 ))
     if [ "$rebalance_count" -ge "$RAISE_CONFIRM_POLLS" ]; then
       configmap_set "$REBALANCE_CONFIRM_KEY" "0"
-      apply_new_max "rebalance: ${TARGETS[$REBALANCE_TO]} has used all ${MAX[$REBALANCE_TO]} of its runners while ${TARGETS[$REBALANCE_FROM]} runs ${R[$REBALANCE_FROM]} of ${MAX[$REBALANCE_FROM]}; moving one slot" "$HEADROOM_MIB"
+      from=${REBALANCE_FROM[0]}
+      moving="moving one slot"
+      if [ "${#REBALANCE_FROM[@]}" -gt 1 ]; then
+        moving="taking ${#REBALANCE_FROM[@]} slots to make room for one of its runners ($(for i in "${REBALANCE_FROM[@]}"; do echo "${TARGETS[$i]}"; done | sort | uniq -c | awk '{printf "%s%s from %s", (NR > 1 ? ", " : ""), $1, $2}'))"
+      fi
+      apply_new_max "rebalance: ${TARGETS[$REBALANCE_TO]} has used all ${MAX[$REBALANCE_TO]} of its runners while ${TARGETS[$from]} runs ${R[$from]} of ${MAX[$from]}; ${moving}" "$HEADROOM_MIB"
     else
       configmap_set "$REBALANCE_CONFIRM_KEY" "$rebalance_count"
       write_status "$MAX_TOTAL" "steady: ${TARGETS[$REBALANCE_TO]} is saturated, imbalance confirmed for ${rebalance_count}/${RAISE_CONFIRM_POLLS} polls" "$HEADROOM_MIB"

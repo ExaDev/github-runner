@@ -10,6 +10,8 @@ on:
       - scripts/autoscaler.sh
       - scripts/autoscaler-ceiling.jq
       - scripts/autoscaler-node.jq
+      - scripts/autoscaler-pack.jq
+      - scripts/autoscaler-quantity.jq
       - roles/github_runner_arc/tasks/install_platform.yml
       - plugins/filter/arc.py
       - tests/autoscaler_ceiling/**
