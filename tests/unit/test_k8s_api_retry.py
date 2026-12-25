@@ -140,7 +140,7 @@ class WaitForApiTest(unittest.TestCase):
 
         def answer_later() -> None:
             # Until this one is past, every attempt is refused, as a restarting k3s's published port refuses.
-            while len(self.calls()) < 2:
+            while len(self.calls()) < 3:
                 time.sleep(0.05)
             listener.bind(("127.0.0.1", self.port))
             listener.listen(8)
