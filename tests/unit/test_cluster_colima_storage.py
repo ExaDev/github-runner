@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import importlib.util
 import json
 import math
@@ -175,6 +176,35 @@ class DataDiskPathTest(unittest.TestCase):
         self.assertEqual([f"{path.relative_to(ROOT)}: {match.group(0)}" for path in sources for match in joined.finditer(path.read_text())], [])
 
 
+class AppliedCeilingReadTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.work = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.work)
+
+    def test_the_task_reads_whatever_env_the_host_has(self) -> None:
+        tasks = yaml.safe_load((ROLE / "tasks" / "colima_storage.yml").read_text())
+        block = next(task["block"] for task in tasks if "block" in task)
+        task = next(task for task in block if task["name"] == "Work out the ceiling and the kubelet's thresholds for it")
+        playbook = self.work / "ceiling.yml"
+        output = self.work / "storage.json"
+        write = {"name": "Write the result", "ansible.builtin.copy": {"content": "{{ github_runner_cluster_colima_storage | to_json }}", "dest": str(output), "mode": "0600"}}
+        playbook.write_text(yaml.safe_dump([{"name": "Run the role's ceiling task", "hosts": "localhost", "connection": "local", "gather_facts": False, "tasks": [task, write]}], width=10000))
+        common = {"github_runner_cluster_colima_storage_guest": {"stdout": guest_df(CAPACITY, USED, ROOT_RESERVED)}, "github_runner_cluster_colima_storage_disk": {"stdout": disk_du(64 * GIB // KIB)}, "github_runner_cluster_colima_storage_host": {"stdout": host_df(20 * GIB // KIB)}, "github_runner_cluster_colima_storage_discard": {"stdout": "4294966784"}, "github_runner_cluster_colima_disk_reserve_gib": 3}
+        for name, env, kept in (("missing", None, False), ("empty", "", False), ("without the line", "K3S_NODE_NAME=node1\n", False), ("with the line", "K3S_NODE_NAME=node1\nK3S_STORAGE_CEILING_GIB=78\nK3S_ROLE=server\n", True)):
+            with self.subTest(env=name):
+                variables = {**common, "github_runner_cluster_colima_storage_env": {} if env is None else {"content": base64.b64encode(env.encode()).decode()}}
+                result = subprocess.run([ANSIBLE_PLAYBOOK, str(playbook), "-e", json.dumps(variables)], capture_output=True, text=True, check=False, cwd=self.work, env=ansible_env())
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(json.loads(output.read_text())["kept"], kept)
+
+    def test_no_role_takes_a_regex_back_reference(self) -> None:
+        # How many backslashes regex_search needs for a back-reference inside a task's arguments depends on the version of ansible-core; regex_findall with one group needs none.
+        back_reference = re.compile(r"regex_search\([^\n]*['\"]\\+(?:\d|g<)")
+        sources = sorted(path for suffix in ("*.yml", "*.j2") for folder in ("roles", "playbooks") for path in (ROOT / folder).rglob(suffix) if "collections" not in path.parts)
+        self.assertTrue(sources)
+        self.assertEqual([f"{path.relative_to(ROOT)}: {match.group(0)}" for path in sources for match in back_reference.finditer(path.read_text())], [])
+
+
 def function_source(name: str) -> str:
     match = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", ENTRYPOINT.read_text(), re.MULTILINE | re.DOTALL)
     assert match is not None, f"{name} is not defined in node-entrypoint.sh"
@@ -256,7 +286,7 @@ class EnvRenderTest(unittest.TestCase):
         self.assertIn("docker-compose.kubelet-config.yml", files)
         # The task reads the ceiling back from the .env it rendered with this expression's pattern.
         task = (ROLE / "tasks" / "colima_storage.yml").read_text()
-        pattern = re.search(r"regex_search\('([^']+)'", task)
+        pattern = re.search(r"regex_findall\('([^']+)'", task)
         assert pattern is not None
         match = re.search(pattern.group(1), "\n".join(lines))
         self.assertIsNotNone(match)
