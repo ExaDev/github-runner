@@ -5,7 +5,8 @@ Each slot repeats one cycle: register a just-in-time runner for the repository, 
 
 Ownership and capacity invariants:
 
-- Only a VM whose name is the prefix followed by 32 hexadecimal digits is ever stopped or deleted, so a hand-made VM or another tool's VM on the host is never touched.
+- Only a VM whose name is the prefix, or a prefix this supervisor recorded using before, followed by 32 hexadecimal digits is ever stopped or deleted, so a hand-made VM or another tool's VM on the host is never touched.
+- Each prefix is recorded beside the settings file until no VM carries it, so changing the prefix cannot strand a VM a stopped run left behind.
 - A VM whose deletion failed keeps holding its slot until a later pass deletes it, so a stuck VM can never let the host exceed its slot count.
 - The slot count is at most MAX_MACOS_VMS, the number of concurrent macOS guests Virtualization.framework allows on one host.
 
@@ -81,7 +82,12 @@ class Settings:
     @property
     def owned_name(self) -> re.Pattern[str]:
         """Match exactly the VM names this supervisor creates."""
-        return re.compile(re.escape(self.vm_prefix) + r"[0-9a-f]{32}")
+        return names_under([self.vm_prefix])
+
+
+def names_under(prefixes: list[str]) -> re.Pattern[str]:
+    """Match exactly the VM names created under any of prefixes."""
+    return re.compile("(?:" + "|".join(re.escape(prefix) for prefix in prefixes) + ")[0-9a-f]{32}")
 
 
 def load_settings(path: Path) -> Settings:
@@ -237,7 +243,9 @@ class GitHub:
 class Supervisor:
     """Keeps up to `slots` disposable VMs cycling, one job each."""
 
-    def __init__(self, settings: Settings, tart: Tart, github: GitHub, sleep: Callable[[float], None] = time.sleep) -> None:
+    def __init__(self, settings: Settings, tart: Tart, github: GitHub, sleep: Callable[[float], None] = time.sleep, prefix_record: Path | None = None) -> None:
+        self.prefix_record = prefix_record
+        self._owned = settings.owned_name
         self.settings = settings
         self.tart = tart
         self.github = github
@@ -290,22 +298,35 @@ class Supervisor:
                 self._doomed.discard(name)
 
     def recover(self) -> None:
-        """Delete every owned VM and offline registration a previous run left behind."""
+        """Delete every owned VM and offline registration a previous run left behind, under this prefix or a recorded earlier one."""
+        prefixes = [self.settings.vm_prefix]
+        if self.prefix_record and self.prefix_record.exists():
+            prefixes += [prefix for prefix in json.loads(self.prefix_record.read_text()) if prefix != self.settings.vm_prefix]
+        # Recorded before anything is deleted, so a run that dies here still leaves the next one every prefix.
+        self._record(prefixes)
+        self._owned = names_under(prefixes)
         for name in self.tart.local_names():
-            if self.settings.owned_name.fullmatch(name):
+            if self._owned.fullmatch(name):
                 self._delete(name)
-        for runner_id, name in self.github.offline_runners(self.settings.owned_name):
+        for runner_id, name in self.github.offline_runners(self._owned):
             LOG.info("removing stale registration %s", name)
             self.github.remove_runner(runner_id)
+        earlier = names_under(prefixes[1:]) if prefixes[1:] else None
+        if earlier and not any(earlier.fullmatch(name) for name in self.tart.local_names()):
+            self._record(prefixes[:1])
+
+    def _record(self, prefixes: list[str]) -> None:
+        if self.prefix_record:
+            self.prefix_record.write_text(json.dumps(prefixes))
 
     def reap(self) -> None:
         """Retry deleting owned VMs no live cycle accounts for, and deregister offline owned runners no live cycle accounts for."""
         with self._lock:
             active = set(self._active)
         for name in self.tart.local_names():
-            if self.settings.owned_name.fullmatch(name) and name not in active:
+            if self._owned.fullmatch(name) and name not in active:
                 self._delete(name)
-        for runner_id, name in self.github.offline_runners(self.settings.owned_name):
+        for runner_id, name in self.github.offline_runners(self._owned):
             if name not in active:
                 LOG.info("removing stale registration %s", name)
                 self.github.remove_runner(runner_id)
@@ -378,7 +399,7 @@ def main() -> None:
     arguments = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     settings = load_settings(arguments.config)
-    supervisor = Supervisor(settings, Tart(settings.tart_bin), GitHub(settings))
+    supervisor = Supervisor(settings, Tart(settings.tart_bin), GitHub(settings), prefix_record=arguments.config.with_name("vm-prefixes.json"))
     for signum in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, lambda *_: supervisor.stopping.set())
     supervisor.run()
