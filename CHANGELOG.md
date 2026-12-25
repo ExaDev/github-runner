@@ -1,3 +1,9 @@
+## [3.29.2](https://github.com/ExaDev/github-runner/compare/v3.29.1...v3.29.2) (2026-12-25)
+
+### Tests
+
+* make the API-wait test refuse two attempts before it answers ([0330e2d](https://github.com/ExaDev/github-runner/commit/0330e2d634cbda2a2f6a128dd5f40ea69b48dc86))
+
 ## [3.29.1](https://github.com/ExaDev/github-runner/compare/v3.29.0...v3.29.1) (2026-12-25)
 
 ### Bug Fixes
