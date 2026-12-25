@@ -1,0 +1,18 @@
+---
+# Writes to datadisk_output the path the cluster role takes the Colima data disk to be at (github_runner_cluster_colima_datadisk), with the role's defaults and what tasks/runtime.yml publishes passed as extra variables, for tests/unit/test_cluster_colima_storage.py.
+- name: Render the Colima data disk's path
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - ../../roles/github_runner_cluster/defaults/main.yml
+  tasks:
+    - name: Stand in for the host's facts
+      ansible.builtin.set_fact:
+        ansible_facts: "{{ {'env': {'HOME': storage_home}} }}"
+
+    - name: Write the path
+      ansible.builtin.copy:
+        content: "{{ github_runner_cluster_colima_datadisk }}"
+        dest: "{{ datadisk_output }}"
+        mode: "0600"
