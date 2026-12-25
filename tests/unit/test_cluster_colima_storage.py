@@ -149,6 +149,15 @@ class StoragePreflightTest(unittest.TestCase):
             storage(reserve="lots")
 
 
+class ColimaHomePathTest(unittest.TestCase):
+    def test_no_path_is_built_from_the_colima_home_that_is_empty_for_the_default(self) -> None:
+        # github_runner_cluster_runtime_colima_home is for COLIMA_HOME, set only when it is not empty; a path begins with github_runner_cluster_runtime_colima_dir.
+        joined = re.compile(r"runtime_colima_home\s*(?:\}\}\s*/|~\s*['\"]/)")
+        sources = sorted(path for suffix in ("*.yml", "*.j2") for path in (ROOT / "roles").rglob(suffix))
+        self.assertTrue(sources)
+        self.assertEqual([f"{path.relative_to(ROOT)}: {match.group(0)}" for path in sources for match in joined.finditer(path.read_text())], [])
+
+
 def function_source(name: str) -> str:
     match = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", ENTRYPOINT.read_text(), re.MULTILINE | re.DOTALL)
     assert match is not None, f"{name} is not defined in node-entrypoint.sh"
