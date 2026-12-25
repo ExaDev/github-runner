@@ -1,3 +1,9 @@
+## [4.12.6](https://github.com/ExaDev/github-runner/compare/v4.12.5...v4.12.6) (2026-12-25)
+
+### Tests
+
+* **cluster:** refuse a path built from the Colima home that may be empty ([53df1a7](https://github.com/ExaDev/github-runner/commit/53df1a773af92730a1cb9d7e42c9dab1b3f5ddd4))
+
 ## [4.12.5](https://github.com/ExaDev/github-runner/compare/v4.12.4...v4.12.5) (2026-12-25)
 
 ### Tests
