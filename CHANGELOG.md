@@ -1,3 +1,13 @@
+## [3.29.1](https://github.com/ExaDev/github-runner/compare/v3.29.0...v3.29.1) (2026-12-25)
+
+### Bug Fixes
+
+* **tart-runner:** remove VMs left under an earlier name prefix ([7bc26a6](https://github.com/ExaDev/github-runner/commit/7bc26a652cdfcf811ef18b3223b4788442ab0f4b))
+
+### Tests
+
+* give the recent-listener heartbeat test a margin under the settle time ([3e10786](https://github.com/ExaDev/github-runner/commit/3e107861b53eda06d55895ad3b1155308a33d21d))
+
 ## [3.29.0](https://github.com/ExaDev/github-runner/compare/v3.28.0...v3.29.0) (2026-12-24)
 
 ### Features
