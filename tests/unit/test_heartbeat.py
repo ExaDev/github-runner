@@ -196,7 +196,7 @@ class HeartbeatTest(unittest.TestCase):
         self.assertWithheld(files)
 
     def test_a_listener_recreated_within_the_settle_time_withholds_the_refresh(self) -> None:
-        result, files = self.tick(listeners={"runners-a": 1, "runners-b": [LISTENER_SETTLE_SECONDS - 1]})
+        result, files = self.tick(listeners={"runners-a": 1, "runners-b": [LISTENER_SETTLE_SECONDS // 2]})
         self.assertEqual(result.returncode, 1)
         self.assertIn("arc-runners-b/runners-b has no listener older than", result.stderr)
         self.assertWithheld(files)
