@@ -1,3 +1,9 @@
+## [3.29.4](https://github.com/ExaDev/github-runner/compare/v3.29.3...v3.29.4) (2026-12-25)
+
+### Bug Fixes
+
+* **cluster:** read the applied storage ceiling without a back-reference ([7c037a4](https://github.com/ExaDev/github-runner/commit/7c037a406218de011d4526daa2ed8189e7e196da))
+
 ## [3.29.3](https://github.com/ExaDev/github-runner/compare/v3.29.2...v3.29.3) (2026-12-25)
 
 ### Bug Fixes
