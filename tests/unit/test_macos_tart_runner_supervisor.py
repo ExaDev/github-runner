@@ -252,6 +252,21 @@ class SupervisorTest(unittest.TestCase):
         self.assertEqual(self.vms(), [])
         self.assertIn("DELETE", [r[0] for r in self.api.requests])
 
+    def test_recovery_after_a_prefix_change_deletes_the_vm_left_under_the_earlier_prefix(self) -> None:
+        record = self.dir / "vm-prefixes.json"
+        left, other = "earlier-" + "a" * 32, "someone-else-" + "b" * 32
+        record.write_text(json.dumps(["earlier-"]))
+        self.seed_vms([left, other])
+        self.supervisor.prefix_record = record
+        self.supervisor.recover()
+        self.assertEqual(self.vms(), [other])
+        self.assertEqual(json.loads(record.read_text()), [PREFIX])
+
+    def test_recovery_records_the_prefix_so_a_later_change_still_knows_it(self) -> None:
+        self.supervisor.prefix_record = self.dir / "vm-prefixes.json"
+        self.supervisor.recover()
+        self.assertEqual(json.loads((self.dir / "vm-prefixes.json").read_text()), [PREFIX])
+
     def test_recovery_deletes_only_vms_this_supervisor_owns(self) -> None:
         foreign = ["hand-made", PREFIX + "not-hexadecimal", "other-tart-0123456789abcdef0123456789abcdef"]
         self.seed_vms([OWNED, *foreign])
