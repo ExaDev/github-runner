@@ -149,6 +149,32 @@ class StoragePreflightTest(unittest.TestCase):
             storage(reserve="lots")
 
 
+class DataDiskPathTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.work = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.work)
+
+    def datadisk(self, colima_home: str, profile: str) -> str:
+        output = self.work / "datadisk"
+        variables = {"storage_home": "/Users/node", "datadisk_output": str(output), "github_runner_cluster_runtime_colima_home": colima_home, "github_runner_cluster_effective_runtime": {"kind": "colima", "colima_profile": profile}}
+        result = subprocess.run([ANSIBLE_PLAYBOOK, str(ROOT / "tests" / "colima_datadisk" / "render.yml"), "-e", json.dumps(variables)], capture_output=True, text=True, check=False, cwd=self.work, env=ansible_env())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return output.read_text()
+
+    def test_the_data_disk_is_in_the_profiles_colima_home(self) -> None:
+        # An empty home is what tasks/runtime.yml publishes for Colima's own default, ~/.colima.
+        for home, profile, path in (("", "default", "/Users/node/.colima/_lima/_disks/colima/datadisk"), ("", "node", "/Users/node/.colima/_lima/_disks/colima-node/datadisk"), ("/Users/node/.colima-node", "default", "/Users/node/.colima-node/_lima/_disks/colima/datadisk")):
+            with self.subTest(home=home, profile=profile):
+                self.assertEqual(self.datadisk(home, profile), path)
+
+    def test_no_path_is_built_from_the_colima_home_that_is_empty_for_the_default(self) -> None:
+        # github_runner_cluster_runtime_colima_home is for COLIMA_HOME, set only when it is not empty; a path begins with github_runner_cluster_runtime_colima_dir.
+        joined = re.compile(r"runtime_colima_home\s*(?:\}\}\s*/|~\s*['\"]/)")
+        sources = sorted(path for suffix in ("*.yml", "*.j2") for path in (ROOT / "roles").rglob(suffix))
+        self.assertTrue(sources)
+        self.assertEqual([f"{path.relative_to(ROOT)}: {match.group(0)}" for path in sources for match in joined.finditer(path.read_text())], [])
+
+
 def function_source(name: str) -> str:
     match = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", ENTRYPOINT.read_text(), re.MULTILINE | re.DOTALL)
     assert match is not None, f"{name} is not defined in node-entrypoint.sh"
