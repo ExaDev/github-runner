@@ -61,7 +61,7 @@ A launchd agent in the connecting user's login session, one per instance, starts
 3. waits for the Tart guest agent, then starts the guest's runner through `tart exec`, passing the runner configuration on standard input so it never appears in an argument list, a file or a log;
 4. when the runner exits, stops and deletes the VM and removes the registration.
 
-The supervisor only ever stops or deletes a VM, or deregisters a runner, whose name is its prefix plus 32 hexadecimal digits, and the prefix defaults to one that carries the host's inventory name so that supervisors on different hosts never touch each other's runners. A VM it could not delete keeps holding its slot, so a stuck VM can never let the host exceed its slot count. At start it deletes every such VM and offline registration a previous run left behind, and a reaper retries deletions every `github_runner_macos_tart_runner_reap_interval_seconds`.
+The supervisor only ever stops or deletes a VM, or deregisters a runner, whose name is its prefix plus 32 hexadecimal digits, and the prefix defaults to one that carries the host's inventory name so that supervisors on different hosts never touch each other's runners. A VM it could not delete keeps holding its slot, so a stuck VM can never let the host exceed its slot count. At start it deletes every such VM and offline registration a previous run left behind, and a reaper retries deletions every `github_runner_macos_tart_runner_reap_interval_seconds`. It records each prefix it has used in `vm-prefixes.json` beside its settings until no VM carries it, so after a prefix change the VMs left under the earlier one are still removed. A VM stranded before this record existed is not known to it.
 
 ## Settings
 
