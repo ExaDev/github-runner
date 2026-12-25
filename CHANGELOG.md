@@ -1,3 +1,10 @@
+## [4.12.5](https://github.com/ExaDev/github-runner/compare/v4.12.4...v4.12.5) (2026-12-25)
+
+### Tests
+
+* give the recent-listener heartbeat test a margin under the settle time ([1f98adb](https://github.com/ExaDev/github-runner/commit/1f98adbb00a1f4aad7138e032e2651667e7607eb))
+* make the API-wait test refuse two attempts before it answers ([6f180b4](https://github.com/ExaDev/github-runner/commit/6f180b433f7f6095dd69415d50ed64333cd5a555))
+
 ## [4.12.4](https://github.com/ExaDev/github-runner/compare/v4.12.3...v4.12.4) (2026-12-25)
 
 ### Bug Fixes
