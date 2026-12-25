@@ -1,3 +1,9 @@
+## [3.29.3](https://github.com/ExaDev/github-runner/compare/v3.29.2...v3.29.3) (2026-12-25)
+
+### Bug Fixes
+
+* **cluster:** find the data disk on a host with Colima's default home ([b9123b1](https://github.com/ExaDev/github-runner/commit/b9123b1f150b9f17cefb400e6a3581ce84900f19))
+
 ## [3.29.2](https://github.com/ExaDev/github-runner/compare/v3.29.1...v3.29.2) (2026-12-25)
 
 ### Tests
