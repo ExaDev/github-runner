@@ -1,3 +1,9 @@
+## [4.12.4](https://github.com/ExaDev/github-runner/compare/v4.12.3...v4.12.4) (2026-12-25)
+
+### Bug Fixes
+
+* **tart-runner:** remove VMs left under an earlier name prefix ([dccf1f1](https://github.com/ExaDev/github-runner/commit/dccf1f171b14665ef53be8711a6298671170cdb0))
+
 ## [4.12.3](https://github.com/ExaDev/github-runner/compare/v4.12.2...v4.12.3) (2026-12-24)
 
 ### Build System
