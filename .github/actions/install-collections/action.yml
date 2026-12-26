@@ -1,0 +1,29 @@
+# The one place CI installs Ansible collections: the commits a requirements file pins, fetched from GitHub and never from Galaxy, restored from the Actions cache when that file is unchanged. Needs ansible-galaxy on PATH.
+name: Install Ansible collections
+description: Install pinned Ansible collections without Ansible Galaxy
+inputs:
+  requirements:
+    description: Requirements file pinning each collection to a git commit
+    default: .github/collections.yml
+  path:
+    description: Directory to install into; empty for the user's default collections path
+    default: ""
+runs:
+  using: composite
+  steps:
+    - id: target
+      shell: bash
+      env:
+        TARGET: ${{ inputs.path }}
+      run: echo "path=${TARGET:-$HOME/.ansible/collections}" >> "$GITHUB_OUTPUT"
+    - id: cache
+      uses: actions/cache@v6
+      with:
+        path: ${{ steps.target.outputs.path }}
+        key: ansible-collections-${{ hashFiles(inputs.requirements) }}
+    - if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        REQUIREMENTS: ${{ inputs.requirements }}
+        TARGET: ${{ steps.target.outputs.path }}
+      run: ansible-galaxy collection install --no-deps -r "$REQUIREMENTS" -p "$TARGET"

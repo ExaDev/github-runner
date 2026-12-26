@@ -1,0 +1,6 @@
+---
+# The lowest kubernetes.core galaxy.yml accepts, for the Helm apply test; tests/unit/test_galaxy_installs.py holds the two together.
+collections:
+  - name: https://github.com/ansible-collections/kubernetes.core.git
+    type: git
+    version: 0f472b53e2ee73e11b5f9067ab0826d76183c157  # 6.5.0
