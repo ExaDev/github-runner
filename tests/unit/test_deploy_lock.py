@@ -29,6 +29,10 @@ KUBECTL = """
         print("E0101 memcache.go: couldn't get resource list for metrics.k8s.io/v1beta1", file=sys.stderr)
     if os.path.exists(os.path.join(os.environ["STATE"], "down")):
         print("The connection to the server was refused", file=sys.stderr); sys.exit(1)
+    if args[0] != "get" and os.path.exists(os.path.join(os.environ["STATE"], "forbidden")):
+        with open(os.path.join(os.environ["STATE"], "writes"), "a") as writes:
+            writes.write("w")
+        print("Error from server (Forbidden)", file=sys.stderr); sys.exit(1)
     def load():
         return json.load(open(store)) if os.path.exists(store) else None
     def save(lease, version):
@@ -171,6 +175,13 @@ class LockTest(unittest.TestCase):
         for completed in (self.run_lock("take", "kube-system", "deploy", "600", "run-a", "host1"), self.release()):
             self.assertEqual(completed.returncode, 75, completed.stderr)
             self.assertIn("connection to the server was refused", completed.stderr)
+
+    def test_a_write_the_api_rejects_ends_the_call_at_once(self) -> None:
+        (self.state / "forbidden").touch()
+        completed = self.run_lock("take", "kube-system", "deploy", "600", "run-a", "host1")
+        self.assertEqual(completed.returncode, 75, completed.stderr)
+        self.assertIn("Forbidden", completed.stderr)
+        self.assertEqual((self.state / "writes").read_text(), "w")
 
     def test_a_bad_call_is_a_usage_error(self) -> None:
         for args in ((), ("take", "kube-system", "deploy"), ("take", "kube-system", "deploy", "soon", "run", "host"), ("release", "kube-system", "deploy", "run"), ("steal", "a", "b", "c", "d")):

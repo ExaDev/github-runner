@@ -77,15 +77,15 @@ for ((attempt = 0; attempt < 50; attempt++)); do
     [ "$held_by" = "$run" ] || members=""
     verb=replace
     [ -n "$version" ] || verb=create
-    if manifest "$run" "$((now + seconds))" "$seconds" "$(with_member add "$members")" "" "$version" | write_lease "$verb"; then exit 0; fi
+    if write_lease "$verb" < <(manifest "$run" "$((now + seconds))" "$seconds" "$(with_member add "$members")" "" "$version"); then exit 0; fi
   else
     if [ -z "$held_by" ] && [ "$released_by" = "$run" ]; then exit 0; fi
     [ "$held_by" = "$run" ] || refuse "Lease $namespace/$name is held by ${held_by:-nobody}, not $run: this run outlasted the Lease and another run may have applied at the same time"
     left="$(with_member remove "$members")"
     if [ -n "$left" ]; then
-      if manifest "$run" "$expires" "$((expires - now > 0 ? expires - now : 1))" "$left" "" "$version" | write_lease replace; then exit 0; fi
+      if write_lease replace < <(manifest "$run" "$expires" "$((expires - now > 0 ? expires - now : 1))" "$left" "" "$version"); then exit 0; fi
     else
-      if manifest "" 0 1 "" "$run" "$version" | write_lease replace; then exit 0; fi
+      if write_lease replace < <(manifest "" 0 1 "" "$run" "$version"); then exit 0; fi
     fi
   fi
 done
