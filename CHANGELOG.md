@@ -1,3 +1,10 @@
+## [4.13.1](https://github.com/ExaDev/github-runner/compare/v4.13.0...v4.13.1) (2026-12-26)
+
+### Continuous Integration
+
+* give offline ansible-lint the pinned collections ([54b0383](https://github.com/ExaDev/github-runner/commit/54b038377ea8edf76afa82694f5d43f9c52e3bf0))
+* install collections without a live Ansible Galaxy ([4e30421](https://github.com/ExaDev/github-runner/commit/4e30421fa67beccad3e096a33a3671aa9d78575a))
+
 ## [4.13.0](https://github.com/ExaDev/github-runner/compare/v4.12.10...v4.13.0) (2026-12-26)
 
 ### Features
