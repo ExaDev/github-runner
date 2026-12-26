@@ -9,7 +9,7 @@
 #
 # No controller is installed, only the CRDs, so nothing reconciles the scale sets and no GitHub credential is needed.
 #
-# The floor version comes from tests/helm_apply/kubernetes-core-floor.sh, which the workflow uses too.
+# The floor version comes from tests/helm_apply/kubernetes-core-floor.sh; .github/collections-kubernetes-core-floor.yml pins that version for the workflow.
 #
 # Usage: HELM3=<helm 3 binary> HELM4=<helm 4 binary> KUBERNETES_CORE_FLOOR=<collections directory> tests/helm_apply/run.sh. Needs Docker, kind, kubectl, python3 with PyYAML, and ansible-playbook (ANSIBLE_PLAYBOOK overrides which) with the kubernetes.core collection (the version galaxy.yml accepts) and the kubernetes Python package; KUBERNETES_CORE_FLOOR is a collections directory holding kubernetes.core at exactly the lowest version galaxy.yml accepts. Creates a kind cluster named grtest-helm-apply and removes it on exit; GRTEST_KEEP=1 keeps it.
 set -euo pipefail
