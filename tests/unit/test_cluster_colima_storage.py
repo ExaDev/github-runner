@@ -201,7 +201,7 @@ class AppliedCeilingReadTest(unittest.TestCase):
         output = self.work / "storage.json"
         write = {"name": "Write the result", "ansible.builtin.copy": {"content": "{{ github_runner_cluster_colima_storage | to_json }}", "dest": str(output), "mode": "0600"}}
         playbook.write_text(yaml.safe_dump([{"name": "Run the role's ceiling task", "hosts": "localhost", "connection": "local", "gather_facts": False, "tasks": [task, write]}], width=10000))
-        common = {"github_runner_cluster_colima_storage_guest": {"stdout": guest_df(CAPACITY, USED, ROOT_RESERVED)}, "github_runner_cluster_colima_storage_disk": {"stdout": disk_du(64 * GIB // KIB)}, "github_runner_cluster_colima_storage_host": {"stdout": host_df(20 * GIB // KIB)}, "github_runner_cluster_colima_storage_discard": {"stdout": "4294966784"}, "github_runner_cluster_colima_disk_reserve_gib": 3}
+        common = {"github_runner_cluster_colima_image_maximum_gc_age": "24h", "github_runner_cluster_colima_storage_guest": {"stdout": guest_df(CAPACITY, USED, ROOT_RESERVED)}, "github_runner_cluster_colima_storage_disk": {"stdout": disk_du(64 * GIB // KIB)}, "github_runner_cluster_colima_storage_host": {"stdout": host_df(20 * GIB // KIB)}, "github_runner_cluster_colima_storage_discard": {"stdout": "4294966784"}, "github_runner_cluster_colima_disk_reserve_gib": 3}
         for name, env, kept in (("missing", None, False), ("empty", "", False), ("without the line", "K3S_NODE_NAME=node1\n", False), ("with the line", "K3S_NODE_NAME=node1\nK3S_STORAGE_CEILING_GIB=78\nK3S_ROLE=server\n", True)):
             with self.subTest(env=name):
                 variables = {**common, "github_runner_cluster_colima_storage_env": {} if env is None else {"content": base64.b64encode(env.encode()).decode()}}
