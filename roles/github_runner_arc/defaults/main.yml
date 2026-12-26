@@ -269,6 +269,8 @@ github_runner_arc_reconciler_playbook: arc.yml
 github_runner_arc_reconciler_requirements: requirements.yml
 github_runner_arc_reconciler_limit: ""
 github_runner_arc_reconciler_inventory: ""
+# The nodes a pass may run on. A job in a privileged profile (Docker-in-Docker or an image build) can reach its node's filesystem, and so the tokens of a pass running there: where the fleet has such profiles, set this to a label of nodes none of them can be scheduled on.
+github_runner_arc_reconciler_node_selector: "{{ github_runner_arc_platform_node_selector }}"
 # How often a pass looks for a new commit (a cron schedule), and how long an applied commit stands before it is applied again to correct drift.
 github_runner_arc_reconciler_schedule: "*/5 * * * *"
 github_runner_arc_reconciler_resync_seconds: 3600

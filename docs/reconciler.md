@@ -14,7 +14,7 @@ The host half (`github_runner_cluster`: Compose files, the Colima VM, k3s, Tails
 
 ## Settings
 
-Set these in the variables of the inventory host that installs ARC (the host `arc.yml` runs as, usually `host_vars/<host>.yml` in the fleet repository):
+Set these in the variables of the inventory host that installs ARC (the host `arc.yml` runs as, usually `host_vars/<host>.yml` in the fleet repository). Where several hosts of one cluster install ARC, set `github_runner_arc_reconciler_enabled` and its settings in the cluster's `group_vars`: validation refuses hosts that disagree, since each would undo the other.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -44,6 +44,10 @@ github_runner_arc_reconciler_limit: <host>
 ```
 
 ## Who can change the cluster
+
+A job in a privileged profile (Docker-in-Docker or an image build) can reach the filesystem of the node it runs on, and so the tokens of a pass on that node: with such profiles, set `github_runner_arc_reconciler_node_selector` to nodes they cannot be scheduled on, or treat whoever can run a job in them as able to change the cluster.
+
+The collection's own dependencies (`kubernetes.core`, `community.docker` and `community.general`) are version ranges, and a pass runs whatever the fleet's requirements file resolves to with `cluster-admin`, so pin an exact version of each there.
 
 The ServiceAccount is bound to `cluster-admin`: the ARC role installs CRDs, ClusterRoles, PriorityClasses, namespaces and node labels and taints, which no narrower role covers. So a merge to the watched branch is a cluster-admin action, and the fleet repository's branch rules and required checks are the gate. A change to this collection reaches a fleet only through a tag bump in the fleet's requirements file, which is a merge in the fleet repository too.
 
@@ -86,7 +90,7 @@ A run the reconciler started sets `github_runner_arc_reconciler_running`, and th
 
 ## One run at a time
 
-Every run of the ARC role that changes the cluster holds the deploy lock, a Lease (`github_runner_arc_deploy_lock_namespace`/`github_runner_arc_deploy_lock_name`, default `kube-system/github-runner-arc-deploy`), from before its first change until it ends, whether an operator or the reconciler started it. A run that finds the lock held fails before changing anything and names the holder; a reconciler pass that fails this way is simply tried again on its next schedule. Check-mode runs take no lock. `concurrencyPolicy: Forbid` also keeps two passes of the CronJob apart, and `activeDeadlineSeconds` (`github_runner_arc_reconciler_deadline_seconds`) stops a pass that hangs. A run that dies holding the lock blocks others until it expires after `github_runner_arc_deploy_lock_seconds` (default 7200, which must exceed the reconciler's deadline); `kubectl -n kube-system delete lease github-runner-arc-deploy` frees it sooner once that run is known to be dead.
+Every run of the ARC role that changes the cluster holds the deploy lock, a Lease (`github_runner_arc_deploy_lock_namespace`/`github_runner_arc_deploy_lock_name`, default `kube-system/github-runner-arc-deploy`), from before its first change until it ends, whether an operator or the reconciler started it. The hosts of one run that install ARC share it. A run that finds the lock held by another fails before changing anything and names the holder; a reconciler pass that fails this way is simply tried again on its next schedule. Check-mode runs take no lock. `concurrencyPolicy: Forbid` also keeps two passes of the CronJob apart, and `activeDeadlineSeconds` (`github_runner_arc_reconciler_deadline_seconds`) stops a pass that hangs. A run that dies holding the lock blocks others until it expires after `github_runner_arc_deploy_lock_seconds` (default 7200, which must exceed the reconciler's deadline); `kubectl -n kube-system delete lease github-runner-arc-deploy` frees it sooner once that run is known to be dead.
 
 ## When it is broken
 
