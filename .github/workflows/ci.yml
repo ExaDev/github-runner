@@ -273,7 +273,7 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Lint the collection
         # playbooks/collections/ansible_collections/exadev/github_runner is a symlink back to this checkout's own root, for local FQCN resolution (see ansible/ansible.cfg's comment on roles_path). Excluding it stops ansible-lint's own directory walk from following that symlink back into the tree it is already linting, which otherwise relints the whole collection a second time under a growing path on every recursion.
-        run: ansible-lint --profile production --exclude playbooks/collections
+        run: ansible-lint --offline --profile production --exclude playbooks/collections
 
   collection-build:
     name: Collection build check
@@ -302,7 +302,7 @@ jobs:
           set -euo pipefail
           tarball=$(ls exadev-github_runner-*.tar.gz)
           install_path="$(mktemp -d)"
-          ansible-galaxy collection install "$tarball" -p "$install_path"
+          ansible-galaxy collection install --no-deps "$tarball" -p "$install_path"
           export ANSIBLE_COLLECTIONS_PATH="$install_path"
           echo "Roles shipped in the built collection:"
           ls "$install_path/ansible_collections/exadev/github_runner/roles"

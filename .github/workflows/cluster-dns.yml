@@ -12,6 +12,8 @@ on:
       - plugins/filter/cluster_dns.py
       - tests/cluster_dns/**
       - .github/workflows/cluster-dns.yml
+      - .github/actions/install-collections/**
+      - .github/collections*.yml
   workflow_dispatch:
 
 concurrency:
@@ -39,9 +41,12 @@ jobs:
           fi
           # The kubernetes Python client is what kubernetes.core's modules use; the role installs it on a fleet host itself (github_runner_k8s_client).
           "${RUNNER_TEMP}/venv/bin/pip" install --quiet --prefer-binary ansible-core kubernetes
-          # --no-cache: as in mesh-integration.yml, a Galaxy response cache entry left empty by a retried request fails the install.
-          "${RUNNER_TEMP}/venv/bin/ansible-galaxy" collection install --no-cache -r ansible/requirements.yml -p "${RUNNER_TEMP}/collections"
           echo "${RUNNER_TEMP}/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Install the pinned collections
+        uses: ./.github/actions/install-collections
+        with:
+          path: ${{ runner.temp }}/collections
 
       - name: Run the cluster DNS test
         env:

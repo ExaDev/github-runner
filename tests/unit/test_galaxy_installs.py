@@ -1,6 +1,6 @@
-"""Checks that every ansible-galaxy install that reaches a Galaxy server runs without the server response cache.
+"""Checks that CI installs collections without a live Galaxy, and that the installs which do reach a Galaxy server run without the server response cache.
 
-ansible-core's _call_galaxy (ansible/galaxy/api.py) writes an empty cache entry before it sends a request, and fills it only when the request succeeds. The call is retried on a 429, 502 or 520, and the retry finds the empty entry, which is unexpired, and fails with "Missing expected 'results' in ansible-galaxy cache". --no-cache leaves the cache out, so the retry asks the server again.
+CI installs through one place, .github/actions/install-collections, from the git commits the .github/collections*.yml files pin, so a Galaxy outage fails no job. bootstrap.sh and scripts/reconcile.sh run outside CI, on a user's machine and in a fleet's cluster, and resolve from Galaxy: ansible-core's _call_galaxy (ansible/galaxy/api.py) writes an empty cache entry before it sends a request, and fills it only when the request succeeds. The call is retried on a 429, 502 or 520, and the retry finds the empty entry, which is unexpired, and fails with "Missing expected 'results' in ansible-galaxy cache". --no-cache leaves the cache out, so the retry asks the server again.
 """
 
 from __future__ import annotations
@@ -17,27 +17,69 @@ from ansible.errors import AnsibleError
 from ansible.galaxy import api
 
 ROOT = Path(__file__).resolve().parents[2]
-INSTALL = re.compile(r"ansible-galaxy\"? collection install(?P<args>[^\n]*)")
+# Any command that fetches collections or roles, however ansible-galaxy is spelled on the line.
+INSTALL = re.compile(r"ansible-galaxy[\"']?\s+(?:(?:collection|role)\s+)?(?:install|download)\b(?P<args>[^\n]*)")
+ACTION = ".github/actions/install-collections/action.yml"
+# Outside CI, resolving a user's or a fleet's own requirements.
+RUNTIME = {"bootstrap.sh", "scripts/reconcile.sh"}
 
 
 def install_lines() -> list[tuple[str, str]]:
-    """Every ansible-galaxy collection install in the workflows and shell scripts that resolves from a server: (file, arguments). An install of a local tarball reaches no server."""
-    files = sorted((ROOT / ".github" / "workflows").glob("*.yml")) + sorted(ROOT.glob("*.sh"))
-    found = []
-    for path in files:
-        for match in INSTALL.finditer(path.read_text()):
-            if '"$tarball"' not in match.group("args"):
-                found.append((str(path.relative_to(ROOT)), match.group("args")))
-    return found
+    """Every ansible-galaxy install or download in the workflows, actions, shell scripts, Dockerfiles and release configuration: (file, arguments)."""
+    patterns = (".github/**/*.yml", "*.sh", "scripts/**/*.sh", "tests/**/*.sh", "tests/**/*.yml", "**/Dockerfile", ".releaserc.json")
+    files = sorted({path for pattern in patterns for path in ROOT.glob(pattern) if "node_modules" not in path.parts and "collections" not in path.relative_to(ROOT).parts[:-1]})
+    return [(str(path.relative_to(ROOT)), match.group("args")) for path in files for match in INSTALL.finditer(path.read_text())]
+
+
+def pins(name: str) -> dict[str, str]:
+    """A pins file as {collection: release}, from the tag comment beside each commit."""
+    text = (ROOT / ".github" / name).read_text()
+    entries = re.findall(r"- name: https://github\.com/ansible-collections/(\S+?)\.git\n\s+type: git\n\s+version: [0-9a-f]{40}  # ([0-9.]+)", text)
+    assert len(entries) == text.count("- name:"), f"{name}: every entry is a GitHub repository pinned to a commit, with its release in a comment"
+    return dict(entries)
+
+
+def release(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
 
 
 class GalaxyInstallTest(unittest.TestCase):
-    def test_every_install_from_a_server_runs_without_the_response_cache(self) -> None:
+    def test_ci_installs_collections_only_through_the_shared_action(self) -> None:
         lines = install_lines()
-        self.assertGreater(len(lines), 0)
+        self.assertIn(ACTION, [path for path, _ in lines])
         for path, args in lines:
             with self.subTest(path=path, args=args):
-                self.assertIn("--no-cache", args.split())
+                if path in RUNTIME:
+                    self.assertIn("--no-cache", args.split())
+                elif path != ACTION:
+                    # A locally built tarball, without the dependencies that would be resolved from Galaxy.
+                    self.assertIn('"$tarball"', args)
+                    self.assertIn("--no-deps", args.split())
+                else:
+                    self.assertIn("--no-deps", args.split())
+
+    def test_the_check_sees_each_way_of_writing_a_direct_install(self) -> None:
+        for line in ('ansible-galaxy collection install kubernetes.core', '"${venv}/bin/ansible-galaxy" collection install -r x.yml', "ansible-galaxy install -r x.yml", "ansible-galaxy role install x", "ansible-galaxy collection download x"):
+            with self.subTest(line=line):
+                self.assertIsNotNone(INSTALL.search(line))
+
+    def test_ansible_lint_installs_nothing(self) -> None:
+        # Without --offline, ansible-lint installs the collections galaxy.yml depends on from Galaxy by itself.
+        runs = re.findall(r"run: ansible-lint (.*)", (ROOT / ".github" / "workflows" / "ci.yml").read_text())
+        self.assertEqual(len(runs), 1)
+        self.assertIn("--offline", runs[0].split())
+
+    def test_the_pins_satisfy_the_requirements_and_the_floor_is_galaxy_ymls(self) -> None:
+        current = pins("collections.yml")
+        galaxy = (ROOT / "galaxy.yml").read_text()
+        required = dict(re.findall(r'^  (\w+\.\w+): ">=([0-9.]+)"', galaxy, re.M))
+        self.assertGreater(len(required), 0)
+        for name, floor in required.items():
+            with self.subTest(name=name):
+                self.assertGreaterEqual(release(current[name]), release(floor))
+        for name in re.findall(r"- name: (\S+)", (ROOT / "ansible" / "requirements.yml").read_text()):
+            self.assertIn(name, current)
+        self.assertEqual(pins("collections-kubernetes-core-floor.yml"), {"kubernetes.core": required["kubernetes.core"]})
 
     def call_after_one_bad_gateway(self, no_cache: bool) -> tuple[list[str], BaseException | None]:
         """Call the Galaxy API through ansible-core's own _call_galaxy, whose first request answers 502: the requests it sent, and what it raised (None when it succeeded)."""
