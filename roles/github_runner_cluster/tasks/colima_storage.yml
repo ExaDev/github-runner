@@ -103,7 +103,8 @@
              | exadev.github_runner.cluster_colima_storage(github_runner_cluster_colima_storage_disk.stdout, github_runner_cluster_colima_storage_host.stdout,
                                                          github_runner_cluster_colima_disk_reserve_gib, github_runner_cluster_colima_storage_discard.stdout,
                                                          ((github_runner_cluster_colima_storage_env.content | default('') | b64decode)
-                                                          | regex_findall('(?m)^K3S_STORAGE_CEILING_GIB=([0-9]+)$') | first | default(''))) }}
+                                                          | regex_findall('(?m)^K3S_STORAGE_CEILING_GIB=([0-9]+)$') | first | default('')),
+                                                         github_runner_cluster_colima_image_maximum_gc_age) }}
 
     - name: Say what the node's storage is bounded to
       ansible.builtin.debug:
