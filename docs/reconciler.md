@@ -14,7 +14,7 @@ The host half (`github_runner_cluster`: Compose files, the Colima VM, k3s, Tails
 
 ## Settings
 
-Set these in the variables of the inventory host that installs ARC (the host `arc.yml` runs as, usually `host_vars/<host>.yml` in the fleet repository). Where several hosts of one cluster install ARC, set `github_runner_arc_reconciler_enabled` and its settings in the cluster's `group_vars`: validation refuses hosts that disagree, since each would undo the other.
+Set these in the variables of the inventory host that installs ARC (the host `arc.yml` runs as, usually `host_vars/<host>.yml` in the fleet repository). Where several hosts of one cluster install ARC, set `github_runner_arc_reconciler_enabled` and its settings in the cluster's `group_vars`, since hosts that differ overwrite each other's CronJob on every run. Validation refuses hosts that disagree about whether it is enabled; it does not compare the other settings.
 
 | Variable | Default | Meaning |
 |---|---|---|
