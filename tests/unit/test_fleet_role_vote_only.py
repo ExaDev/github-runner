@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from fleet_role_support import (
+    summarise,
     CONTROLLER_ENV,
     ELECTION_TIMEOUT_MS,
     ELIGIBLE_LABEL,
@@ -37,6 +38,7 @@ MINUTE = 60
 HOUR = 60 * MINUTE
 
 PROGRAM = """
+include "fleet-role-stats";
 include "fleet-role-vote-only";
 # Plays the passes in the input, each giving the next what it published and the taint its action left, as the cluster does.
 reduce .passes[] as $p ({hosts: null, held: false, note: null, out: []};
@@ -44,7 +46,8 @@ reduce .passes[] as $p ({hosts: null, held: false, note: null, out: []};
   | ({metadata: {name: "a", labels: $p.labels, annotations: (if .note == null then {} else {"KEY": .note} end)},
       spec: {taints: (if .held then [TAINT] else [] end)},
       status: {conditions: [{type: "Ready", status: $p.status, lastTransitionTime: ($p.transition | todate)}]}}) as $node
-  | vote_only({config: $p.config, nodes: [$node], probes: {a: {samples: $p.samples}}, previous: $state.hosts}) as $r
+  | ($p.config + {pressure_threshold: 0, available_floor_percent: 0}) as $limit
+  | vote_only({config: $p.config, nodes: [$node], probes: {a: ({samples: $p.samples} | window_summary($limit; "a"; {a: $p.transition}))}, previous: $state.hosts}) as $r
   | .hosts = $r.hosts
   | (reduce $r.actions[] as $a (.; if $a.kind == "hold" then .held = true | .note = ({since: $a.since} | tojson) else .held = false | .note = null end))
   | .out += [{t: $p.config.now, held, actions: [$r.actions[].kind], host: $r.hosts.a}])
@@ -173,6 +176,7 @@ class PathTest(unittest.TestCase):
             probes[name] = {"samples": [{"t": int(at), "late_ms": 0.0, "tcp": {"a": ms}} for at, ms in zip(times(len(readings), self.NOW - (HOUR if name in stale else 0)), readings, strict=True)]}
         config = {"now": self.NOW, "election_timeout_ms": ELECTION_TIMEOUT_MS, "sample_seconds": SAMPLE_SECONDS, "voter_label": VOTER_LABEL, "eligible_label": ELIGIBLE_LABEL, "vote_only": True}
         state = {"config": config, "nodes": [as_node(name) for name in "a" + others], "probes": probes, "previous": None}
+        state["probes"] = summarise(probes, state["nodes"])
         completed = subprocess.run(["jq", "-c", "-L", str(SCRIPTS), 'include "fleet-role-vote-only"; vote_only(.)'], input=json.dumps(state), capture_output=True, text=True, check=False)
         self.assertEqual(completed.returncode, 0, completed.stderr)
         result: dict[str, Any] = json.loads(completed.stdout)

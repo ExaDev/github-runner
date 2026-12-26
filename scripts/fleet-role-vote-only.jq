@@ -71,30 +71,28 @@ def vote_only($s):
    # A run of Ready counts for something only when it is longer than each of the runs the host has already broken: one that drops out every forty minutes has shown nothing by staying up for thirty.
    | ([$window_seconds, (range(1; $spells | length) | $spells[.] - $spells[. - 1])] | max) as $run_needed
    | (($spells | length) > 1 and $run < $run_needed) as $flapping
-   # The readings since the node last became Ready: those before an outage say nothing of the host that came back.
-   | ([($s.probes[$name].samples // [])[] | select($transition == null or .t >= $transition)] | .[-window_samples:]) as $samples
-   | [$samples[] | .late_ms | select(. != null)] as $late
-   | ($samples[-1].t != null and $samples[-1].t >= $now - $stale_seconds and ($late | length) >= window_samples) as $read
-   | [$samples[] | .stall_ms | select(. != null and . >= $c.election_timeout_ms)] as $stalls
-   | ($late | nearest_rank(sustained_percentile)) as $late_typical
-   | ($late | nearest_rank(tail_percentile)) as $late_tail
+   # The readings since the node last became Ready: those before an outage say nothing of the host that came back. The probe takes them over that span itself (held, and since_ready below), and figures taken for another span, before its next sample has seen the node come back, are no reading.
+   | ($s.probes[$name] // {}) as $probe
+   | (if $probe.held != null and $probe.held.ready_at == $transition then $probe.held else {samples: 0, readings: 0, stalls: 0} end) as $own
+   | ($probe.t != null and $probe.t >= $now - $stale_seconds and $own.readings >= window_samples) as $read
+   | $own.p50_ms as $late_typical
+   | $own.p99_ms as $late_tail
    # The path into the server as the other nodes find it (inbound_path). Connects made while the server was not Ready are left out, since they fail on any path.
-   | (reduce ($readers[] | select(. != $name)) as $reader ({};
-        .[$reader] = (($s.probes[$reader] // {}) | .samples = [(.samples // [])[] | select($transition == null or .t >= $transition)]))) as $readings
-   | inbound_path(if $server then $readings else {} end; $name; $now; $stale_seconds; $c.election_timeout_ms) as $path
+   | inbound_path(if $server then ($readers | map(select(. != $name) | {key: ., value: ($s.probes[.] // {})}) | from_entries) else {} end;
+       $name; $now; $stale_seconds; $c.election_timeout_ms; .since_ready | select(.ready_at == $transition) | del(.ready_at)) as $path
    # With no other node to read it, nothing could ever say the path is clear.
    | ($server and any($readers[]; . != $name)) as $path_read
    | [
        (if $flapping then "the node stopped being Ready \($spells | length) times in the last \(longest_default_job_seconds) s, the last \($now - $spells[-1]) s ago" else empty end),
-       (if $read and $late_typical >= $heartbeat_ms then "the node's processes were held up for \($late_typical | round2) ms or more in half of \($late | length) samples, not under a heartbeat (\($heartbeat_ms) ms)" else empty end),
-       (if ($stalls | length) >= burst_stalls then "the node's processes were not run for an election timeout (\($c.election_timeout_ms) ms) or longer in \($stalls | length) of the last \($samples | length) sample periods, the longest \($stalls | max | round2) ms" else empty end),
+       (if $read and $late_typical >= $heartbeat_ms then "the node's processes were held up for \($late_typical | round2) ms or more in half of \($own.readings) samples, not under a heartbeat (\($heartbeat_ms) ms)" else empty end),
+       (if $own.stalls >= burst_stalls then "the node's processes were not run for an election timeout (\($c.election_timeout_ms) ms) or longer in \($own.stalls) of the last \($own.samples) sample periods, the longest \($own.longest_ms | round2) ms" else empty end),
        (if $ready and $path.slow then "the path into the node is slow from \($path.by | keys | listed): each had late connects (a heartbeat, \($heartbeat_ms) ms, or more), at least \([$path.by[].late] | min) in a window" else empty end)
      ] as $reasons
    | [
        (if $flapping then "a run of Ready of \($run_needed) s, longer than any it has broken" elif $ready | not then "the node to be Ready" else empty end),
        (if $read | not then "a fresh window of \(window_samples) readings since the node became Ready"
         elif $late_tail >= $heartbeat_ms then "the \(tail_percentile)th percentile of how long processes are held up, \($late_tail | round2) ms, to be under a heartbeat (\($heartbeat_ms) ms)" else empty end),
-       (if ($stalls | length) > 0 then "a window without a stall of an election timeout (\($c.election_timeout_ms) ms), of which the last holds \($stalls | length)" else empty end),
+       (if $own.stalls > 0 then "a window without a stall of an election timeout (\($c.election_timeout_ms) ms), of which the last holds \($own.stalls)" else empty end),
        (if $path_read and ($path.clear | not) then "another node to find the path into the node clear: the \(tail_percentile)th percentile of its connects, over a fresh window since the node became Ready, under a heartbeat (\($heartbeat_ms) ms)" else empty end)
      ] as $waiting
    | (if $held then
@@ -111,7 +109,7 @@ def vote_only($s):
        since: (if $action == "hold" then $now elif $held and $action != "release" then ((.metadata.annotations // {})[vote_only_annotation] // "null" | fromjson? | .since?) else null end),
        reasons: $reasons,
        waiting: (if $action == "hold" or ($held and $action != "release") then $waiting else [] end),
-       figures: {ready_run_seconds: $run, ready_run_needed_seconds: $run_needed, held_up_p50_ms: ($late_typical | round2), held_up_p99_ms: ($late_tail | round2), stalls: ($stalls | length), readings: ($late | length), paths: $path.by}
+       figures: {ready_run_seconds: $run, ready_run_needed_seconds: $run_needed, held_up_p50_ms: ($late_typical | round2), held_up_p99_ms: ($late_tail | round2), stalls: $own.stalls, readings: $own.readings, paths: $path.by}
      }] as $hosts
   | {
       hosts: ($hosts | map({key: .name, value: del(.name, .action)}) | from_entries),
