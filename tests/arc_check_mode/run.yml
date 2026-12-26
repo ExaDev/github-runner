@@ -1,0 +1,9 @@
+# Runs the whole ARC role for tests/unit/test_arc_check_mode.py, which puts stand-ins for kubernetes.core, kubectl and helm in front of it and takes the fleet and the role's settings from extra variables.
+- name: Run the ARC role
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Include the role
+      ansible.builtin.include_role:
+        name: exadev.github_runner.github_runner_arc
