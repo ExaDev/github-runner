@@ -13,6 +13,7 @@ on:
       - .github/workflows/arc-upgrade.yml
       - .github/actions/install-collections/**
       - .github/collections*.yml
+      - ansible/requirements.yml
   workflow_dispatch:
 
 concurrency:

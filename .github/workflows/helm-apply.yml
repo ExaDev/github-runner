@@ -15,6 +15,7 @@ on:
       - .github/workflows/helm-apply.yml
       - .github/actions/install-collections/**
       - .github/collections*.yml
+      - ansible/requirements.yml
       - galaxy.yml
   workflow_dispatch:
 
