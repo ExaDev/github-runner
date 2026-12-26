@@ -4,6 +4,8 @@
 
 > An Ansible collection, `exadev.github_runner`, for a self-hosted GitHub Actions runner fleet: GitHub's own [Actions Runner Controller](https://github.com/actions/actions-runner-controller) (ARC) on a k3s cluster that spans Apple Silicon (arm64) and Intel (amd64) hosts on different networks, joined over Tailscale or Headscale. It also holds the runner image and the fleet-health platform's images. A fleet's own inventory, host variables and Helm values live in that fleet's repository, which installs this collection.
 
+This is for whoever runs self-hosted GitHub Actions runners on their own machines, whether that is one host or a fleet. To get help or report a problem, [open an issue](https://github.com/ExaDev/github-runner/issues).
+
 ## Getting started
 
 There are two ways to deploy. A fleet's hosts are managed from a control machine with Ansible, from the fleet's own inventory (see [Ansible](docs/ansible.md) below). `bootstrap.sh`, described here, brings up a single machine from a checkout of this repository without a control node or inventory. It runs the same Ansible role against the machine itself, so both paths deploy identically.
