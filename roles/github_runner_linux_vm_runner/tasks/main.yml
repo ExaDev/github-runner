@@ -141,6 +141,7 @@
       vars:
         github_runner_linux_vm_runner_built_from: "{{ github_runner_linux_vm_runner_image_sha256 }} {{ github_runner_linux_vm_runner_disk_gb }} {{ lookup('ansible.builtin.template', 'template-user-data.j2') }}"
 
+    # A dry run on a new host has made no directory to download into, and no unit to enable below.
     - name: Download the cloud image
       ansible.builtin.get_url:
         url: "{{ github_runner_linux_vm_runner_image_url }}"
@@ -149,6 +150,7 @@
         owner: root
         group: root
         mode: "0644"
+      when: not ansible_check_mode
 
     - name: Build the template
       ansible.builtin.command:
@@ -211,6 +213,7 @@
         name: "{{ github_runner_linux_vm_runner_service }}"
         enabled: true
         daemon_reload: true
+      when: not ansible_check_mode
 
     - name: Look for a pending restart
       ansible.builtin.stat:
