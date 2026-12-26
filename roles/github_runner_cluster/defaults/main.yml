@@ -435,6 +435,8 @@ github_runner_cluster_colima_resize_lease_seconds: "{{ 2 * (github_runner_cluste
 github_runner_cluster_colima_resize_lease_holder: "colima-resize/{{ github_runner_cluster_effective_node_name }}"
 # Not a setting: the kubelet's image GC period, the 5 minutes between its rounds of image garbage collection (ImageGCPeriod in kubernetes pkg/kubelet/kubelet.go, a constant no flag changes).
 github_runner_cluster_kubelet_image_gc_period_seconds: 300
+# How long a Compose node's (server or agent) kubelet keeps an image no container has used, as a duration (imageMaximumGCAge), whatever the disk holds; empty turns it off. A runner image released since is otherwise kept until the disk reaches the GC threshold. A day, since an image the fleet still runs jobs from is used within one, and one it has replaced is not used again. The kubelet expires nothing until it has itself been up this long, and after that removes at once an image it has not seen any container use.
+github_runner_cluster_kubelet_image_maximum_gc_age: 24h
 # How often the Colima VM trims its filesystems (tasks/colima_storage.yml), returning the blocks the guest freed to the host's disk: once every kubelet image GC period, so what one GC round frees is back on the host before the next round. Colima itself trims only as the VM starts. A whole number of minutes, in seconds, that divides an hour, since the trims keep to one clock grid in UTC. The interval is divided evenly into one slot for each host that is a server or marked github_runner_cluster_voter_eligible, in inventory order, so no two etcd voters trim at once; every node still starts one trim in each interval, wherever its slot falls, which is what the disk reserve below counts on. A group with too many such hosts to give each the least slot a trim needs (TRIM_SLOT_MINIMUM_SECONDS in plugins/filter/cluster_colima.py) is refused, and raises this.
 github_runner_cluster_colima_trim_interval_seconds: "{{ github_runner_cluster_kubelet_image_gc_period_seconds }}"
 # Not a setting: the name of the trim's systemd service and timer in the VM.
@@ -466,10 +468,11 @@ github_runner_cluster_kubelet_settings_set: >-
      | map('string') | join('') | length > 0 }}
 # Derived, never set directly: the .env variables the entrypoint writes this host's kubelet drop-in from, passed to the container through docker-compose.kubelet-config.yml.
 github_runner_cluster_kubelet_env: >-
-  {{ {'K3S_IMAGE_GC_HIGH_PERCENT': github_runner_cluster_kubelet_image_gc_high_percent | string,
+  {{ ({'K3S_IMAGE_GC_HIGH_PERCENT': github_runner_cluster_kubelet_image_gc_high_percent | string,
       'K3S_IMAGE_GC_LOW_PERCENT': github_runner_cluster_kubelet_image_gc_low_percent | string,
       'K3S_EVICTION_AVAILABLE': github_runner_cluster_kubelet_eviction_available | string}
-     if github_runner_cluster_kubelet_settings_set | bool else github_runner_cluster_colima_storage.kubelet_env }}
+     if github_runner_cluster_kubelet_settings_set | bool else github_runner_cluster_colima_storage.kubelet_env)
+     | combine({'K3S_IMAGE_MAXIMUM_GC_AGE': github_runner_cluster_kubelet_image_maximum_gc_age} if github_runner_cluster_kubelet_image_maximum_gc_age | length > 0 else {}) }}
 # Not settings: the Lease that serialises every step that takes a node away, as fleet-regrade's core names it (LEASE_NAME and LEASE_NAMESPACE in files/regrade/fleet-regrade-core.sh).
 github_runner_cluster_regrade_lease_name: fleet-regrade
 github_runner_cluster_regrade_lease_namespace: kube-system
