@@ -104,3 +104,10 @@ github_runner_arc_scale_set_protected_namespaces: >-
 
 # The nodeSelector of the platform's control Deployments (heartbeat, autoscaler, node recovery and the role controller): the eligibility label the controller, listeners and runner pods are restricted to, or none while github_runner_arc_node_label_key is empty. A node outside it may be one that comes and goes or runs from storage that fails while the kubelet still reports it Ready, where a Deployment's pod is scheduled and never starts.
 github_runner_arc_platform_node_selector: "{{ {github_runner_arc_node_label_key: github_runner_arc_node_label_value | string} if github_runner_arc_node_label_key | length > 0 else {} }}"
+
+# The namespaces a run may create before applying objects into them. Check mode creates none of them, so every apply of a namespaced object reports one refused only for that as to be created (exadev.github_runner.k8s_namespace_pending).
+github_runner_arc_created_namespaces: >-
+  {{
+    ([github_runner_arc_platform_namespace, github_runner_arc_controller_namespace, github_runner_arc_registry_cache_namespace]
+     + (github_runner_arc_fleet.profiles | map(attribute='namespace') | list)) | unique
+  }}

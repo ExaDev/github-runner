@@ -108,6 +108,8 @@
       loop_control:
         label: "{{ item.kind }}/{{ item.metadata.name }}"
       register: github_runner_arc_api_call
+      changed_when: github_runner_arc_api_call is changed or github_runner_arc_api_call is exadev.github_runner.k8s_namespace_pending(github_runner_arc_created_namespaces, ansible_check_mode)
+      failed_when: github_runner_arc_api_call is failed and github_runner_arc_api_call is not exadev.github_runner.k8s_namespace_pending(github_runner_arc_created_namespaces, ansible_check_mode)
       until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
       retries: "{{ github_runner_arc_api_retries }}"
       delay: "{{ github_runner_arc_api_delay }}"
