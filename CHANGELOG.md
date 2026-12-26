@@ -1,3 +1,9 @@
+## [4.12.7](https://github.com/ExaDev/github-runner/compare/v4.12.6...v4.12.7) (2026-12-26)
+
+### Bug Fixes
+
+* **cluster:** keep the node's .env out of verbose output ([a3627b1](https://github.com/ExaDev/github-runner/commit/a3627b19671749fdaca8c6c0c2d17f37c8995721))
+
 ## [4.12.6](https://github.com/ExaDev/github-runner/compare/v4.12.5...v4.12.6) (2026-12-25)
 
 ### Tests
