@@ -90,6 +90,8 @@ class LinuxVmSupervisorTest(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, {"FAKE_DIR": str(self.dir), "PATH": f"{self.dir}:{os.environ['PATH']}"})
         patcher.start()
         self.addCleanup(patcher.stop)
+        self.key = self.dir / "app-key.pem"
+        self.key.touch()
         self.api = Stub()
         threading.Thread(target=self.api.serve_forever, daemon=True).start()
         self.addCleanup(self.api.server_close)
@@ -99,7 +101,7 @@ class LinuxVmSupervisorTest(unittest.TestCase):
         values: dict[str, object] = {
             "tart_bin": "", "base_image": "/state/template.qcow2", "vm_prefix": PREFIX, "slots": 1, "cpu": 2, "memory_mb": 4096, "disk_gb": 24,
             "organization": "org", "repository": "repo", "label": "dependabot", "extra_labels": [], "runner_group_id": 1, "runner_dir": "", "guest_path": "",
-            "app_id": "1", "installation_id": "2", "key_path": "", "api_url": f"http://127.0.0.1:{self.api.server_port}", "job_timeout_seconds": 5400,
+            "app_id": "1", "installation_id": "2", "key_path": str(self.key), "api_url": f"http://127.0.0.1:{self.api.server_port}", "job_timeout_seconds": 5400,
             "ready_attempts": 1, "ready_interval_seconds": 1, "retry_seconds": 1, "reap_interval_seconds": 1, "qemu_bin": "/usr/bin/qemu-system-x86_64",
             "machine_args": ["-enable-kvm", "-cpu", "host"], "state_dir": str(self.dir / "state"), "vm_user": "vm-runner", "denied_networks": DENIED,
             "platform_labels": ["self-hosted", "Linux", "X64"], **changes,
@@ -180,10 +182,17 @@ class LinuxVmSupervisorTest(unittest.TestCase):
         self.assertRegex(registration["name"], re.escape(PREFIX) + "[0-9a-f]{32}")
         self.assertEqual(self.sent("POST", "/access_tokens"), [{"permissions": {"administration": "write", "metadata": "read", "actions": "read"}}])
 
-    def test_settings_without_a_network_filter_or_a_slot_are_refused(self) -> None:
-        for change in ({"denied_networks": []}, {"slots": 0}):
-            with self.subTest(change), self.assertRaises(ValueError):
-                self.settings(**change)
+    def test_unusable_settings_are_refused_in_one_line_that_names_the_setting(self) -> None:
+        script = [sys.executable, "-c", "import linux_vm_supervisor as s; s.main()", "--config", str(self.dir / "settings.json")]
+        environment = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path[:3]), "PYTHONDONTWRITEBYTECODE": "1"}
+        for change in ({"denied_networks": []}, {"slots": 0}, {"key_path": "/none.pem"}, {"typo": 1}):
+            with self.subTest(change):
+                with self.assertRaises(ValueError):
+                    self.settings(**change)
+                result = vm.subprocess.run(script, env=environment, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(next(iter(change)), result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
 
 
 if __name__ == "__main__":

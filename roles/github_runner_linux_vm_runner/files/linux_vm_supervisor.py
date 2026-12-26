@@ -21,7 +21,7 @@ import subprocess
 import sys
 import urllib.error
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -57,13 +57,18 @@ class Settings(base.Settings):
 
 
 def load_settings(path: Path) -> Settings:
-    """Read settings from path, rejecting a configuration with no slot or one that would run a guest without its network filter."""
+    """Read settings from path. Raises ValueError, naming the setting, for a file that is not usable: an unknown setting, no slot, an App key that is not there, or no network filter for the guests."""
     values = json.loads(path.read_text())
+    unknown = sorted(set(values) - {field.name for field in fields(Settings)})
+    if unknown:
+        raise ValueError(f"unknown settings: {', '.join(unknown)}")
     settings = Settings(**{key: tuple(value) if key in LIST_SETTINGS else value for key, value in values.items()})
     if settings.slots < 1:
         raise ValueError(f"slots must be at least 1, got {settings.slots}")
     if not settings.denied_networks:
         raise ValueError("denied_networks must not be empty: it is what keeps a job off the host's networks")
+    if not Path(settings.key_path).is_file():
+        raise ValueError(f"key_path: there is no GitHub App key at {settings.key_path or '(empty)'}")
     return settings
 
 
@@ -192,14 +197,21 @@ class Supervisor(base.Supervisor):
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--config", type=Path, required=True, metavar="FILE", help="the settings file the Ansible role writes (supervisor.json)")
     arguments = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    settings = load_settings(arguments.config)
+    try:
+        settings = load_settings(arguments.config)
+    except (OSError, TypeError, ValueError) as error:
+        parser.error(f"cannot use {arguments.config}: {error}")
     supervisor = Supervisor(settings, Qemu(settings), GitHub(settings), prefix_record=arguments.config.with_name("vm-prefixes.json"))
     for signum in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, lambda *_: supervisor.stopping.set())
-    supervisor.run()
+    try:
+        supervisor.run()
+    except urllib.error.URLError as error:
+        # The unit is restarted by systemd, so an outage at start ends here and is tried again.
+        sys.exit(f"cannot reach GitHub as App {settings.app_id}, installation {settings.installation_id}: {error}")
 
 
 if __name__ == "__main__":
