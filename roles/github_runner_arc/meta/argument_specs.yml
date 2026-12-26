@@ -524,6 +524,9 @@ argument_specs:
         type: str
         default: ""
         description: The inventory in the repository; empty lets the repository's ansible.cfg decide.
+      github_runner_arc_reconciler_node_selector:
+        type: dict
+        description: Node selector of the reconciler's pod; defaults to the platform's. Keep it off nodes that take privileged profiles.
       github_runner_arc_reconciler_schedule:
         type: str
         default: "*/5 * * * *"
