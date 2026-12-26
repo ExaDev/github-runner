@@ -13,6 +13,8 @@ on:
       - plugins/filter/arc.py
       - tests/helm_apply/**
       - .github/workflows/helm-apply.yml
+      - .github/actions/install-collections/**
+      - .github/collections*.yml
       - galaxy.yml
   workflow_dispatch:
 
@@ -36,7 +38,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Ansible and the Kubernetes collection
+      - name: Install Ansible
         run: |
           set -euo pipefail
           if ! python3 -m venv "${RUNNER_TEMP}/venv" 2>/dev/null; then
@@ -46,12 +48,15 @@ jobs:
           fi
           "${RUNNER_TEMP}/venv/bin/pip" install --quiet --prefer-binary ansible-core kubernetes pyyaml
           echo "${RUNNER_TEMP}/venv/bin" >> "$GITHUB_PATH"
-          # The newest kubernetes.core in the default path, and exactly the lowest one galaxy.yml accepts in a path of its own.
-          floor="$(PYTHON="${RUNNER_TEMP}/venv/bin/python" tests/helm_apply/kubernetes-core-floor.sh)"
-          # --no-cache: ansible-core's Galaxy response cache keeps an empty entry when a request it retries (a 429, 502 or 520) fails, and the retry then reads that entry and fails the install with "Missing expected 'results'" (_call_galaxy in ansible/galaxy/api.py); without the cache the retry asks the server again.
-          "${RUNNER_TEMP}/venv/bin/ansible-galaxy" collection install --no-cache "kubernetes.core>=${floor}"
-          # --force: otherwise ansible-galaxy counts the newest already in the default path as satisfying ==floor when the two are the same version, and installs nothing into the floor path.
-          "${RUNNER_TEMP}/venv/bin/ansible-galaxy" collection install --no-cache --force "kubernetes.core==${floor}" -p "${RUNNER_TEMP}/kubernetes-core-floor"
+
+      - name: Install the pinned collections
+        uses: ./.github/actions/install-collections
+
+      - name: Install the lowest accepted kubernetes.core
+        uses: ./.github/actions/install-collections
+        with:
+          requirements: .github/collections-kubernetes-core-floor.yml
+          path: ${{ runner.temp }}/kubernetes-core-floor
 
       - name: Download Helm 3 and Helm 4
         run: |

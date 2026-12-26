@@ -74,8 +74,12 @@ jobs:
             python3 -m venv "${RUNNER_TEMP}/venv"
           fi
           "${RUNNER_TEMP}/venv/bin/pip" install --quiet --prefer-binary ansible-core
-          "${RUNNER_TEMP}/venv/bin/ansible-galaxy" collection install --no-cache -r ansible/requirements.yml -p "${RUNNER_TEMP}/collections"
           echo "${RUNNER_TEMP}/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Install the pinned collections
+        uses: ./.github/actions/install-collections
+        with:
+          path: ${{ runner.temp }}/collections
 
       - name: Run published image in the mesh
         if: inputs.comparison_image == ''
