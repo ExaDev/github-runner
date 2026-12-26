@@ -271,8 +271,13 @@ jobs:
           python3 -m pip install --user --break-system-packages 'ansible-lint>=25'
           # pip --user puts the console script in ~/.local/bin, which isn't on the runner's PATH by default.
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install the pinned collections
+        uses: ./.github/actions/install-collections
       - name: Lint the collection
+        # --offline stops ansible-lint installing galaxy.yml's dependencies from Galaxy itself, so it is given the pinned ones, and the checkout under its own collection name through playbooks/collections.
         # playbooks/collections/ansible_collections/exadev/github_runner is a symlink back to this checkout's own root, for local FQCN resolution (see ansible/ansible.cfg's comment on roles_path). Excluding it stops ansible-lint's own directory walk from following that symlink back into the tree it is already linting, which otherwise relints the whole collection a second time under a growing path on every recursion.
+        env:
+          ANSIBLE_COLLECTIONS_PATH: ${{ github.workspace }}/playbooks/collections:/home/runner/.ansible/collections
         run: ansible-lint --offline --profile production --exclude playbooks/collections
 
   collection-build:
