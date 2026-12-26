@@ -1,21 +1,27 @@
 ---
-# Takes or gives back the deploy lock (files/deploy-lock.sh), with github_runner_arc_deploy_lock_action set to take or release by main.yml. Every run of the role that changes the cluster holds it, whoever started the run: an operator's playbook or the in-cluster reconciler (whose pod reaches the API through its ServiceAccount, as the empty kubeconfig leaves it). A run in check mode changes nothing and takes no lock, so it can run beside an apply.
+# Takes or gives back the deploy lock (files/deploy-lock.sh), with github_runner_arc_deploy_lock_action set to take or release by main.yml. Every run of the role that changes the cluster holds it, whoever started the run: an operator's playbook or the in-cluster reconciler (whose pod reaches the API through its ServiceAccount, as the empty kubeconfig leaves it). The hosts of one run that install ARC share the lock, so several installing hosts of one cluster do not refuse each other. Both calls are retried while the API is away. A run in check mode changes nothing and takes no lock, so it can run beside an apply.
+
+# One value for every host of this run (run_once), and another for every other run.
+- name: "Deploy lock: name this run"
+  ansible.builtin.set_fact:
+    github_runner_arc_deploy_lock_run: >-
+      {{ lookup('ansible.builtin.password', '/dev/null', length=20, chars=['ascii_lowercase', 'digits']) }}
+  run_once: true
+  when:
+    - github_runner_arc_deploy_lock_action == 'take'
+    - not ansible_check_mode
 
 - name: "Deploy lock: take it"
   ansible.builtin.script:
     cmd: >-
       deploy-lock.sh take {{ github_runner_arc_deploy_lock_namespace | quote }} {{ github_runner_arc_deploy_lock_name | quote }}
-      {{ github_runner_arc_deploy_lock_seconds | int }}
+      {{ github_runner_arc_deploy_lock_seconds | int }} {{ github_runner_arc_deploy_lock_run | quote }} {{ inventory_hostname | quote }}
   environment: "{{ {'KUBECONFIG': github_runner_arc_kubeconfig_path} if github_runner_arc_kubeconfig_path | length > 0 else {} }}"
   register: github_runner_arc_deploy_lock_taken
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
+  until: github_runner_arc_deploy_lock_taken.rc | default(75) != 75
   changed_when: false
-  when:
-    - github_runner_arc_deploy_lock_action == 'take'
-    - not ansible_check_mode
-
-- name: "Deploy lock: record its holder"
-  ansible.builtin.set_fact:
-    github_runner_arc_deploy_lock_holder: "{{ github_runner_arc_deploy_lock_taken.stdout | trim }}"
   when:
     - github_runner_arc_deploy_lock_action == 'take'
     - not ansible_check_mode
@@ -24,9 +30,13 @@
   ansible.builtin.script:
     cmd: >-
       deploy-lock.sh release {{ github_runner_arc_deploy_lock_namespace | quote }} {{ github_runner_arc_deploy_lock_name | quote }}
-      {{ github_runner_arc_deploy_lock_holder | quote }}
+      {{ github_runner_arc_deploy_lock_run | quote }} {{ inventory_hostname | quote }}
   environment: "{{ {'KUBECONFIG': github_runner_arc_kubeconfig_path} if github_runner_arc_kubeconfig_path | length > 0 else {} }}"
+  register: github_runner_arc_deploy_lock_released
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
+  until: github_runner_arc_deploy_lock_released.rc | default(75) != 75
   changed_when: false
   when:
     - github_runner_arc_deploy_lock_action == 'release'
-    - github_runner_arc_deploy_lock_holder is defined
+    - github_runner_arc_deploy_lock_run is defined
