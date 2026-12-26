@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+import re
+from collections.abc import Callable, Iterable, Mapping
 
 DOCUMENTATION = """
 name: k8s_api_transient
@@ -50,6 +51,17 @@ def k8s_api_transient(result: Mapping[str, object]) -> bool:
     return any(fragment in text for fragment in TRANSIENT_TEXT)
 
 
+def k8s_namespace_pending(result: Mapping[str, object], namespaces: Iterable[str], check_mode: bool) -> bool:
+    """Whether result failed only because, in check mode, the object's namespace is one of namespaces, which the run creates and check mode therefore has not created.
+
+    kubernetes.core runs check mode as a server-side dry run, so creating an object in a namespace that does not exist is refused with a 404 naming the namespace. Such an object would be created by a real run, so a task reports it as changed rather than failed. False outside check mode, for a namespace not listed, and for every other failure. The API's Status message reaches msg inside one or two layers of quoting, depending on the client, so any run of backslashes before its quotes is accepted.
+    """
+    if not check_mode or not result.get("failed"):
+        return False
+    message = str(result.get("msg", ""))
+    return any(re.search(rf'namespaces \\*"{re.escape(namespace)}\\*" not found', message) for namespace in namespaces)
+
+
 class TestModule:
-    def tests(self) -> dict[str, Callable[[Mapping[str, object]], bool]]:
-        return {"k8s_api_transient": k8s_api_transient}
+    def tests(self) -> dict[str, Callable[..., bool]]:
+        return {"k8s_api_transient": k8s_api_transient, "k8s_namespace_pending": k8s_namespace_pending}
