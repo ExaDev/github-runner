@@ -125,6 +125,18 @@ class StorageCeilingTest(unittest.TestCase):
         self.assertEqual((result["ceiling_gib"], result["kept"]), (108, True))
 
 
+class ImageAgeTest(unittest.TestCase):
+    def figures(self, free_gib: int) -> dict[str, str]:
+        return colima.cluster_colima_storage(guest_df(CAPACITY, USED, ROOT_RESERVED), disk_du(64 * GIB // KIB), host_df(free_gib * GIB // KIB), 3, "1", "", "24h")["kubelet_env"]
+
+    def test_the_age_is_set_whether_or_not_the_host_needs_a_ceiling(self) -> None:
+        self.assertEqual(self.figures(200), {"K3S_IMAGE_MAXIMUM_GC_AGE": "24h"})
+        self.assertEqual(self.figures(20), {**storage()["kubelet_env"], "K3S_IMAGE_MAXIMUM_GC_AGE": "24h"})
+
+    def test_the_role_passes_its_age_to_the_derivation(self) -> None:
+        self.assertIn("github_runner_cluster_colima_image_maximum_gc_age) }}", (ROLE / "tasks" / "colima_storage.yml").read_text())
+
+
 class StoragePreflightTest(unittest.TestCase):
     def test_an_oversized_disk_whose_freed_blocks_cannot_return_to_the_host_is_refused(self) -> None:
         # The guest can hold 112 GiB, more than the 81 GiB the host can back, and a disk without discard keeps every block the guest ever wrote.
@@ -255,8 +267,13 @@ class EnvRenderTest(unittest.TestCase):
         assert match is not None
         self.assertEqual(match.group(1), "78")
 
-    def test_a_node_without_a_ceiling_still_expires_unused_images(self) -> None:
+    def test_a_node_without_a_ceiling_keeps_its_configuration_exactly(self) -> None:
         lines, files = self.render(None)
+        self.assertEqual([line for line in lines if "GC_" in line or "EVICTION" in line or "CEILING" in line], [])
+        self.assertNotIn("docker-compose.kubelet-config.yml", files)
+
+    def test_a_colima_node_without_a_ceiling_still_expires_unused_images(self) -> None:
+        lines, files = self.render({"ceiling_gib": None, "kubelet_env": {"K3S_IMAGE_MAXIMUM_GC_AGE": "24h"}})
         self.assertEqual([line for line in lines if "GC_" in line or "EVICTION" in line or "CEILING" in line], ["K3S_IMAGE_MAXIMUM_GC_AGE=24h"])
         self.assertIn("docker-compose.kubelet-config.yml", files)
 

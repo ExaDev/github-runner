@@ -224,13 +224,13 @@ def _gib_text(amount: int | Decimal) -> str:
     return f"{_number(round(Decimal(amount) / BYTES_PER_GIB, 1))}"
 
 
-def cluster_colima_storage(guest_df: Any, disk_du: Any, host_df: Any, reserve_gib: Any, discard_max: Any, applied_ceiling_gib: Any) -> dict[str, Any]:
+def cluster_colima_storage(guest_df: Any, disk_du: Any, host_df: Any, reserve_gib: Any, discard_max: Any, applied_ceiling_gib: Any, image_maximum_gc_age: str = "") -> dict[str, Any]:
     """Bound a Colima node's image and snapshot storage by the disk space its host can back, as the kubelet's image GC and hard eviction thresholds.
 
     The VM's data disk is a sparse file the guest sees at its full size, so the kubelet, which measures the guest filesystem, would let it grow past what the host has free. The host backs the blocks the data disk already holds plus its free space, less the reserve, a sum that does not move as the node itself grows or trims (either moves space between its terms), only as the host's other workloads do. The ceiling, what the guest may hold, is that sum at the middle of the kubelet's GC band, rounded down to whole GiB, and an applied ceiling is kept while it lies within the band below what the host backs, so a run whose host figures moved a little does not recreate the node. A host that backs the whole guest filesystem needs no ceiling. The kubelet's own thresholds are then applied to the ceiling rather than to the filesystem, counting the blocks ext4 reserves for root as the kubelet does (in use, never available) and the file never holds (they are never written).
 
-    :param guest_df: what `df -B1 --output=source,size,used,avail <Docker root>` printed inside the VM. :param disk_du: what `du -k <datadisk>` printed on the host: the KiB the sparse file holds. :param host_df: what `df -P -k <disks directory>` printed on the host. :param reserve_gib: github_runner_cluster_colima_disk_reserve_gib. :param discard_max: what `lsblk -bdno DISC-MAX <device>` printed inside the VM: 0 when the guest's freed blocks cannot be returned to the host. :param applied_ceiling_gib: the ceiling the node's .env holds now, or empty.
-    :returns: ``{"ceiling_gib": int | None, "kept": bool, "capacity_bytes": int, "usable_bytes": int, "backed_bytes": int, "kubelet_env": {"K3S_IMAGE_GC_HIGH_PERCENT": str, "K3S_IMAGE_GC_LOW_PERCENT": str, "K3S_EVICTION_AVAILABLE": "<n>Mi"} or {} without a ceiling}``.
+    :param guest_df: what `df -B1 --output=source,size,used,avail <Docker root>` printed inside the VM. :param disk_du: what `du -k <datadisk>` printed on the host: the KiB the sparse file holds. :param host_df: what `df -P -k <disks directory>` printed on the host. :param reserve_gib: github_runner_cluster_colima_disk_reserve_gib. :param discard_max: what `lsblk -bdno DISC-MAX <device>` printed inside the VM: 0 when the guest's freed blocks cannot be returned to the host. :param applied_ceiling_gib: the ceiling the node's .env holds now, or empty. :param image_maximum_gc_age: github_runner_cluster_colima_image_maximum_gc_age, put in kubelet_env whether or not there is a ceiling; empty for none.
+    :returns: ``{"ceiling_gib": int | None, "kept": bool, "capacity_bytes": int, "usable_bytes": int, "backed_bytes": int, "kubelet_env": {"K3S_IMAGE_GC_HIGH_PERCENT": str, "K3S_IMAGE_GC_LOW_PERCENT": str, "K3S_EVICTION_AVAILABLE": "<n>Mi"} only with a ceiling, and "K3S_IMAGE_MAXIMUM_GC_AGE" when an age is given}``.
     :raises AnsibleFilterError: if a figure is not what its command prints, the host already has less free than its reserve, the guest filesystem can hold more than the host backs and its disk cannot discard (freed blocks would stay in the file, so no threshold bounds it), or the ceiling is too small for the kubelet to hold distinct GC thresholds.
     """
     reserve = _amount(STORAGE_RESERVE_VARIABLE, reserve_gib)
@@ -267,7 +267,7 @@ def cluster_colima_storage(guest_df: Any, disk_du: Any, host_df: Any, reserve_gi
         ceiling = int((reference * GC_BAND_MIDDLE).to_integral_value(rounding=ROUND_FLOOR))
     else:
         ceiling = None
-    result: dict[str, Any] = {"ceiling_gib": ceiling, "kept": kept, "capacity_bytes": capacity, "usable_bytes": usable, "backed_bytes": backed, "kubelet_env": {}}
+    result: dict[str, Any] = {"ceiling_gib": ceiling, "kept": kept, "capacity_bytes": capacity, "usable_bytes": usable, "backed_bytes": backed, "kubelet_env": {"K3S_IMAGE_MAXIMUM_GC_AGE": str(image_maximum_gc_age)} if image_maximum_gc_age else {}}
     if ceiling is None:
         return result
     limit = ceiling * BYTES_PER_GIB
@@ -281,7 +281,7 @@ def cluster_colima_storage(guest_df: Any, disk_du: Any, host_df: Any, reserve_gi
         )
     # Evicts once the guest holds more than k3s's 95 per cent of the ceiling: available, which leaves out the root-reserved blocks, below the usable size less that; never below k3s's own 5 per cent of the capacity.
     eviction_mib = -(-max(usable * 100 - limit * (100 - K3S_EVICTION_AVAILABLE_PERCENT), capacity * K3S_EVICTION_AVAILABLE_PERCENT) // (100 * MIB))
-    result["kubelet_env"] = {"K3S_IMAGE_GC_HIGH_PERCENT": str(high), "K3S_IMAGE_GC_LOW_PERCENT": str(low), "K3S_EVICTION_AVAILABLE": f"{eviction_mib}Mi"}
+    result["kubelet_env"] |= {"K3S_IMAGE_GC_HIGH_PERCENT": str(high), "K3S_IMAGE_GC_LOW_PERCENT": str(low), "K3S_EVICTION_AVAILABLE": f"{eviction_mib}Mi"}
     return result
 
 TRIM_INTERVAL_VARIABLE = "github_runner_cluster_colima_trim_interval_seconds"
