@@ -120,6 +120,10 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(term["preference"]["matchExpressions"], [{"key": "node-role.kubernetes.io/etcd", "operator": "DoesNotExist"}])
         self.assertNotIn("requiredDuringSchedulingIgnoredDuringExecution", self.pod["affinity"]["nodeAffinity"])
 
+    def test_its_nodes_can_be_chosen_apart_from_the_platforms(self) -> None:
+        manifests = by_kind(render(github_runner_arc_reconciler_repository="git@github.com:example/fleet.git", github_runner_arc_reconciler_limit="arc-host", github_runner_arc_reconciler_node_selector={"trusted": "true"}))
+        self.assertEqual(manifests["CronJob"]["spec"]["jobTemplate"]["spec"]["template"]["spec"]["nodeSelector"], {"trusted": "true"})
+
     def test_it_runs_on_the_eligible_nodes_at_the_platforms_priority(self) -> None:
         self.assertNotIn("nodeSelector", self.pod)
         self.assertEqual(self.pod["priorityClassName"], "github-runner-platform")
@@ -166,6 +170,16 @@ class RoleWiringTest(unittest.TestCase):
         specs = yaml.safe_load((ROLE / "meta" / "argument_specs.yml").read_text())["argument_specs"]["main"]["options"]
         names = {name for name in defaults if name.startswith("github_runner_arc_reconciler_")}
         self.assertEqual(names - set(specs), set())
+
+
+    def test_a_reconciler_pass_installs_no_python_client_of_its_own(self) -> None:
+        tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
+        [client] = [task for task in tasks if task.get("ansible.builtin.include_role", {}).get("name") == "github_runner_k8s_client"]
+        self.assertEqual(client["when"], "not (github_runner_arc_reconciler_running | bool)")
+
+    def test_hosts_of_one_cluster_must_agree_on_whether_it_is_installed(self) -> None:
+        validate = (ROLE / "tasks" / "validate.yml").read_text()
+        self.assertIn("github_runner_arc_reconciler_enabled differs between", validate)
 
 
 class ImageTest(unittest.TestCase):
