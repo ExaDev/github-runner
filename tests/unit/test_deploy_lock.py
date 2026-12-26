@@ -22,8 +22,11 @@ ANNOTATION = "github-runner.exadev.com/expires-epoch"
 # Only the calls the script makes: get with a jsonpath, create -f -, replace -f -. The stored Lease is JSON; YAML input is parsed with Python's yaml module.
 KUBECTL = """
     #!/usr/bin/env python3
-    import json, os, sys, yaml
+    import fcntl, json, os, sys, yaml
     store = os.path.join(os.environ["STATE"], "lease.json")
+    # One call at a time, as the API server applies each request atomically; held until the process exits.
+    guard = open(os.path.join(os.environ["STATE"], "guard"), "w")
+    fcntl.flock(guard, fcntl.LOCK_EX)
     args = sys.argv[1:]
     if os.path.exists(os.path.join(os.environ["STATE"], "noise")):
         print("E0101 memcache.go: couldn't get resource list for metrics.k8s.io/v1beta1", file=sys.stderr)
