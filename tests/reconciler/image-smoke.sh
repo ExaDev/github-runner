@@ -13,6 +13,8 @@ docker run --rm --entrypoint bash "$image" -c '
   for tool in ansible-playbook ansible-galaxy helm kubectl git ssh openssl jq op python3; do command -v "$tool" > /dev/null; done
   python3 -c "import kubernetes, jsonpatch, yaml"
   op --version > /dev/null
+  # ssh refuses to start for a uid with no passwd entry, which would fail every fetch with a deploy key.
+  ssh -G github.com > /dev/null
   test -x /app/reconcile.sh'
 
 # The fleet repository the git stand-in "clones": an inventory with the host the pass runs as, and a playbook that fails unless it runs there locally, with the Kubernetes client importable by the interpreter the pass chose and the kubeconfig left empty.

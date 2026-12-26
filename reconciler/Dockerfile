@@ -46,6 +46,9 @@ ENV PATH="/opt/ansible/bin:${PATH}"
 COPY scripts/reconcile.sh /app/reconcile.sh
 RUN chmod +x /app/reconcile.sh
 
+# ssh refuses to run for a uid without a passwd entry, so the user a pass runs as has one.
+RUN adduser -D -H -u 65532 -h /tmp reconciler
+
 # A non-root user by number, so the pod's runAsNonRoot check can verify it without reading /etc/passwd.
 USER 65532:65532
 WORKDIR /tmp
