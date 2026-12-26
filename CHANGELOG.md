@@ -1,3 +1,13 @@
+## [4.12.9](https://github.com/ExaDev/github-runner/compare/v4.12.8...v4.12.9) (2026-12-26)
+
+### Bug Fixes
+
+* **arc:** bound the autoscaler reconcile exec so a stuck stream cannot hang the play ([4df7ccd](https://github.com/ExaDev/github-runner/commit/4df7ccd639fee7d6bc4a9d5d03cb861619b1f946))
+
+### Styles
+
+* **arc:** end the reconcile task name with its template ([ee55706](https://github.com/ExaDev/github-runner/commit/ee55706d500376697ab4cf7c736c5734d0737ca5))
+
 ## [4.12.8](https://github.com/ExaDev/github-runner/compare/v4.12.7...v4.12.8) (2026-12-26)
 
 ### Bug Fixes
