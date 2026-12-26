@@ -1,3 +1,10 @@
+## [4.12.8](https://github.com/ExaDev/github-runner/compare/v4.12.7...v4.12.8) (2026-12-26)
+
+### Bug Fixes
+
+* **cluster:** keep a Colima node's images within a host that fills after the run ([4daa24e](https://github.com/ExaDev/github-runner/commit/4daa24e2b5cf9234c7166780504ee4708b43493b)), closes [#248](https://github.com/ExaDev/github-runner/issues/248)
+* **cluster:** set the image maximum age on Colima nodes only ([bf2c776](https://github.com/ExaDev/github-runner/commit/bf2c77694f701c7d258639711a28b055638c701c)), closes [#248](https://github.com/ExaDev/github-runner/issues/248)
+
 ## [4.12.7](https://github.com/ExaDev/github-runner/compare/v4.12.6...v4.12.7) (2026-12-26)
 
 ### Bug Fixes
