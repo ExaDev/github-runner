@@ -1,3 +1,9 @@
+## [3.29.7](https://github.com/ExaDev/github-runner/compare/v3.29.6...v3.29.7) (2026-12-26)
+
+### Continuous Integration
+
+* fail and retry the actionlint installer download ([b8396ac](https://github.com/ExaDev/github-runner/commit/b8396ac19bad8d3fa8b5f21e36ebc2ca5528f014))
+
 ## [3.29.6](https://github.com/ExaDev/github-runner/compare/v3.29.5...v3.29.6) (2026-12-26)
 
 ### Bug Fixes
