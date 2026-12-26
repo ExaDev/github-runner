@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Managed by the github_runner_cluster role of the exadev.github_runner collection: changes are overwritten on its next run. Runs files/colima-watchdog.sh every {{ github_runner_cluster_runtime_watchdog_interval }} seconds, which restarts the Colima profile when its container runtime has stopped answering; a run that finds the runtime healthy does nothing. -->
+<!-- Managed by the github_runner_cluster role of the exadev.github_runner collection: changes are overwritten on its next run. Runs files/colima-watchdog.sh every {{ github_runner_cluster_runtime_watchdog_interval }} seconds, which restarts the Colima profile when its container runtime has stopped answering; a run that finds the runtime healthy only removes the node's unused images when it holds more than the host can back. -->
 <plist version="1.0">
 <dict>
   <key>Label</key>
@@ -16,7 +16,7 @@
   </array>
   <key>EnvironmentVariables</key>
   <dict>
-{% for name, value in (github_runner_cluster_runtime_environment | combine({'HOME': ansible_facts['env']['HOME'], 'WATCHDOG_PROFILE': github_runner_cluster_effective_runtime.colima_profile, 'WATCHDOG_STATE_DIR': github_runner_cluster_runtime_watchdog_dir ~ '/state', 'WATCHDOG_FAILURES': github_runner_cluster_runtime_watchdog_failures | string, 'WATCHDOG_PROBE_TIMEOUT': github_runner_cluster_runtime_probe_timeout | string, 'WATCHDOG_KILL_GRACE': github_runner_cluster_runtime_kill_grace | string, 'WATCHDOG_BOOT_GRACE': github_runner_cluster_runtime_boot_grace | string, 'WATCHDOG_CLEAN_STOP_TIMEOUT': github_runner_cluster_runtime_clean_stop_timeout | string, 'WATCHDOG_START_TIMEOUT': github_runner_cluster_runtime_watchdog_start_timeout | string, 'WATCHDOG_MAX_RESTARTS': github_runner_cluster_runtime_watchdog_max_restarts | string, 'WATCHDOG_MIN_GAP': github_runner_cluster_runtime_watchdog_min_gap | string})).items() | sort %}
+{% for name, value in (github_runner_cluster_runtime_environment | combine({'HOME': ansible_facts['env']['HOME'], 'WATCHDOG_PROFILE': github_runner_cluster_effective_runtime.colima_profile, 'WATCHDOG_STATE_DIR': github_runner_cluster_runtime_watchdog_dir ~ '/state', 'WATCHDOG_FAILURES': github_runner_cluster_runtime_watchdog_failures | string, 'WATCHDOG_PROBE_TIMEOUT': github_runner_cluster_runtime_probe_timeout | string, 'WATCHDOG_KILL_GRACE': github_runner_cluster_runtime_kill_grace | string, 'WATCHDOG_BOOT_GRACE': github_runner_cluster_runtime_boot_grace | string, 'WATCHDOG_CLEAN_STOP_TIMEOUT': github_runner_cluster_runtime_clean_stop_timeout | string, 'WATCHDOG_START_TIMEOUT': github_runner_cluster_runtime_watchdog_start_timeout | string, 'WATCHDOG_MAX_RESTARTS': github_runner_cluster_runtime_watchdog_max_restarts | string, 'WATCHDOG_MIN_GAP': github_runner_cluster_runtime_watchdog_min_gap | string, 'WATCHDOG_STORAGE_RESERVE_GIB': github_runner_cluster_colima_disk_reserve_gib | string | trim, 'WATCHDOG_DATADISK': github_runner_cluster_colima_datadisk | trim, 'WATCHDOG_COMPOSE_PROJECT': github_runner_cluster_compose_project, 'WATCHDOG_PRUNE_INTERVAL': github_runner_cluster_colima_trim_interval_seconds | string | trim})).items() | sort %}
     <key>{{ name | e }}</key>
     <string>{{ value | e }}</string>
 {% endfor %}
