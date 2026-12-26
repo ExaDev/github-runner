@@ -1,4 +1,4 @@
-# Merged after docker-compose.yml by the github_runner_cluster role when this host's kubelet takes configuration of its own (github_runner_cluster_kubelet_env in defaults/main.yml: the age past which unused images are removed, and, on a Colima node whose host cannot back its whole guest filesystem, the image GC and hard eviction thresholds that bound its storage, tasks/colima_storage.yml): gives both services the figures the entrypoint writes to a kubelet drop-in.
+# Merged after docker-compose.yml by the github_runner_cluster role when this host's kubelet takes configuration of its own (github_runner_cluster_kubelet_env in defaults/main.yml: on a Colima node, the age past which unused images are removed and, when its host cannot back its whole guest filesystem, the image GC and hard eviction thresholds that bound its storage, tasks/colima_storage.yml): gives both services the figures the entrypoint writes to a kubelet drop-in.
 services:
   k3s:
     environment:
