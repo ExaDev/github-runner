@@ -245,6 +245,15 @@ class KubeletDropInTest(unittest.TestCase):
         self.assertEqual(self.write({}).returncode, 0)
         self.assertFalse(self.config.exists())
 
+    def test_the_image_age_is_written_with_no_thresholds_at_all(self) -> None:
+        self.assertEqual(self.write({"K3S_IMAGE_MAXIMUM_GC_AGE": "24h"}).returncode, 0)
+        self.assertEqual(yaml.safe_load(self.config.read_text()), {"apiVersion": "kubelet.config.k8s.io/v1beta1", "kind": "KubeletConfiguration", "imageMaximumGCAge": "24h"})
+
+    def test_the_image_age_is_written_beside_the_thresholds(self) -> None:
+        self.assertEqual(self.write({**storage()["kubelet_env"], "K3S_IMAGE_MAXIMUM_GC_AGE": "24h"}).returncode, 0)
+        written = yaml.safe_load(self.config.read_text())
+        self.assertEqual((written["imageMaximumGCAge"], written["imageGCHighThresholdPercent"]), ("24h", 61))
+
     def test_some_figures_without_the_others_stop_the_start(self) -> None:
         result = self.write({"K3S_IMAGE_GC_HIGH_PERCENT": "61"})
         self.assertNotEqual(result.returncode, 0)
@@ -258,7 +267,7 @@ class KubeletDropInTest(unittest.TestCase):
     def test_the_overlay_gives_both_services_the_figures(self) -> None:
         services = yaml.safe_load(KUBELET_CONFIG_COMPOSE.read_text())["services"]
         for name in ("k3s", "k3s-agent"):
-            for variable in ("K3S_IMAGE_GC_HIGH_PERCENT", "K3S_IMAGE_GC_LOW_PERCENT", "K3S_EVICTION_AVAILABLE"):
+            for variable in ("K3S_IMAGE_GC_HIGH_PERCENT", "K3S_IMAGE_GC_LOW_PERCENT", "K3S_EVICTION_AVAILABLE", "K3S_IMAGE_MAXIMUM_GC_AGE"):
                 self.assertIn(f"{variable}=${{{variable}:-}}", services[name]["environment"])
         self.assertIn("docker-compose.kubelet-config.yml", DEFAULTS["github_runner_cluster_compose_files_written"])
 
@@ -293,10 +302,10 @@ class EnvRenderTest(unittest.TestCase):
         assert match is not None
         self.assertEqual(match.group(1), "78")
 
-    def test_a_node_without_a_ceiling_keeps_its_configuration_exactly(self) -> None:
+    def test_a_node_without_a_ceiling_still_expires_unused_images(self) -> None:
         lines, files = self.render(None)
-        self.assertEqual([line for line in lines if "GC_" in line or "EVICTION" in line or "CEILING" in line], [])
-        self.assertNotIn("docker-compose.kubelet-config.yml", files)
+        self.assertEqual([line for line in lines if "GC_" in line or "EVICTION" in line or "CEILING" in line], ["K3S_IMAGE_MAXIMUM_GC_AGE=24h"])
+        self.assertIn("docker-compose.kubelet-config.yml", files)
 
 
 if __name__ == "__main__":

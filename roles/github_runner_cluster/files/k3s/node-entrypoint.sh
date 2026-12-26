@@ -1,7 +1,7 @@
 #!/bin/sh
 # Entry point for the k3s and k3s-agent services in docker-compose.yml: starts Tailscale inside the node's own container, then k3s with its --vpn-auth integration, so each node joins the mesh as its own device. Read from the node-files volume, where the role writes it on every run (tasks/node_files.yml), rather than baked into the k3s image, so a host picks up a change to it at the container's next start, without rebuilding an image Compose would not otherwise rebuild. Nothing this script reads or writes, k3s's files included, is bind-mounted from the host: on a macOS host that would be the home directory the container VM shares over virtiofs, where a hang leaves whatever walks a path through it in uninterruptible sleep, the container with it (see docker-compose.yml).
 #
-# Usage: node-entrypoint.sh server|agent. Reads, from the container's environment (docker-compose.yml, from .env): K3S_VPN_AUTH_JOIN_KEY, K3S_VPN_AUTH_CONTROL_SERVER_URL (empty for Tailscale's own control plane, a Headscale URL otherwise), K3S_JOIN_SERVER_URL, K3S_TLS_SAN_LIST, K3S_DATASTORE, K3S_API_PORT, K3S_ETCD_HEARTBEAT_INTERVAL and K3S_ETCD_ELECTION_TIMEOUT (server), K3S_ETCD_LAN_ADDRESS and K3S_ETCD_PEER_ADDRESS (server, both unset unless docker-compose.etcd-lan.yml passes them), K3S_NETWORK_POLICY_ENFORCED (server; true drops --disable-network-policy, unset unless docker-compose.network-policy.yml passes it), K3S_MESH_SELF_HOSTED_HEALTH_URL (the bootstrap server of a cluster that runs its own Headscale, see supervise_self_hosted below), and K3S_IMAGE_GC_HIGH_PERCENT, K3S_IMAGE_GC_LOW_PERCENT and K3S_EVICTION_AVAILABLE (server and agent, unset unless docker-compose.kubelet-config.yml passes them); and, when docker-compose.fleet-role.yml mounts it, the role directory's `role` and `join-url` (fleet_role_dir below).
+# Usage: node-entrypoint.sh server|agent. Reads, from the container's environment (docker-compose.yml, from .env): K3S_VPN_AUTH_JOIN_KEY, K3S_VPN_AUTH_CONTROL_SERVER_URL (empty for Tailscale's own control plane, a Headscale URL otherwise), K3S_JOIN_SERVER_URL, K3S_TLS_SAN_LIST, K3S_DATASTORE, K3S_API_PORT, K3S_ETCD_HEARTBEAT_INTERVAL and K3S_ETCD_ELECTION_TIMEOUT (server), K3S_ETCD_LAN_ADDRESS and K3S_ETCD_PEER_ADDRESS (server, both unset unless docker-compose.etcd-lan.yml passes them), K3S_NETWORK_POLICY_ENFORCED (server; true drops --disable-network-policy, unset unless docker-compose.network-policy.yml passes it), K3S_MESH_SELF_HOSTED_HEALTH_URL (the bootstrap server of a cluster that runs its own Headscale, see supervise_self_hosted below), and K3S_IMAGE_GC_HIGH_PERCENT, K3S_IMAGE_GC_LOW_PERCENT, K3S_EVICTION_AVAILABLE and K3S_IMAGE_MAXIMUM_GC_AGE (server and agent, unset unless docker-compose.kubelet-config.yml passes them); and, when docker-compose.fleet-role.yml mounts it, the role directory's `role` and `join-url` (fleet_role_dir below).
 # No set -e: a failed `tailscale up` falls through to waiting for an address, as it always has, rather than exiting and restarting the container.
 set -u
 
@@ -25,27 +25,29 @@ set_node_label_flags() {
 }
 set_node_label_flags
 
-# Writes the kubelet drop-in that bounds this node's image and snapshot storage by the disk space its host can back, from K3S_IMAGE_GC_HIGH_PERCENT, K3S_IMAGE_GC_LOW_PERCENT and K3S_EVICTION_AVAILABLE (all three or none; the role sets them on a Colima node through docker-compose.kubelet-config.yml, tasks/colima_storage.yml), or removes it when they are unset, for the server and the agent alike. A drop-in rather than --kubelet-arg flags, which the kubelet deprecates for every configuration field: k3s runs the kubelet with --config-dir at this directory, writes its own defaults there as 00-k3s-defaults.conf and leaves other files alone, and the kubelet reads the files in name order, so this one overrides those fields. evictionHard names both of k3s's signals, so the map is whole however the kubelet merges it. The directory is on the k3s data volume, which outlives the container, hence the removal.
+# Writes the kubelet drop-in that bounds this node's image and snapshot storage, for the server and the agent alike: imageMaximumGCAge from K3S_IMAGE_MAXIMUM_GC_AGE, and the GC and eviction thresholds that keep the node within what its host can back from K3S_IMAGE_GC_HIGH_PERCENT, K3S_IMAGE_GC_LOW_PERCENT and K3S_EVICTION_AVAILABLE (all three or none, tasks/colima_storage.yml on a Colima node). The role sets them through docker-compose.kubelet-config.yml; the drop-in is removed when all are unset. A drop-in rather than --kubelet-arg flags, which the kubelet deprecates for every configuration field: k3s runs the kubelet with --config-dir at this directory, writes its own defaults there as 00-k3s-defaults.conf and leaves other files alone, and the kubelet reads the files in name order, so this one overrides those fields. evictionHard names both of k3s's signals, so the map is whole however the kubelet merges it. The directory is on the k3s data volume, which outlives the container, hence the removal.
 kubelet_storage_config=${KUBELET_STORAGE_CONFIG:-/var/lib/rancher/k3s/agent/etc/kubelet.conf.d/50-github-runner-storage.conf}
 write_kubelet_storage_config() {
-  if [ -z "${K3S_IMAGE_GC_HIGH_PERCENT:-}${K3S_IMAGE_GC_LOW_PERCENT:-}${K3S_EVICTION_AVAILABLE:-}" ]; then
+  thresholds="${K3S_IMAGE_GC_HIGH_PERCENT:-}${K3S_IMAGE_GC_LOW_PERCENT:-}${K3S_EVICTION_AVAILABLE:-}"
+  if [ -z "$thresholds${K3S_IMAGE_MAXIMUM_GC_AGE:-}" ]; then
     rm -f "$kubelet_storage_config"
     return 0
   fi
-  if [ -z "${K3S_IMAGE_GC_HIGH_PERCENT:-}" ] || [ -z "${K3S_IMAGE_GC_LOW_PERCENT:-}" ] || [ -z "${K3S_EVICTION_AVAILABLE:-}" ]; then
+  if [ -n "$thresholds" ] && { [ -z "${K3S_IMAGE_GC_HIGH_PERCENT:-}" ] || [ -z "${K3S_IMAGE_GC_LOW_PERCENT:-}" ] || [ -z "${K3S_EVICTION_AVAILABLE:-}" ]; }; then
     echo "K3S_IMAGE_GC_HIGH_PERCENT, K3S_IMAGE_GC_LOW_PERCENT and K3S_EVICTION_AVAILABLE must be set together" >&2
     exit 1
   fi
   mkdir -p "$(dirname "$kubelet_storage_config")"
-  cat > "$kubelet_storage_config" <<EOF_KUBELET
-apiVersion: kubelet.config.k8s.io/v1beta1
-kind: KubeletConfiguration
-imageGCHighThresholdPercent: $K3S_IMAGE_GC_HIGH_PERCENT
-imageGCLowThresholdPercent: $K3S_IMAGE_GC_LOW_PERCENT
-evictionHard:
-  imagefs.available: "$K3S_EVICTION_AVAILABLE"
-  nodefs.available: "$K3S_EVICTION_AVAILABLE"
-EOF_KUBELET
+  {
+    printf 'apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\n'
+    if [ -n "${K3S_IMAGE_MAXIMUM_GC_AGE:-}" ]; then
+      printf 'imageMaximumGCAge: %s\n' "$K3S_IMAGE_MAXIMUM_GC_AGE"
+    fi
+    if [ -n "$thresholds" ]; then
+      printf 'imageGCHighThresholdPercent: %s\nimageGCLowThresholdPercent: %s\n' "$K3S_IMAGE_GC_HIGH_PERCENT" "$K3S_IMAGE_GC_LOW_PERCENT"
+      printf 'evictionHard:\n  imagefs.available: "%s"\n  nodefs.available: "%s"\n' "$K3S_EVICTION_AVAILABLE" "$K3S_EVICTION_AVAILABLE"
+    fi
+  } > "$kubelet_storage_config"
 }
 write_kubelet_storage_config
 

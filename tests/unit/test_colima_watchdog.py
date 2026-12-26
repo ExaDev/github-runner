@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -24,6 +25,12 @@ case "$1 $2" in
   "info --format") exit "${STUB_DOCKER_INFO:-1}" ;;
   "context show") echo "${DOCKER_CONTEXT:-colima-node}" ;;
   "context inspect") printf '%s\\n' "$STUB_ENDPOINT" ;;
+  "ps -q") case "$*" in *"service=${STUB_SERVICE:-k3s}"*) case "$*" in *"service=${STUB_SERVICE:-k3s} "*|*"service=${STUB_SERVICE:-k3s}") echo node-id ;; esac ;; esac ;;
+  "exec node-id")
+    case "$3" in
+      df) [ -n "$STUB_USED_KIB" ] && printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/vdb1 123731968 %s 1 50%% /var/lib/rancher/k3s\\n' "$STUB_USED_KIB" ;;
+      crictl) echo "docker $*" >> "$STUB_CALLS"; printf '%s' "${STUB_PRUNED:-}" ;;
+    esac ;;
 esac
 """
 COLIMA = """#!/bin/sh
@@ -96,6 +103,87 @@ class Watchdog(unittest.TestCase):
 
     def restarts(self) -> list[int]:
         return [int(line) for line in (self.state / "restarts").read_text().split()]
+
+DU = """#!/bin/sh
+printf '%s\\t%s\\n' "$STUB_ALLOCATED_KIB" "$2"
+"""
+DF = """#!/bin/sh
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/disk3s5 971350180 900000000 %s 98%% /System/Volumes/Data\\n' "$STUB_FREE_KIB"
+"""
+GIB_KIB = 1024**2
+
+
+class NodeStorage(Watchdog):
+    """The healthy runtime's storage check: the node may hold what the host can back now (the data disk's blocks plus the free space less the reserve), whatever it could back when the cluster role last ran, and its unused images are removed once it holds more than the kubelet's own high threshold of that."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        for name, body in (("du", DU), ("df", DF)):
+            path = self.bin / name
+            path.write_text(body)
+            path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+    def check(self, *, used: int, allocated: int, free: int, **overrides: str) -> subprocess.CompletedProcess[str]:
+        return self.run_watchdog(
+            STUB_DOCKER_INFO="0",
+            WATCHDOG_STORAGE_RESERVE_GIB="3",
+            WATCHDOG_DATADISK="/disks/colima/datadisk",
+            WATCHDOG_COMPOSE_PROJECT="github-runner",
+            **{"STUB_USED_KIB": str(used * GIB_KIB), "STUB_ALLOCATED_KIB": str(allocated * GIB_KIB), "STUB_FREE_KIB": str(free * GIB_KIB), **overrides},
+        )
+
+    def pruned(self) -> list[str]:
+        return [line for line in self.calls.read_text().splitlines() if "crictl" in line]
+
+    def test_a_host_with_room_is_left_alone_and_silent(self) -> None:
+        result = self.check(used=50, allocated=52, free=200)
+        self.assertEqual((result.returncode, result.stdout, self.pruned()), (0, "", []))
+
+    def test_unused_images_go_once_the_host_has_filled_since_the_role_ran(self) -> None:
+        # Backed: 64 + 8 - 3 = 69 GiB; the node holds 60, more than 85 per cent of it.
+        result = self.check(used=60, allocated=64, free=8, STUB_PRUNED="Deleted: sha256:abc\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.pruned(), ["docker exec node-id crictl rmi --prune"])
+        self.assertIn("removed 1 unused image", result.stdout)
+
+    def test_an_agent_node_is_pruned_too(self) -> None:
+        self.check(used=60, allocated=64, free=8, STUB_SERVICE="k3s-agent")
+        self.assertEqual(len(self.pruned()), 1)
+
+    def test_over_the_bound_with_nothing_to_remove_is_said_once(self) -> None:
+        first = self.check(used=60, allocated=64, free=8)
+        second = self.check(used=60, allocated=64, free=8)
+        self.assertIn("no unused image", first.stdout)
+        self.assertEqual(second.stdout, "")
+        self.check(used=10, allocated=64, free=200)
+        (self.state / "storage-pruned-at").unlink()
+        self.assertIn("no unused image", self.check(used=60, allocated=64, free=8).stdout)
+
+    def test_a_node_still_over_the_bound_is_not_pruned_again_before_the_trim_interval(self) -> None:
+        self.check(used=60, allocated=64, free=8, STUB_PRUNED="Deleted: sha256:abc\n")
+        self.check(used=60, allocated=64, free=8)
+        self.assertEqual(len(self.pruned()), 1)
+        (self.state / "storage-pruned-at").write_text(f"{int(time.time()) - 301}\n")
+        self.check(used=60, allocated=64, free=8)
+        self.assertEqual(len(self.pruned()), 2)
+
+    def test_a_host_below_its_reserve_prunes_whatever_the_node_holds(self) -> None:
+        self.check(used=1, allocated=1, free=1)
+        self.assertEqual(len(self.pruned()), 1)
+
+    def test_no_settings_means_no_check(self) -> None:
+        self.run_watchdog(STUB_DOCKER_INFO="0")
+        self.assertEqual(self.calls.read_text(), "")
+
+    def test_a_figure_that_cannot_be_read_fails_and_removes_nothing(self) -> None:
+        result = self.check(used=60, allocated=64, free=8, STUB_USED_KIB="")
+        self.assertEqual((result.returncode, self.pruned()), (1, []))
+        self.assertIn("could not be read", result.stdout)
+
+    def test_the_bound_is_the_kubelets_own_high_threshold(self) -> None:
+        source = (ROOT / "plugins" / "filter" / "cluster_colima.py").read_text()
+        script = (FILES / "colima-watchdog.sh").read_text()
+        self.assertEqual(re.search(r"^KUBELET_IMAGE_GC_HIGH_PERCENT = (\d+)$", source, re.M).group(1), re.search(r"^KUBELET_HIGH_PERCENT=(\d+)$", script, re.M).group(1))
 
 
 class WhenItActs(Watchdog):
