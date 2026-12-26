@@ -4,7 +4,7 @@ description: Install pinned Ansible collections without Ansible Galaxy
 inputs:
   requirements:
     description: Requirements file pinning each collection to a git commit
-    default: .github/collections.yml
+    default: ansible/requirements.yml
   path:
     description: Directory to install into; empty for the user's default collections path
     default: ""

@@ -14,6 +14,7 @@ on:
       - .github/workflows/cluster-dns.yml
       - .github/actions/install-collections/**
       - .github/collections*.yml
+      - ansible/requirements.yml
   workflow_dispatch:
 
 concurrency:
