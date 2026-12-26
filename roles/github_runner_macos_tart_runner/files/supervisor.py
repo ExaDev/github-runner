@@ -204,6 +204,9 @@ class Tart:
 class GitHub:
     """The few GitHub REST calls the supervisor needs, authenticated as a GitHub App installation."""
 
+    # Permissions of the installation token beside the one that registers runners. A supervisor that makes more calls names what they need.
+    extra_permissions: dict[str, str] = {}
+
     def __init__(self, settings: Settings, token_provider: Callable[[], str] | None = None) -> None:
         self.settings = settings
         self._token_provider = token_provider or self._mint_installation_token
@@ -233,7 +236,7 @@ class GitHub:
         response = self._request(
             "POST",
             f"/app/installations/{self.settings.installation_id}/access_tokens",
-            {"permissions": {scope: "write", "metadata": "read"}},
+            {"permissions": {scope: "write", "metadata": "read", **self.extra_permissions}},
             bearer=jwt,
         )
         return str(response["token"])
@@ -243,6 +246,11 @@ class GitHub:
             self._token = self._token_provider()
             self._token_expires = time.monotonic() + TOKEN_REUSE_SECONDS
         return self._token
+
+    @property
+    def platform_labels(self) -> list[str]:
+        """The labels that say what a runner of this supervisor runs on."""
+        return PLATFORM_LABELS[self.settings.guest_os]
 
     @property
     def _runners_path(self) -> str:
@@ -255,7 +263,7 @@ class GitHub:
         response = self._request(
             "POST",
             f"{self._runners_path}/generate-jitconfig",
-            {"name": name, "runner_group_id": self.settings.runner_group_id, "labels": [*PLATFORM_LABELS[self.settings.guest_os], self.settings.label, *self.settings.extra_labels]},
+            {"name": name, "runner_group_id": self.settings.runner_group_id, "labels": [*self.platform_labels, self.settings.label, *self.settings.extra_labels]},
         )
         runner = response["runner"]
         assert isinstance(runner, dict)
