@@ -93,6 +93,8 @@
         src: "{{ github_runner_cluster_dir }}/.env"
       register: github_runner_cluster_colima_storage_env
       failed_when: false
+      # .env holds the join token and the mesh key, which -v would print with the rest of the file.
+      no_log: true
       check_mode: false
 
     - name: Work out the ceiling and the kubelet's thresholds for it
