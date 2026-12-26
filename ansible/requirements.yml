@@ -1,6 +1,15 @@
 ---
+# The collections this repository installs, in CI (.github/actions/install-collections) and in bootstrap.sh: each pinned to the commit of the release tag named beside it and fetched from GitHub, so neither needs a live Galaxy. Installed with --no-deps, so every dependency of a collection here is listed here too.
 collections:
-  - name: kubernetes.core   # k8s, k8s_info, helm; 6.5.0 adds helm's server_side and force_conflicts
-    version: ">=6.5.0"
-  - name: community.docker  # docker_compose_v2
-  - name: community.general  # homebrew (host prerequisites: helm, kubectl, docker)
+  - name: https://github.com/ansible-collections/kubernetes.core.git  # k8s, k8s_info, helm
+    type: git
+    version: a58580960110c95154d925dda47f7bfa1ac4aea5  # 7.0.0
+  - name: https://github.com/ansible-collections/community.docker.git  # docker_compose_v2
+    type: git
+    version: ade613b433b4511d918141ad926b88b5c623a207  # 5.4.2
+  - name: https://github.com/ansible-collections/community.general.git  # homebrew (host prerequisites: helm, kubectl, docker)
+    type: git
+    version: cc761228a823927e5e9e85a6d8b0683aa0269ddd  # 14.1.0
+  - name: https://github.com/ansible-collections/community.library_inventory_filtering.git  # a dependency of community.docker and community.general
+    type: git
+    version: 5f70dd8678885157cb186e8b64382a30cab3e12f  # 1.1.5
