@@ -1,3 +1,32 @@
+## [3.30.0](https://github.com/ExaDev/github-runner/compare/v3.29.7...v3.30.0) (2026-12-26)
+
+### Features
+
+* **arc:** add an in-cluster reconciler that deploys the ARC half on merge ([6c5c9a1](https://github.com/ExaDev/github-runner/commit/6c5c9a1007515483137b269ae032073136896b9b)), closes [#338](https://github.com/ExaDev/github-runner/issues/338)
+* **arc:** hold a deploy lock while a run changes the cluster ([d483a91](https://github.com/ExaDev/github-runner/commit/d483a91e44f6ec117fe441e770716bd08fa52442)), closes [#338](https://github.com/ExaDev/github-runner/issues/338)
+
+### Bug Fixes
+
+* **arc:** end the lock call when the API rejects a write ([ab09415](https://github.com/ExaDev/github-runner/commit/ab09415056576ce112e2cf2a42b95c2bcdfb0a36))
+* **arc:** say how long the deploy lock's holder may keep it ([9ad38c6](https://github.com/ExaDev/github-runner/commit/9ad38c6124d8cd59d0e9ecec2d8ba6d7a9bffaae))
+* **arc:** share the deploy lock between a run's hosts and keep it through API restarts ([4a7db71](https://github.com/ExaDev/github-runner/commit/4a7db716a9047d8f2111f1055a92282557357e66))
+* **arc:** wait for the API again once the deploy lock is held ([16e3152](https://github.com/ExaDev/github-runner/commit/16e3152fb6bcc800c63aef2dbc98a52bf343b927))
+* **reconciler:** agree across a cluster's hosts, choose its nodes and skip the client install ([1418945](https://github.com/ExaDev/github-runner/commit/141894550e9cd081f4b160fe800613d27bf1e088))
+* **reconciler:** build on Alpine 3.24 and pin kubectl to the tested k3s minor ([01d19a3](https://github.com/ExaDev/github-runner/commit/01d19a34ec230175b157f9d38025e5d9084b2c15)), closes [#338](https://github.com/ExaDev/github-runner/issues/338)
+* **reconciler:** default to the same release as the other images ([951d79a](https://github.com/ExaDev/github-runner/commit/951d79a4c018950a2738cf027e31fa1146c39873))
+* **reconciler:** default to the same release as the other images ([698bdcf](https://github.com/ExaDev/github-runner/commit/698bdcf161d83c67f9ba4a825bd50f5b09b76d91))
+* **reconciler:** default to the same release as the other images ([7b325ad](https://github.com/ExaDev/github-runner/commit/7b325ad8d7c41cca5afa7f70d953a453d23b0402))
+* **reconciler:** give the pod's user a passwd entry, so ssh can run ([046951c](https://github.com/ExaDev/github-runner/commit/046951c8e361fe5b65cdecfc359fa55828eff858))
+
+### Documentation
+
+* **reconciler:** add settings, a first-pass check and the break-glass steps ([12136f5](https://github.com/ExaDev/github-runner/commit/12136f5add6c55c783743948a63f110bbcaf681a))
+
+### Tests
+
+* **arc:** make the stand-in kubectl apply one call at a time ([d7f56ec](https://github.com/ExaDev/github-runner/commit/d7f56ecd1b61447c651c31996b77702e6a8de8fd))
+* **arc:** record a stand-in kubectl call once its outcome is settled ([a537523](https://github.com/ExaDev/github-runner/commit/a53752301233c8b416f1aa85dd53eb11d2a83224))
+
 ## [3.29.7](https://github.com/ExaDev/github-runner/compare/v3.29.6...v3.29.7) (2026-12-26)
 
 ### Continuous Integration
