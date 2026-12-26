@@ -30,7 +30,7 @@
       failed_when: false
       timeout: "{{ github_runner_arc_autoscaler_reconcile_timeout | int }}"
   rescue:
-    - name: Leave the reconcile of {{ org | exadev.github_runner.arc_scope }} to the autoscaler's next poll
+    - name: Leave a slow reconcile to the next poll of the autoscaler for {{ org | exadev.github_runner.arc_scope }}
       ansible.builtin.debug:
         msg: >-
           The autoscaler pass did not finish within {{ github_runner_arc_autoscaler_reconcile_timeout }} seconds
