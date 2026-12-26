@@ -114,10 +114,53 @@ def path_reading($election_timeout_ms):
      slow: ($enough and ($late * heartbeats_per_election >= $readings or $p99 >= $election_timeout_ms)),
      clear: ($enough and $p99 < $heartbeat_ms)};
 
-# The path into node $name, read from every other node's TCP connects to it (a sample's `tcp`, which a probe takes to each voter at the address its etcd member listens on for peers, so the readings cross the path etcd's do, into the node's VM through whatever bridge carries its frames). `by` is path_reading for each node whose last sample is no older than $stale_seconds and whose last window_samples samples all read $name, whatever the membership did among them, since a connect to a node says the same of its path under any membership. What holds the frames on the way into a node holds every reader's, so the path is `slow` only when every reader finds it so, and `clear` when any does: a reader that alone finds it slow is on a slow path of its own. With one reader nothing says which end is slow, so `slow` needs two.
-def inbound_path($probes; $name; $now; $stale_seconds; $election_timeout_ms):
-  ([$probes | to_entries[] | select(.key != $name and (.value.samples[-1].t // 0) >= ($now - $stale_seconds))
-     | {key, value: ([(.value.samples // [])[-window_samples:][] | .tcp[$name] | select(. != null)] | path_reading($election_timeout_ms))}
+# The path into node $name, read from every other node's TCP connects to it (a sample's `tcp`, which a probe takes to each voter at the address its etcd member listens on for peers, so the readings cross the path etcd's do, into the node's VM through whatever bridge carries its frames). Each probe publishes path_reading of its own connects (window_summary), and `reading` picks the one that serves the caller from an observer's figures for $name: its whole window, or only what it read since the node last became Ready. `by` is that reading for each node whose last sample is no older than $stale_seconds and whose reading rests on a whole window, whatever the membership did among them, since a connect to a node says the same of its path under any membership. What holds the frames on the way into a node holds every reader's, so the path is `slow` only when every reader finds it so, and `clear` when any does: a reader that alone finds it slow is on a slow path of its own. With one reader nothing says which end is slow, so `slow` needs two.
+def inbound_path($probes; $name; $now; $stale_seconds; $election_timeout_ms; reading):
+  ([$probes | to_entries[] | select(.key != $name and (.value.t // 0) >= ($now - $stale_seconds))
+     | {key, value: (.value.tcp[$name] // empty | reading)}
      | select(.value.readings >= window_samples)] | from_entries) as $by
   | {heartbeat_ms: ($election_timeout_ms / heartbeats_per_election), by: $by,
      slow: (($by | length) > 1 and all($by[]; .slow)), clear: any($by[]; .clear)};
+
+# The most bytes one probe's published entry may hold. Every patch of the shared probe ConfigMap rewrites the whole object in the datastore, so the size of each entry is part of every node's write. A summary holds a fixed set of figures and, per peer voter, two path readings and one round trip; this is above that for etcd's largest recommended cluster of seven voters, each with a 253-character Node name.
+def probe_entry_limit_bytes: 8192;
+
+# Each node's name to the time its Ready condition last changed, in epoch seconds (null without one), from `kubectl get nodes -o json`.
+def ready_times:
+  [.items[] | {key: .metadata.name, value: ((.status.conditions // []) | map(select(.type == "Ready")) | .[0].lastTransitionTime | fromdateiso8601? // null)}] | from_entries;
+
+# What a probe publishes of its window of samples (an object with etcd_id and samples, as the probe keeps it): every figure the controller judges a host by, over the whole window, and the last sample's readings. $c holds the regrade limit (pressure_threshold, available_floor_percent) and election_timeout_ms; $name is the probe's own node and $ready is ready_times as it last read it.
+# - t, since: the times of the newest and the oldest sample, null for an empty window; samples: how many the window holds.
+# - tcp: by peer Node name, path_reading of the connects to it, and in since_ready the same over the samples taken since that peer last became Ready, with that time as ready_at, so the controller can tell which spell it was read in.
+# - held: how long the node's own processes were held up (late_ms) and its stalls of an election timeout or longer (stall_ms), over the samples since the node itself last became Ready (ready_at).
+# - etcd_rtt_p99_ms: by peer etcd member id, the tail of etcd's own round trip in milliseconds, from the histograms the window gained.
+# - wal_p99_ms, commit_p99_ms: the tails of the WAL fsync and backend commit histograms the window gained, in milliseconds, null without readings; fsync_p99_ms: the worst fdatasync reading.
+# - over_limit_samples, pressure_max, pressure_samples, min_avail_kb: the memory readings; restarts, leader_changes: how many samples saw k3s restart and how many leader changes etcd saw.
+# - etcd: the last sample's etcd gauges (has_leader, is_learner, known_members, active_peers, quota_bytes), null when it has none.
+def window_summary($c; $name; $ready):
+  def ms: if . == null then null else . * 1000 end;
+  def since($at): map(select($at == null or .t >= $at));
+  def connects($peer): [.[] | .tcp[$peer] | select(. != null)] | path_reading($c.election_timeout_ms);
+  (.samples // []) as $w
+  | ($w | map(.etcd) | map(select(. != null))) as $etcd
+  | ($w | map(.psi | select(. != null))) as $pressures
+  | ($w | since($ready[$name])) as $own
+  | ($own | map(.late_ms | select(. != null))) as $late
+  | ($own | map(.stall_ms | select(. != null and . >= $c.election_timeout_ms))) as $stalls
+  | {etcd_id: .etcd_id,
+     t: ($w[-1].t // null), since: ($w[0].t // null), samples: ($w | length),
+     link: ($w[-1].link // null), link_source: ($w[-1].link_source // null), iface: ($w[-1].iface // null),
+     tcp: ([$w[] | .tcp // {} | keys[]] | unique
+           | map(. as $peer | {key: $peer, value: (($w | connects($peer)) + {since_ready: ({ready_at: $ready[$peer]} + ($w | since($ready[$peer]) | connects($peer)))})}) | from_entries),
+     held: {ready_at: $ready[$name], samples: ($own | length), readings: ($late | length), p50_ms: ($late | nearest_rank(50)), p99_ms: ($late | nearest_rank(tail_percentile)), stalls: ($stalls | length), longest_ms: ($stalls | max)},
+     etcd_rtt_p99_ms: ([$etcd[] | .rtt // {} | keys[]] | unique
+                       | map(. as $id | {key: $id, value: ([$etcd[] | .rtt[$id] | select(. != null)] | sum_buckets | histogram_quantile(tail_percentile) | ms)}) | from_entries),
+     wal_p99_ms: ([$etcd[].wal] | sum_buckets | histogram_quantile(tail_percentile) | ms),
+     commit_p99_ms: ([$etcd[].commit] | sum_buckets | histogram_quantile(tail_percentile) | ms),
+     fsync_p99_ms: ([$w[] | .fsync_ms | select(. != null)] | max),
+     over_limit_samples: ($w | map(select(.psi != null and over_regrade_limit($c))) | length),
+     pressure_max: ($pressures | max), pressure_samples: ($pressures | length),
+     min_avail_kb: ($w | map(.avail_kb | select(. != null)) | min),
+     restarts: ($w | map(select(.restarted == true)) | length),
+     leader_changes: ($etcd | map(.leader_changes) | add // 0),
+     etcd: ($w[-1].etcd // null | if . == null then null else {has_leader, is_learner, known_members, active_peers, quota_bytes} end)};

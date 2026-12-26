@@ -257,6 +257,8 @@ FAKE_KUBECTL = textwrap.dedent(
 
 # One argument to a process is limited to 128 KiB on Linux (MAX_ARG_STRLEN, one page short of that for the terminating NUL), whatever the total; macOS allows a mebibyte, so a script that passes a large document as an argument passes here and fails on a Linux runner. This stands in for jq on the PATH and refuses such an argument as the kernel's exec does, before running the real jq.
 ARGUMENT_LIMIT_BYTES = 128 * 1024 - 1
+# etcd's FAQ: the largest cluster it recommends has seven members, the most voters a probe measures.
+MAX_VOTERS = 7
 JQ_SHIM = textwrap.dedent(
     """\
     #!/usr/bin/env bash
@@ -298,11 +300,17 @@ class Cluster:
         self.leases: dict[str, Any] = {}
         self.snapshots: list[dict[str, Any]] = []
         self.runner_pods: dict[str, int] = {}
+        # The windows set_probes was given, kept so a test can change one, and published again against the nodes as they are when a script runs.
+        self.windows: dict[str, Any] = {}
+        self.unpublished = False
 
     def cleanup(self) -> None:
         self.tmp.cleanup()
 
     def write_store(self) -> None:
+        if self.unpublished:
+            self.publish_windows()
+            self.unpublished = False
         self.store_path.write_text(json.dumps({"nodes": self.nodes, "configmaps": self.configmaps, "leases": self.leases, "snapshots": self.snapshots, "runner_pods": self.runner_pods}))
 
     def read_store(self) -> dict[str, Any]:
@@ -312,8 +320,14 @@ class Cluster:
         data = self.configmaps[f"{NAMESPACE}/{PROBE_CONFIGMAP}"]["data"]
         return {name: json.loads(entry) for name, entry in data.items()}
 
-    def set_probes(self, entries: dict[str, Any]) -> None:
-        self.configmaps[f"{NAMESPACE}/{PROBE_CONFIGMAP}"]["data"] = {name: json.dumps(entry) for name, entry in entries.items()}
+    def set_probes(self, windows: dict[str, Any]) -> None:
+        """Publishes what each probe would for these windows (as `entry` builds them, by node name)."""
+        self.windows = windows
+        self.unpublished = True
+        self.publish_windows()
+
+    def publish_windows(self) -> None:
+        self.configmaps[f"{NAMESPACE}/{PROBE_CONFIGMAP}"]["data"] = {name: json.dumps(summary) for name, summary in summarise(self.windows, self.nodes).items()}
 
     def set_status(self, status: dict[str, Any] | None) -> None:
         self.configmaps[f"{NAMESPACE}/{STATUS_CONFIGMAP}"]["data"] = {"status.json": "" if status is None else json.dumps(status)}
@@ -484,6 +498,17 @@ def sample(
 
 def entry(samples: list[dict[str, Any]], etcd_id: str | None = None) -> dict[str, Any]:
     return {"etcd_id": etcd_id, "last": None, "fsync_at": None, "samples": samples}
+
+
+def summarise(windows: dict[str, Any], nodes: list[dict[str, Any]]) -> dict[str, Any]:
+    """What the probe publishes for each of these windows: its summary, by the shared module's own function, at the regrade limit and election timeout the tests' controller is given and against these nodes' Ready transitions."""
+    completed = subprocess.run(
+        ["jq", "-c", "-L", str(SCRIPTS), "--argjson", "limit", json.dumps({"pressure_threshold": PRESSURE_THRESHOLD, "available_floor_percent": AVAILABLE_FLOOR_PERCENT, "election_timeout_ms": ELECTION_TIMEOUT_MS}),
+         'include "fleet-role-stats"; . as $in | ({items: $in.nodes} | ready_times) as $ready | $in.windows | with_entries(.key as $name | .value |= window_summary($limit; $name; $ready))'],
+        input=json.dumps({"windows": windows, "nodes": nodes}), capture_output=True, text=True, check=True,
+    )
+    summaries: dict[str, Any] = json.loads(completed.stdout)
+    return summaries
 
 
 def times(count: int, now: float | None = None) -> list[float]:

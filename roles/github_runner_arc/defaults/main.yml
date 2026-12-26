@@ -250,7 +250,7 @@ github_runner_arc_role_controller_lease_name: "{{ github_runner_cluster_regrade_
 # The ConfigMaps in the platform namespace that the probes publish to (a key per node) and that the controller publishes its status to, which the heartbeat republishes beside the autoscaler's.
 github_runner_arc_role_controller_probe_configmap: fleet-role-probe
 github_runner_arc_role_controller_status_configmap: fleet-role-status
-# Where the probe writes its fdatasync reading on a node that is not a voter: a directory on the filesystem k3s keeps its data on, which the pod mounts from the node, created by the kubelet and owned by root.
+# Where the probe keeps its window of samples (window.json) and, on a node that is not a voter, writes its fdatasync reading: a directory on the filesystem k3s keeps its data on, which the pod mounts from the node, created by the kubelet and owned by root.
 github_runner_arc_role_controller_data_dir: /var/lib/rancher/k3s/fleet-role-probe
 
 # The deploy lock (tasks/deploy_lock.yml, files/deploy-lock.sh): the Lease every run of the role holds while it changes the cluster, whoever started it, so an operator's run and the in-cluster reconciler's, or two operators', never apply at once; a run that finds it held fails before changing anything, naming the holder. A run in check mode takes none. A run that dies holding it blocks others until it expires after github_runner_arc_deploy_lock_seconds, which must therefore exceed the longest run (and, with the reconciler enabled, its github_runner_arc_reconciler_deadline_seconds); delete the Lease to free it sooner.
