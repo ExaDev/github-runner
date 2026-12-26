@@ -1,0 +1,238 @@
+---
+- name: Read the host platform
+  ansible.builtin.setup:
+    gather_subset: ["!all", "!min", platform]
+  when: "'system' not in ansible_facts"
+
+- name: Stop a disabled Linux VM runner
+  when: not (github_runner_linux_vm_runner_enabled | bool)
+  become: true
+  block:
+    - name: Look for an installed supervisor
+      ansible.builtin.stat:
+        path: "/etc/systemd/system/{{ github_runner_linux_vm_runner_service }}.service"
+      register: github_runner_linux_vm_runner_installed
+
+    # Stopping the supervisor stops and deletes its VMs, and a single-use registration disappears with its runner.
+    - name: Stop the disabled supervisor
+      ansible.builtin.systemd_service:
+        name: "{{ github_runner_linux_vm_runner_service }}"
+        state: stopped
+        enabled: false
+      when: github_runner_linux_vm_runner_installed.stat.exists
+
+    - name: Remove the disabled supervisor's unit and App key
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "/etc/systemd/system/{{ github_runner_linux_vm_runner_service }}.service"
+        - "{{ github_runner_linux_vm_runner_config_dir }}/app-key.pem"
+
+- name: Configure the enabled Linux VM runner
+  when: github_runner_linux_vm_runner_enabled | bool
+  become: true
+  block:
+    - name: Read the App key from 1Password
+      delegate_to: localhost
+      become: false
+      ansible.builtin.command:
+        argv:
+          - "{{ (role_path ~ '/../github_runner_secrets_onepassword/files/op-over-ssh.sh') if github_runner_linux_vm_runner_op_ssh_host | length > 0 else 'op' }}"
+          - read
+          - "{{ github_runner_linux_vm_runner_private_key_op_reference }}"
+      environment: "{{ {'OP_SSH_HOST': github_runner_linux_vm_runner_op_ssh_host, 'OP_ACCOUNT': github_runner_linux_vm_runner_op_ssh_account} if github_runner_linux_vm_runner_op_ssh_host | length > 0 else {} }}"
+      register: github_runner_linux_vm_runner_op_key
+      changed_when: false
+      check_mode: false
+      no_log: true
+      when:
+        - github_runner_linux_vm_runner_private_key | length == 0
+        - github_runner_linux_vm_runner_private_key_op_reference | length > 0
+
+    - name: Set the App key
+      ansible.builtin.set_fact:
+        github_runner_linux_vm_runner_private_key: "{{ github_runner_linux_vm_runner_op_key.stdout }}"
+      no_log: true
+      when: github_runner_linux_vm_runner_op_key is not skipped
+
+    - name: Require the Linux VM runner settings
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['system'] == 'Linux'
+          - github_runner_linux_vm_runner_slots | int >= 1
+          - github_runner_linux_vm_runner_organization | length > 0
+          - github_runner_linux_vm_runner_repository | length > 0
+          - github_runner_linux_vm_runner_app_id | string is regex('^[0-9]+$')
+          - github_runner_linux_vm_runner_installation_id | string is regex('^[0-9]+$')
+          - github_runner_linux_vm_runner_private_key | length > 0
+          - github_runner_linux_vm_runner_label is regex('^[A-Za-z0-9_.-]+$')
+          - github_runner_linux_vm_runner_vm_prefix is regex('^[A-Za-z0-9_.-]+$')
+          - github_runner_linux_vm_runner_image_url | length > 0
+          - github_runner_linux_vm_runner_image_sha256 is regex('^[0-9a-f]{64}$')
+          - github_runner_linux_vm_runner_denied_networks | length > 0
+        fail_msg: The Linux VM runner needs a Linux host, an organisation and repository, App credentials, a safe label and VM prefix, a cloud image with its checksum, and the networks to deny.
+        quiet: true
+      no_log: true
+
+    - name: Install QEMU and the image tools
+      ansible.builtin.apt:
+        name: "{{ github_runner_linux_vm_runner_packages }}"
+        install_recommends: false
+        update_cache: true
+        cache_valid_time: 86400
+
+    - name: Create the VMs' user
+      ansible.builtin.user:
+        name: "{{ github_runner_linux_vm_runner_user }}"
+        system: true
+        create_home: false
+        shell: /usr/sbin/nologin
+
+    - name: Create the runner's directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - {path: "{{ github_runner_linux_vm_runner_state_dir }}", mode: "0755"}
+        - {path: "{{ github_runner_linux_vm_runner_config_dir }}", mode: "0700"}
+        - {path: "{{ github_runner_linux_vm_runner_libexec_dir }}", mode: "0755"}
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: Install the runner's programs
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: "{{ github_runner_linux_vm_runner_libexec_dir }}/{{ item | basename }}"
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - linux_vm_supervisor.py
+        - build_template.sh
+        - restart_when_idle.sh
+        - "{{ role_path }}/../github_runner_macos_tart_runner/files/supervisor.py"
+        - "{{ role_path }}/../github_runner_arc/files/generate_app_jwt.py"
+      register: github_runner_linux_vm_runner_programs
+
+    - name: Install the guests' network configuration
+      ansible.builtin.template:
+        src: network-config.j2
+        dest: "{{ github_runner_linux_vm_runner_state_dir }}/network-config"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Install what the template guest runs
+      ansible.builtin.template:
+        src: template-user-data.j2
+        dest: "{{ github_runner_linux_vm_runner_state_dir }}/template-user-data"
+        owner: root
+        group: root
+        mode: "0644"
+
+    # The template is named after everything it is built from, so a change builds a new one beside the one running VMs still read.
+    - name: Name the template after what it is built from
+      ansible.builtin.set_fact:
+        github_runner_linux_vm_runner_template: "{{ github_runner_linux_vm_runner_state_dir }}/template-{{ github_runner_linux_vm_runner_built_from | hash('sha256') | truncate(16, true, '') }}.qcow2"
+      vars:
+        github_runner_linux_vm_runner_built_from: "{{ github_runner_linux_vm_runner_image_sha256 }} {{ github_runner_linux_vm_runner_disk_gb }} {{ lookup('ansible.builtin.template', 'template-user-data.j2') }}"
+
+    - name: Download the cloud image
+      ansible.builtin.get_url:
+        url: "{{ github_runner_linux_vm_runner_image_url }}"
+        dest: "{{ github_runner_linux_vm_runner_state_dir }}/image-{{ github_runner_linux_vm_runner_image_sha256 }}.img"
+        checksum: "sha256:{{ github_runner_linux_vm_runner_image_sha256 }}"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Build the template
+      ansible.builtin.command:
+        argv: "{{ github_runner_linux_vm_runner_build + github_runner_linux_vm_runner_machine_args }}"
+        creates: "{{ github_runner_linux_vm_runner_template }}"
+      vars:
+        github_runner_linux_vm_runner_build:
+          - "{{ github_runner_linux_vm_runner_libexec_dir }}/build_template.sh"
+          - "{{ github_runner_linux_vm_runner_state_dir }}/image-{{ github_runner_linux_vm_runner_image_sha256 }}.img"
+          - "{{ github_runner_linux_vm_runner_template }}"
+          - "{{ github_runner_linux_vm_runner_disk_gb | string }}"
+          - "{{ github_runner_linux_vm_runner_state_dir }}/template-user-data"
+          - "{{ github_runner_linux_vm_runner_state_dir }}/network-config"
+          - "{{ github_runner_linux_vm_runner_user }}"
+          - "{{ github_runner_linux_vm_runner_denied_networks | join(' ') }}"
+          - "{{ github_runner_linux_vm_runner_qemu_bin }}"
+
+    - name: Install the App key
+      ansible.builtin.copy:
+        content: "{{ github_runner_linux_vm_runner_private_key }}"
+        dest: "{{ github_runner_linux_vm_runner_config_dir }}/app-key.pem"
+        owner: root
+        group: root
+        mode: "0400"
+      no_log: true
+      register: github_runner_linux_vm_runner_key_file
+
+    - name: Install the supervisor's settings
+      ansible.builtin.template:
+        src: supervisor.json.j2
+        dest: "{{ github_runner_linux_vm_runner_config_dir }}/supervisor.json"
+        owner: root
+        group: root
+        mode: "0400"
+      register: github_runner_linux_vm_runner_settings_file
+
+    - name: Install the supervisor's unit
+      ansible.builtin.template:
+        src: supervisor.service.j2
+        dest: "/etc/systemd/system/{{ github_runner_linux_vm_runner_service }}.service"
+        owner: root
+        group: root
+        mode: "0644"
+      register: github_runner_linux_vm_runner_unit_file
+
+    # Recorded on disk, not notified: the restart may have to wait for a job, past the end of this run.
+    - name: Record that the supervisor must restart  # noqa: no-handler
+      ansible.builtin.file:
+        path: "{{ github_runner_linux_vm_runner_config_dir }}/restart.pending"
+        state: touch
+        owner: root
+        group: root
+        mode: "0600"
+      when: >-
+        github_runner_linux_vm_runner_programs is changed or github_runner_linux_vm_runner_key_file is changed
+        or github_runner_linux_vm_runner_settings_file is changed or github_runner_linux_vm_runner_unit_file is changed
+
+    - name: Enable the supervisor
+      ansible.builtin.systemd_service:
+        name: "{{ github_runner_linux_vm_runner_service }}"
+        enabled: true
+        daemon_reload: true
+
+    - name: Look for a pending restart
+      ansible.builtin.stat:
+        path: "{{ github_runner_linux_vm_runner_config_dir }}/restart.pending"
+      register: github_runner_linux_vm_runner_pending
+
+    - name: Restart the supervisor once it runs no VM
+      when: github_runner_linux_vm_runner_pending.stat.exists and not ansible_check_mode
+      block:
+        - name: Restart the idle supervisor
+          ansible.builtin.command:
+            argv:
+              - "{{ github_runner_linux_vm_runner_libexec_dir }}/restart_when_idle.sh"
+              - "{{ github_runner_linux_vm_runner_service }}"
+              - "{{ github_runner_linux_vm_runner_state_dir }}"
+          register: github_runner_linux_vm_runner_restart
+          until: github_runner_linux_vm_runner_restart.rc != 75
+          retries: "{{ (github_runner_linux_vm_runner_drain_timeout_seconds | int / github_runner_linux_vm_runner_drain_interval_seconds | int) | round(0, 'ceil') | int }}"
+          delay: "{{ github_runner_linux_vm_runner_drain_interval_seconds | int }}"
+          changed_when: true
+
+        - name: Clear the pending restart
+          ansible.builtin.file:
+            path: "{{ github_runner_linux_vm_runner_config_dir }}/restart.pending"
+            state: absent

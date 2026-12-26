@@ -1,0 +1,94 @@
+---
+argument_specs:
+  main:
+    short_description: Runs one disposable, network-isolated QEMU VM per queued GitHub Actions job on a Linux host, supervised by systemd.
+    options:
+      github_runner_linux_vm_runner_enabled:
+        type: bool
+      github_runner_linux_vm_runner_organization:
+        type: str
+      github_runner_linux_vm_runner_repository:
+        type: str
+      github_runner_linux_vm_runner_app_id:
+        type: str
+      github_runner_linux_vm_runner_installation_id:
+        type: str
+      github_runner_linux_vm_runner_private_key:
+        type: str
+        no_log: true
+      github_runner_linux_vm_runner_private_key_op_reference:
+        type: str
+      github_runner_linux_vm_runner_op_ssh_host:
+        type: str
+      github_runner_linux_vm_runner_op_ssh_account:
+        type: str
+      github_runner_linux_vm_runner_label:
+        type: str
+      github_runner_linux_vm_runner_extra_labels:
+        type: list
+        elements: str
+      github_runner_linux_vm_runner_platform_labels:
+        type: list
+        elements: str
+      github_runner_linux_vm_runner_runner_group_id:
+        type: int
+      github_runner_linux_vm_runner_slots:
+        type: int
+      github_runner_linux_vm_runner_min_free_disk_gib:
+        type: int
+      github_runner_linux_vm_runner_max_load_per_core:
+        type: float
+      github_runner_linux_vm_runner_cpu:
+        type: int
+      github_runner_linux_vm_runner_memory_mb:
+        type: int
+      github_runner_linux_vm_runner_disk_gb:
+        type: int
+      github_runner_linux_vm_runner_job_timeout_seconds:
+        type: int
+      github_runner_linux_vm_runner_retry_seconds:
+        type: int
+      github_runner_linux_vm_runner_reap_interval_seconds:
+        type: int
+      github_runner_linux_vm_runner_api_url:
+        type: str
+      github_runner_linux_vm_runner_vm_prefix:
+        type: str
+      github_runner_linux_vm_runner_image_url:
+        type: str
+      github_runner_linux_vm_runner_image_sha256:
+        type: str
+      github_runner_linux_vm_runner_runner_version:
+        type: str
+      github_runner_linux_vm_runner_runner_arch:
+        type: str
+      github_runner_linux_vm_runner_runner_sha256:
+        type: str
+      github_runner_linux_vm_runner_packages:
+        type: list
+        elements: str
+      github_runner_linux_vm_runner_qemu_bin:
+        type: str
+      github_runner_linux_vm_runner_machine_args:
+        type: list
+        elements: str
+      github_runner_linux_vm_runner_nameservers:
+        type: list
+        elements: str
+      github_runner_linux_vm_runner_denied_networks:
+        type: list
+        elements: str
+      github_runner_linux_vm_runner_user:
+        type: str
+      github_runner_linux_vm_runner_state_dir:
+        type: str
+      github_runner_linux_vm_runner_config_dir:
+        type: str
+      github_runner_linux_vm_runner_libexec_dir:
+        type: str
+      github_runner_linux_vm_runner_service:
+        type: str
+      github_runner_linux_vm_runner_drain_timeout_seconds:
+        type: int
+      github_runner_linux_vm_runner_drain_interval_seconds:
+        type: int

@@ -1,0 +1,42 @@
+#cloud-config
+ssh_pwauth: false
+disable_root: true
+users:
+  - name: runner
+    shell: /bin/bash
+    sudo: ALL=(ALL) NOPASSWD:ALL
+write_files:
+  - path: /usr/local/sbin/run-one-job
+    permissions: '0755'
+    content: |
+      #!/bin/bash
+      # Run the one job this guest was made for, then power it off, whatever happened.
+      exec > /dev/ttyS0 2>&1
+      trap 'sync; poweroff' EXIT
+      jit=$(cat "$1")
+      rm -f "$1"
+      systemctl start docker
+      cd /opt/runner && ACTIONS_RUNNER_INPUT_JITCONFIG="$jit" runuser -u runner -- ./run.sh
+      echo "JOB-END rc=$?"
+  - path: /root/prepare.sh
+    permissions: '0700'
+    content: |
+      #!/bin/bash
+      exec > /dev/ttyS0 2>&1
+      trap 'sync; poweroff' EXIT
+      set -euxo pipefail
+      apt-get update -q
+      DEBIAN_FRONTEND=noninteractive apt-get install -yq docker.io
+      usermod -aG docker runner
+      mkdir -p /opt/runner && cd /opt/runner
+      package=actions-runner-linux-{{ github_runner_linux_vm_runner_runner_arch }}-{{ github_runner_linux_vm_runner_runner_version }}.tar.gz
+      curl -fsSLO "https://github.com/actions/runner/releases/download/v{{ github_runner_linux_vm_runner_runner_version }}/$package"
+      echo "{{ github_runner_linux_vm_runner_runner_sha256 }}  $package" | sha256sum -c -
+      tar xzf "$package" && rm "$package"
+      ./bin/installdependencies.sh
+      chown -R runner /opt/runner
+      cloud-init clean --logs --seed --machine-id
+      rm -f /root/prepare.sh
+      echo TEMPLATE-PREPARED
+runcmd:
+  - [/root/prepare.sh]

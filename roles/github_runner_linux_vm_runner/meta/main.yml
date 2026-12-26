@@ -1,0 +1,10 @@
+---
+galaxy_info:
+  author: ExaDev
+  description: Runs one disposable, network-isolated QEMU VM per queued GitHub Actions job on a Linux host, supervised by systemd.
+  license: MIT
+  min_ansible_version: "2.15"
+  platforms:
+    - name: Ubuntu
+      versions: [all]
+dependencies: []

@@ -1,0 +1,64 @@
+---
+# One disposable QEMU VM per job on a Linux host, started only while a job is queued. The VM's systemd unit carries the network filter, so nothing a job does inside its guest, root included, can reach the host's own networks.
+github_runner_linux_vm_runner_enabled: false
+github_runner_linux_vm_runner_organization: ""
+# Required: the queue is read per repository.
+github_runner_linux_vm_runner_repository: ""
+github_runner_linux_vm_runner_app_id: ""
+github_runner_linux_vm_runner_installation_id: ""
+github_runner_linux_vm_runner_private_key: ""
+github_runner_linux_vm_runner_private_key_op_reference: ""
+# An ssh destination whose 1Password CLI is signed in, and the account it uses; see the github_runner_macos_tart_runner role's settings of the same names.
+github_runner_linux_vm_runner_op_ssh_host: ""
+github_runner_linux_vm_runner_op_ssh_account: ""
+# GitHub sends Dependabot's jobs to runners labelled dependabot.
+github_runner_linux_vm_runner_label: dependabot
+github_runner_linux_vm_runner_extra_labels: []
+github_runner_linux_vm_runner_platform_labels: [self-hosted, linux, x64]
+github_runner_linux_vm_runner_runner_group_id: 1
+github_runner_linux_vm_runner_slots: 1
+# Admission limits apply only before a new VM starts. Zero disables that limit.
+github_runner_linux_vm_runner_min_free_disk_gib: 20
+github_runner_linux_vm_runner_max_load_per_core: 0
+github_runner_linux_vm_runner_cpu: 2
+github_runner_linux_vm_runner_memory_mb: 4096
+github_runner_linux_vm_runner_disk_gb: 24
+# A first Dependabot run over a repository opens a pull request per update and can outlast ninety minutes on a busy host. GitHub's own default maximum is 360 minutes.
+github_runner_linux_vm_runner_job_timeout_seconds: 21600
+github_runner_linux_vm_runner_retry_seconds: 60
+github_runner_linux_vm_runner_reap_interval_seconds: 60
+github_runner_linux_vm_runner_api_url: https://api.github.com
+# Only VMs and registrations named with this prefix and 32 hexadecimal digits are ever deleted, so each host needs its own. It is also the name of the VM's systemd unit.
+github_runner_linux_vm_runner_vm_prefix: "exadev-vm-{{ inventory_hostname }}-"
+# An Ubuntu cloud image, from a dated directory rather than `current` so that its checksum stays true.
+github_runner_linux_vm_runner_image_url: ""
+github_runner_linux_vm_runner_image_sha256: ""
+github_runner_linux_vm_runner_runner_version: "2.339.1"
+github_runner_linux_vm_runner_runner_arch: x64
+github_runner_linux_vm_runner_runner_sha256: 54f810059f43463d2caf9d57fec2fc04fab8f57fd207c6d77be57ff7f07ba11f
+github_runner_linux_vm_runner_packages: [qemu-system-x86, qemu-utils, cloud-image-utils]
+github_runner_linux_vm_runner_qemu_bin: /usr/bin/qemu-system-x86_64
+github_runner_linux_vm_runner_machine_args: [-enable-kvm, -cpu, host]
+# The guest resolves names here, because the host's own resolver is on a network it is denied.
+github_runner_linux_vm_runner_nameservers: [1.1.1.1, 9.9.9.9]
+# Every range that is not the public internet: loopback, private, carrier-grade NAT (tailnets), link-local with cloud metadata, benchmarking, multicast and reserved, and all of IPv6.
+github_runner_linux_vm_runner_denied_networks:
+  - 0.0.0.0/8
+  - 10.0.0.0/8
+  - 100.64.0.0/10
+  - 127.0.0.0/8
+  - 169.254.0.0/16
+  - 172.16.0.0/12
+  - 192.168.0.0/16
+  - 198.18.0.0/15
+  - 224.0.0.0/4
+  - 240.0.0.0/4
+  - "::/0"
+github_runner_linux_vm_runner_user: exadev-vm-runner
+github_runner_linux_vm_runner_state_dir: /var/lib/exadev-linux-vm-runner
+github_runner_linux_vm_runner_config_dir: /etc/exadev-linux-vm-runner
+github_runner_linux_vm_runner_libexec_dir: /usr/local/libexec/exadev-linux-vm-runner
+github_runner_linux_vm_runner_service: exadev-linux-vm-runner
+# The supervisor is restarted only while it runs no VM; the role asks this often, for this long, then fails and leaves the restart owed to a later run.
+github_runner_linux_vm_runner_drain_timeout_seconds: 21600
+github_runner_linux_vm_runner_drain_interval_seconds: 30

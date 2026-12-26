@@ -1,0 +1,15 @@
+[Unit]
+Description=Disposable VM per queued GitHub Actions job
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# The supervisor's admission check measures the free space of the disk that TART_HOME names.
+Environment=TART_HOME={{ github_runner_linux_vm_runner_state_dir }}
+ExecStart=/usr/bin/python3 {{ github_runner_linux_vm_runner_libexec_dir }}/linux_vm_supervisor.py --config {{ github_runner_linux_vm_runner_config_dir }}/supervisor.json
+Restart=always
+RestartSec=30
+TimeoutStopSec=120
+
+[Install]
+WantedBy=multi-user.target

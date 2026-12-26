@@ -1,0 +1,7 @@
+---
+# One disposable QEMU VM per queued job, for jobs that must not share a network with the cluster, such as Dependabot's.
+- name: Install Linux VM runners
+  hosts: "{{ github_runner_linux_vm_runner_hosts | default(github_runner_cluster_group | default('github_runner_cluster')) }}"
+  gather_facts: true
+  roles:
+    - exadev.github_runner.github_runner_linux_vm_runner
