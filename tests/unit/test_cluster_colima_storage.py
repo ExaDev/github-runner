@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, Iterator
 
 import yaml
 
@@ -156,6 +156,39 @@ class ColimaHomePathTest(unittest.TestCase):
         sources = sorted(path for suffix in ("*.yml", "*.j2") for path in (ROOT / "roles").rglob(suffix))
         self.assertTrue(sources)
         self.assertEqual([f"{path.relative_to(ROOT)}: {match.group(0)}" for path in sources for match in joined.finditer(path.read_text())], [])
+
+
+def tasks_in(node: Any, no_log: bool = False) -> Iterator[tuple[dict[str, Any], bool]]:
+    """Every task of a task file or playbook, with whether its output is hidden, by itself or by a block or play around it."""
+    for item in node if isinstance(node, list) else []:
+        hidden = bool(item.get("no_log", no_log))
+        yield item, hidden
+        for key in ("block", "rescue", "always", "pre_tasks", "tasks", "post_tasks", "handlers"):
+            yield from tasks_in(item.get(key), hidden)
+
+
+class NodeEnvironmentOutputTest(unittest.TestCase):
+    def test_every_task_that_reads_or_writes_the_nodes_env_hides_its_output(self) -> None:
+        # .env holds the cluster's join token and the mesh key, which -v (a read) and --diff (a write) would print.
+        found, shown = 0, []
+        for path in sorted([*(ROOT / "roles").rglob("*.yml"), *(ROOT / "playbooks").glob("*.yml")]):
+            if not {"tasks", "handlers", "playbooks"} & set(path.relative_to(ROOT).parts):
+                continue
+            for task, hidden in tasks_in(yaml.load(path.read_text(), Loader=TaggedLoader)):
+                sources = [str(value.get("src", "")) for value in task.values() if isinstance(value, dict)]
+                if any(source.endswith("/.env") or source == "env.j2" for source in sources):
+                    found += 1
+                    if not hidden:
+                        shown.append(f"{path.relative_to(ROOT)}: {task.get('name')}")
+        self.assertTrue(found)
+        self.assertEqual(shown, [])
+
+
+class TaggedLoader(yaml.SafeLoader):
+    """Loads Ansible's tagged values (!vault, !unsafe) as nothing: only the tasks' shape is read."""
+
+
+TaggedLoader.add_multi_constructor("!", lambda loader, suffix, node: None)
 
 
 def function_source(name: str) -> str:
