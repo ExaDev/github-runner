@@ -17,6 +17,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 ROLE = ROOT / "roles" / "github_runner_arc"
 RUN = ROOT / "tests" / "arc_check_mode" / "run.yml"
+RETRY = ROOT / "tests" / "arc_check_mode" / "retry.yml"
 PENDING = "exadev.github_runner.k8s_namespace_pending"
 
 _SPEC = importlib.util.spec_from_file_location("arc_k8s_api", ROOT / "plugins" / "test" / "k8s_api.py")
@@ -31,7 +32,7 @@ CLUSTER_SCOPED_TASKS = {"Platform: create the priority class for the platform's 
 
 BUILTIN_NAMESPACES = ["default", "kube-node-lease", "kube-public", "kube-system"]
 
-# Stands in for kubernetes.core's modules. As the API server's dry run does, k8s in check mode refuses to create an object in a namespace that is not in STUB_NAMESPACES, with the message kubernetes.core 7.0.0 reports for it; a lookup finds nothing, a patch or a removal of what is not there changes nothing.
+# Stands in for kubernetes.core's modules. As the API server's dry run does, k8s in check mode refuses to create an object in a namespace that is not in STUB_NAMESPACES, with the message kubernetes.core 7.0.0 reports for it; a lookup finds nothing, a patch or a removal of what is not there changes nothing. With STUB_OUTAGE set, its first apply finds the API server away, reported the way that variable names: an exception the module does not handle, or a failure with a message.
 STUB_MODULE = """from ansible.module_utils.basic import AnsibleModule
 import json, os
 
@@ -53,6 +54,12 @@ def main():
     namespace = definition.get("metadata", {}).get("namespace") or params["namespace"]
     with open(os.environ["STUB_LOG"], "a") as log:
         log.write(json.dumps({"kind": definition.get("kind"), "namespace": namespace}) + "\\n")
+    outage, marker = os.environ.get("STUB_OUTAGE"), os.environ["STUB_LOG"] + ".outage"
+    if outage and not os.path.exists(marker):
+        open(marker, "w").close()
+        if outage == "exception":
+            raise ConnectionRefusedError(111, "Connection refused")
+        module.fail_json(msg="Failed to create object: [Errno 111] Connection refused")
     if namespace and module.check_mode and namespace not in json.loads(os.environ["STUB_NAMESPACES"]):
         status = {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "message": 'namespaces "%s" not found' % namespace, "reason": "NotFound", "details": {"name": namespace, "kind": "namespaces"}, "code": 404}
         verb = "apply" if params["apply"] else "create"
@@ -122,7 +129,7 @@ SETTINGS = {
 }
 
 
-def run_role(namespaces: list[str], check: bool = True) -> tuple[subprocess.CompletedProcess[str], list[dict[str, Any]], list[dict[str, Any]]]:
+def run_role(namespaces: list[str], check: bool = True, playbook: Path = RUN, outage: str = "", settings: dict[str, Any] | None = None) -> tuple[subprocess.CompletedProcess[str], list[dict[str, Any]], list[dict[str, Any]]]:
     """Run the role against a cluster holding the given namespaces (and those every cluster has from the start), and return the playbook's outcome, every present-state k8s call and every k8s result."""
     with tempfile.TemporaryDirectory() as temporary:
         work = Path(temporary)
@@ -140,7 +147,7 @@ def run_role(namespaces: list[str], check: bool = True) -> tuple[subprocess.Comp
             (work / "bin" / tool).chmod(0o755)
         extra = work / "extra.json"
         # The role installs its Kubernetes client into a virtualenv unless the host already runs that virtualenv's Python, so this run names the interpreter running these tests as that one.
-        extra.write_text(json.dumps({**SETTINGS, "ansible_python_interpreter": f"{Path(sys.executable).parent}/python3", "github_runner_k8s_client_venv_path": str(Path(sys.executable).parent.parent)}))
+        extra.write_text(json.dumps({**SETTINGS, **(settings or {}), "ansible_python_interpreter": f"{Path(sys.executable).parent}/python3", "github_runner_k8s_client_venv_path": str(Path(sys.executable).parent.parent)}))
         calls, results = work / "calls.jsonl", work / "results.jsonl"
         env = {
             **os.environ,
@@ -153,9 +160,10 @@ def run_role(namespaces: list[str], check: bool = True) -> tuple[subprocess.Comp
             "ANSIBLE_HOME": str(work / "home"),
             "STUB_LOG": str(calls),
             "STUB_RESULTS": str(results),
+            "STUB_OUTAGE": outage,
             "STUB_NAMESPACES": json.dumps([*BUILTIN_NAMESPACES, *namespaces]),
         }
-        command = [os.environ.get("ANSIBLE_PLAYBOOK", "ansible-playbook"), str(RUN), "-e", f"@{extra}", *(["--check"] if check else [])]
+        command = [os.environ.get("ANSIBLE_PLAYBOOK", "ansible-playbook"), str(playbook), "-e", f"@{extra}", *(["--check"] if check else [])]
         completed = subprocess.run(command, env=env, cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL, check=False, timeout=600)
         read = [[json.loads(line) for line in log.read_text().splitlines()] if log.exists() else [] for log in (calls, results)]
         return completed, read[0], read[1]
@@ -194,6 +202,17 @@ class OtherFailureTest(unittest.TestCase):
         self.assertFalse(k8s_api.k8s_namespace_pending(refused, ["someone-elses"], True))
         self.assertFalse(k8s_api.k8s_namespace_pending({**refused, "failed": False}, [namespace], True))
         self.assertFalse(k8s_api.k8s_namespace_pending({"failed": True, "msg": "Failed to create object: forbidden"}, [namespace], True))
+
+
+class RetryTest(unittest.TestCase):
+    def test_an_apply_still_waits_out_an_api_server_that_is_briefly_away(self) -> None:
+        settings = {"profile": {"label": "example", "namespace": "arc-runners-example", "release": "example"}, "github_runner_arc_fleet": {"profiles": []}, "github_runner_arc_api_delay": 0}
+        for outage in ("exception", "message"):
+            with self.subTest(outage=outage):
+                completed, calls, _ = run_role(["arc-runners-example"], playbook=RETRY, outage=outage, settings=settings)
+                self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+                self.assertIn("FAILED - RETRYING", completed.stdout)
+                self.assertEqual([call["kind"] for call in calls], ["Role", "Role", "RoleBinding"])
 
 
 def tasks_of(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:

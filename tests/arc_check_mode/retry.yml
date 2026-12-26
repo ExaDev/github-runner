@@ -1,0 +1,10 @@
+# Runs one of the ARC role's apply tasks for tests/unit/test_arc_check_mode.py, against a stand-in whose first call finds the API server away, so that the task's own retry is exercised with its check-mode clauses in place.
+- name: Run an apply task against an API server that is briefly away
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Include the role's job peak RBAC tasks
+      ansible.builtin.include_role:
+        name: exadev.github_runner.github_runner_arc
+        tasks_from: install_job_peak_rbac
