@@ -50,8 +50,8 @@ spec:
           serviceAccountName: {{ name | to_json }}
           restartPolicy: Never
           priorityClassName: {{ github_runner_arc_platform_priority_class_name | to_json }}
-{% if github_runner_arc_platform_node_selector | length > 0 %}
-          nodeSelector: {{ github_runner_arc_platform_node_selector | to_json }}
+{% if github_runner_arc_reconciler_node_selector | length > 0 %}
+          nodeSelector: {{ github_runner_arc_reconciler_node_selector | to_json }}
 {% endif %}
           # Off the etcd voters where another node can take it: a pass downloads collections and runs Ansible, which a voter's etcd should not compete with. Preferred rather than required, so a cluster of voters alone still reconciles.
           affinity:
