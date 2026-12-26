@@ -116,6 +116,13 @@ class WatchdogPlistTest(unittest.TestCase):
         for name in ("FAILURES", "PROBE_TIMEOUT", "KILL_GRACE", "BOOT_GRACE", "CLEAN_STOP_TIMEOUT", "START_TIMEOUT", "MIN_GAP"):
             self.assertRegex(environment[f"WATCHDOG_{name}"], r"^[0-9]+$")
 
+    def test_it_hands_the_script_what_the_storage_check_reads(self) -> None:
+        environment = self.render()["EnvironmentVariables"]
+        self.assertEqual(environment["WATCHDOG_DATADISK"], f"{HOME}/.colima/_lima/_disks/colima/datadisk")
+        self.assertEqual(environment["WATCHDOG_COMPOSE_PROJECT"], "github-runner")
+        self.assertEqual(environment["WATCHDOG_STORAGE_RESERVE_GIB"], "15")
+        self.assertEqual(environment["WATCHDOG_PRUNE_INTERVAL"], "300")
+
     def test_the_boot_profile_gets_a_daemon_that_runs_as_the_connecting_user(self) -> None:
         self.assertEqual(self.render(docker_context="colima-node")["UserName"], "example")
         self.assertNotIn("UserName", self.render())

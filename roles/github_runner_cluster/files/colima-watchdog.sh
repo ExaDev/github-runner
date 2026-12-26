@@ -1,5 +1,5 @@
 #!/bin/bash
-# Restarts a Colima VM whose container runtime has stopped answering, and starts one that is stopped although nobody stopped it on purpose. One launchd tick runs it once (templates/colima-watchdog-launchd.plist.j2), and a tick that finds the runtime healthy does nothing and prints nothing.
+# Restarts a Colima VM whose container runtime has stopped answering, and starts one that is stopped although nobody stopped it on purpose. One launchd tick runs it once (templates/colima-watchdog-launchd.plist.j2), and a tick that finds the runtime healthy only checks its network address and the node's storage (report_missing_address and bound_storage below), printing nothing unless it has something to say.
 #
 # A VZ-backed VM can stop with no crash report while its process still runs, so Colima still counts it as running: the Docker socket then never answers and the node's containers die with it. tasks/runtime_wedged.yml deals with that, but only when the playbook runs, so a VM that wedges between runs stays down. This script applies the same evidence continuously: it acts only when every one of these holds, so a loaded host, a restarting daemon and a VM that is still booting are left alone.
 #
@@ -25,6 +25,16 @@ START_TIMEOUT="${WATCHDOG_START_TIMEOUT:-900}"
 MAX_RESTARTS="${WATCHDOG_MAX_RESTARTS:-3}"
 MIN_GAP="${WATCHDOG_MIN_GAP:-600}"
 WINDOW=3600
+# The settings of the storage check, all three or none: the reserve the host keeps free (GiB), the profile's data disk and the Compose project the node's container belongs to.
+STORAGE_RESERVE_GIB="${WATCHDOG_STORAGE_RESERVE_GIB:-}"
+DATADISK="${WATCHDOG_DATADISK:-}"
+COMPOSE_PROJECT="${WATCHDOG_COMPOSE_PROJECT:-}"
+# The kubelet's own imageGCHighThresholdPercent (KUBELET_IMAGE_GC_HIGH_PERCENT in plugins/filter/cluster_colima.py), applied to what the host can back now.
+KUBELET_HIGH_PERCENT=85
+# The seconds one removal of unused images may take before it is killed; the next run carries on with what is left.
+PRUNE_TIMEOUT="${WATCHDOG_PRUNE_TIMEOUT:-120}"
+# The least seconds between two removals: the VM's trim interval, since freed blocks reach the host only at the next trim, and a host that stays over the bound for another reason must not have each image removed as soon as a job has pulled it.
+PRUNE_INTERVAL="${WATCHDOG_PRUNE_INTERVAL:-300}"
 
 here="$(cd "$(dirname "$0")" && pwd)"
 bounded="$here/run_bounded.pl"
@@ -34,6 +44,8 @@ restarts_file="$WATCHDOG_STATE_DIR/restarts"
 hold_file="$WATCHDOG_STATE_DIR/stopped-until"
 no_address_file="$WATCHDOG_STATE_DIR/no-address"
 colima_home="${COLIMA_HOME:-$HOME/.colima}"
+over_file="$WATCHDOG_STATE_DIR/storage-over"
+pruned_file="$WATCHDOG_STATE_DIR/storage-pruned-at"
 
 log() {
   printf '%s colima-watchdog[%s]: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$WATCHDOG_PROFILE" "$*"
@@ -91,6 +103,55 @@ report_missing_address() {
   esac
 }
 
+# A whole number of KiB read from a command, or failure.
+is_number() {
+  case "$1" in '' | *[!0-9]*) return 1 ;; esac
+}
+
+# The kubelet's GC and eviction thresholds are fixed when the node starts, from what the host could back when the cluster role last ran, so a host that fills afterwards is not bounded by them. This applies the same bound to the host as it is now, without restarting anything: the node may hold the data disk's blocks plus the host's free space less the reserve, and once it holds more than the kubelet's high threshold of that, the images no container uses are removed (the VM's trim timer returns the blocks to the host). It bounds images only, not what running pods write. Returns 1 when a figure could not be read or the removal failed.
+bound_storage() {
+  [ -n "$STORAGE_RESERVE_GIB" ] && [ -n "$DATADISK" ] && [ -n "$COMPOSE_PROJECT" ] || return 0
+  local service node='' allocated free used removed status count
+  for service in k3s k3s-agent; do
+    node="$(bounded_run "$PROBE_TIMEOUT" docker ps -q --filter "label=com.docker.compose.project=$COMPOSE_PROJECT" --filter "label=com.docker.compose.service=$service" 2>/dev/null)"
+    [ -n "$node" ] && break
+  done
+  [ -n "$node" ] || return 0
+  allocated="$(du -k "$DATADISK" 2>/dev/null | awk '{print $1}')"
+  free="$(df -P -k "$(dirname "$DATADISK")" 2>/dev/null | awk 'NR == 2 {print $4}')"
+  used="$(bounded_run "$PROBE_TIMEOUT" docker exec "$node" df -P -k /var/lib/rancher/k3s 2>/dev/null | awk 'NR == 2 {print $3}')"
+  if ! is_number "$allocated" || ! is_number "$free" || ! is_number "$used"; then
+    log "the node's storage could not be read (data disk '$allocated' KiB, host free '$free' KiB, node used '$used' KiB); no image is removed"
+    return 1
+  fi
+  if awk -v used="$used" -v allocated="$allocated" -v free="$free" -v reserve="$STORAGE_RESERVE_GIB" -v high="$KUBELET_HIGH_PERCENT" \
+    'BEGIN { exit !(free >= reserve * 1048576 && used * 100 <= (allocated + free - reserve * 1048576) * high) }'; then
+    rm -f "$over_file"
+    return 0
+  fi
+  local last=''
+  [ -f "$pruned_file" ] && last="$(cat "$pruned_file")"
+  if is_number "$last" && [ $(($(date +%s) - last)) -lt "$PRUNE_INTERVAL" ]; then
+    return 0
+  fi
+  date +%s >"$pruned_file"
+  removed="$(bounded_run "$PRUNE_TIMEOUT" docker exec "$node" crictl rmi --prune 2>&1)"
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    log "the node holds more than the host can back, and removing its unused images exited $status: $(printf '%s' "$removed" | tail -n 1)"
+    return 1
+  fi
+  count="$(printf '%s\n' "$removed" | grep -c '^Deleted:')"
+  if [ "$count" -gt 0 ]; then
+    rm -f "$over_file"
+    log "the node holds $((used / 1048576)) GiB, more than the host can back now ($((free / 1048576)) GiB free, reserve $STORAGE_RESERVE_GIB GiB): removed $count unused image(s)"
+  elif [ ! -f "$over_file" ]; then
+    touch "$over_file"
+    log "the node holds $((used / 1048576)) GiB, more than the host can back now ($((free / 1048576)) GiB free, reserve $STORAGE_RESERVE_GIB GiB), and has no unused image to remove; free space on the host"
+  fi
+  return 0
+}
+
 mkdir -p "$WATCHDOG_STATE_DIR" || exit 2
 touch "$restarts_file" || exit 2
 
@@ -102,8 +163,10 @@ if supervisor_failed "$probe"; then
 fi
 if [ "$probe" -eq 0 ]; then
   rm -f "$failures_file"
+  bound_storage
+  storage=$?
   report_missing_address
-  exit 0
+  exit "$storage"
 fi
 
 leave_a_held_profile

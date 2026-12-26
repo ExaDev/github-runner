@@ -116,6 +116,10 @@ argument_specs:
         type: path
         default: /proc/pressure/memory
         description: The kernel's memory pressure, which the role reads to refuse memory-pressure regrading on a native host whose kernel has none. Not a setting, and a variable only so the tests can point it at a stand-in.
+      github_runner_cluster_kubelet_image_maximum_gc_age:
+        type: str
+        default: 24h
+        description: How long a Compose node's kubelet keeps an image no container has used (imageMaximumGCAge), as a duration such as 24h, whatever the disk holds; empty turns it off. Nothing is expired until the kubelet has itself been up that long.
       github_runner_cluster_kubelet_image_gc_high_percent:
         type: str
         default: ""
