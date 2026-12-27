@@ -43,7 +43,7 @@ if [[ "${GUEST_OS:-macos}" == linux ]]; then
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 sudo apt-get update
-sudo apt-get install -y build-essential ca-certificates curl docker.io docker-buildx docker-compose-v2 gh git jq unzip zstd
+sudo apt-get install -y build-essential ca-certificates curl docker.io docker-buildx docker-compose-v2 gh git jq libatomic1 unzip zstd
 sudo usermod -aG docker admin
 mkdir -p "${RUNNER_DIR}"
 curl -fsSL -o "/tmp/${package}" "https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/${package}"
