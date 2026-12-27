@@ -43,6 +43,10 @@ if [[ "${GUEST_OS:-macos}" == linux ]]; then
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 sudo apt-get update
+# Hosted runners ship current git, which jobs rely on for subcommands the distribution's git lacks.
+sudo apt-get install -y software-properties-common
+sudo add-apt-repository -y ppa:git-core/ppa
+sudo apt-get update
 sudo apt-get install -y build-essential ca-certificates curl docker.io docker-buildx docker-compose-v2 gh git jq libatomic1 unzip zstd
 sudo usermod -aG docker admin
 mkdir -p "${RUNNER_DIR}"
