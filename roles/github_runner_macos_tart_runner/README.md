@@ -59,7 +59,7 @@ macOS and Linux runners on one Mac are two applications of this role, one with e
 ```yaml
 - hosts: linux_tart_runners
   roles:
-    - role: exadev.github_runner.macos_tart_runner
+    - role: exadev.github_runner.github_runner_macos_tart_runner
       vars:
         github_runner_macos_tart_runner_guest_os: linux
         github_runner_macos_tart_runner_instances: []
