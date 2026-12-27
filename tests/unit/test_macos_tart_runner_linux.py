@@ -89,7 +89,7 @@ class RoleTest(unittest.TestCase):
 
     def test_the_linux_template_has_the_job_tools_and_takes_no_resolver_from_the_host(self) -> None:
         script = (ROLE / "files" / "prepare_base.sh").read_text()
-        for fragment in ("actions-runner-linux-arm64-", "docker.io", " gh ", " jq ", " curl ", "use-dns: false", "systemctl disable --now ssh", "AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache", "build-essential"):
+        for fragment in ("actions-runner-linux-arm64-", "docker.io", " gh ", " jq ", " curl ", "use-dns: false", "systemctl disable --now ssh", "AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache", "build-essential", "libatomic1"):
             self.assertIn(fragment, script)
 
 
