@@ -1,3 +1,14 @@
+## [3.30.1](https://github.com/ExaDev/github-runner/compare/v3.30.0...v3.30.1) (2026-12-27)
+
+### Bug Fixes
+
+* **bootstrap:** install the one pinned collection list without Galaxy ([24d3783](https://github.com/ExaDev/github-runner/commit/24d3783f0386fc6688e89552691e47033f6a57f9))
+
+### Continuous Integration
+
+* give offline ansible-lint the pinned collections ([e8dadec](https://github.com/ExaDev/github-runner/commit/e8dadec307947e2b4cb307fefe45bcd9f13a276c))
+* install collections without a live Ansible Galaxy ([5bf25a3](https://github.com/ExaDev/github-runner/commit/5bf25a39a95a4b11a8315dfd960e5ec3d4987475))
+
 ## [3.30.0](https://github.com/ExaDev/github-runner/compare/v3.29.7...v3.30.0) (2026-12-26)
 
 ### Features
