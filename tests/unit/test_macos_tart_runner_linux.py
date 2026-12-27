@@ -99,6 +99,40 @@ class RoleTest(unittest.TestCase):
         self.assertIn("ppa:git-core/ppa", script)
         self.assertLess(script.index("ppa:git-core/ppa"), script.index("apt-get install -y build-essential"))
 
+class MidJobRestartTest(unittest.TestCase):
+    def test_the_linux_image_never_restarts_services_under_a_running_job(self) -> None:
+        # An upgrade that restarts the guest agent kills the runner, which is its child.
+        script = (ROLE / "files" / "prepare_base.sh").read_text(encoding="utf-8")
+        for unit in ("apt-daily.timer", "apt-daily-upgrade.timer", "unattended-upgrades.service"):
+            self.assertRegex(script, rf"systemctl mask .*{unit}")
+        self.assertIn("$nrconf{restart} = 'l';", script)
+
+    def run_with(self, probes: list[int]) -> tuple[bool, int]:
+        """Run a runner whose exec never returns by itself, with the guest answering the given pgrep exit statuses; report whether it was killed and how many probes it took."""
+        tart = supervisor.Tart("tart", [])
+        process = mock.Mock(stdin=mock.Mock(), returncode=1)
+        answers = iter(probes)
+        process.wait.side_effect = lambda timeout=None: None if process.kill.called or timeout is None else (_ for _ in ()).throw(supervisor.subprocess.TimeoutExpired("tart", timeout))
+        used: list[int] = []
+
+        def probe(*args: str, check: bool = True) -> mock.Mock:
+            used.append(next(answers))
+            return mock.Mock(returncode=used[-1])
+
+        with mock.patch.object(supervisor.subprocess, "Popen", return_value=process), mock.patch.object(tart, "_run", side_effect=probe):
+            try:
+                tart.run_runner("vm", "/runner", "/bin", "jit", 3600)
+            except StopIteration:
+                pass
+        return process.kill.called, len(used)
+
+    def test_an_exec_that_outlives_its_runner_is_ended(self) -> None:
+        self.assertEqual(self.run_with([0, 1, 1, 1]), (True, 4))
+
+    def test_an_unreachable_guest_agent_or_a_live_runner_does_not_end_it(self) -> None:
+        self.assertEqual(self.run_with([1, 1, 0, 1, 1, 14, 1, 1, 0]), (False, 9))
+
+
 class TemplateInputsTest(unittest.TestCase):
     def test_a_change_to_the_build_script_asks_for_a_new_template(self) -> None:
         contents: list[str] = []
