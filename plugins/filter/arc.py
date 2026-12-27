@@ -634,6 +634,10 @@ def _expand_profile(org_name: str, repository: str, runner_image: str, app_secre
     if burst is not None and not burst["exclusive"] and (sizing_result is None or explicit_max_runners is not None or autoscale):
         errors.append(f"{where}: burst needs sizing, and no max_runners or autoscale, since its max_runners is added to the ceiling sizing derives")
     burst_runners = burst["max_runners"] if burst is not None else 0
+    min_runners = profile.get("autoscaler_min_runners")
+    if min_runners is not None and (not autoscale or isinstance(min_runners, bool) or not str(min_runners).isdigit() or int(min_runners) < 1):
+        errors.append(f"{where}.autoscaler_min_runners must be a whole number of at least 1, on a profile with autoscale: true")
+        min_runners = None
     # The static maxRunners the role sets on the release: the profile's own max_runners wins; otherwise sizing supplies it, plus any burst runners, except on the autoscaled profile, whose sizing sets the autoscaler's ceiling rather than its floor. A measured sizing's result is known only at install time, so its max_runners stays None here and the burst runners are added then.
     if burst is not None and burst["exclusive"]:
         max_runners = burst_runners
@@ -662,6 +666,7 @@ def _expand_profile(org_name: str, repository: str, runner_image: str, app_secre
         "values_file": _text(profile, "values_file"),
         "node_selector": dict(node_selector),
         "autoscale": autoscale,
+        "autoscaler_min_runners": None if min_runners is None else int(min_runners),
         "sizing": sizing_result,
         "tolerations": _tolerations(profile.get("tolerations"), f"{where}.tolerations", errors),
         "burst": burst,
