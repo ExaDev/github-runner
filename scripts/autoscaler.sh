@@ -12,6 +12,7 @@
 # - AUTOSCALER_MEM_AVAILABLE_PRESSURE_PCT: MemAvailable-of-MemTotal percentage treated as real pressure, evaluated as the worst case across the nodes runner pods may use (see the kubectl top nodes block below) - no swap-pressure equivalent, see that block's own comment for why
 # - AUTOSCALER_NODE_SELECTOR: a label selector (key=value) naming the nodes runner pods may be placed on, the role's node eligibility label; empty means every node. Only those nodes' memory is read, so a node that runs no runner pod, and whose metrics go missing when it drops out, never lowers the pool
 # - AUTOSCALER_NODE_PRESSURE_CONFIGMAP: the ConfigMap the psi-reporter DaemonSet (scripts/psi-reporter.sh) keeps each node's own pressure stall figures in, in AUTOSCALER_STATE_NAMESPACE. Empty means no node-pressure signal, as before. With it set, a node over AUTOSCALER_IO_PRESSURE_PCT (the "full" avg10 of /proc/pressure/io, default 10) or over AUTOSCALER_CPU_PRESSURE_PCT (the "some" avg10 of /proc/pressure/cpu, default 0, which turns the cpu signal off) lowers the pooled total by one each poll, never below the running count, and a node with no report newer than three polls is not a reason to raise.
+# - AUTOSCALER_MINIMUMS: optional namespace/release=runners tokens, the maxRunners a pooled target is kept at while the nodes hold it (see MINIMUMS_RAW below)
 # - AUTOSCALER_TARGETS: the AutoscalingRunnerSets to pool, as whitespace-separated namespace/release tokens (one per scale-set profile with autoscale: true; see plugins/filter/arc.py's own target field, which is exactly this namespace/release form)
 # - AUTOSCALER_STATE_NAMESPACE, AUTOSCALER_STATUS_CONFIGMAP: the ConfigMap this pod's own status/raise-confirm-count state lives in (shared with scripts/heartbeat.sh, which reads status.json back out to republish in the heartbeat gist)
 set -euo pipefail
@@ -63,6 +64,10 @@ MIN_MAX_PER_TARGET=1
 CONFIGMAP_LIMIT_BYTES=1048576
 # The most bytes each per-job record (JOB_MEMORY_KEY, JOB_PEAK_KEY) may hold, newest entries first. Every patch rewrites the whole ConfigMap in the datastore and a poll patches it several times, so the records, which inform sizing and nothing a poll decides, are each held to a thirty-second of the limit: the two together and the status stay inside an eighth of it.
 JOB_RECORDS_MAX_BYTES=$(( CONFIGMAP_LIMIT_BYTES / 32 ))
+# A target may be given a minimum above that floor (AUTOSCALER_MINIMUMS, namespace/release=runners tokens). It is granted before any other set is raised, when the nodes hold it, and no set takes it to use itself. Only a pool that must shrink (the ceiling, pressure or an unschedulable pod) goes below a minimum, and then the last-declared target gives up first, so the minimums are met in the order the targets are declared.
+MINIMUMS_RAW="${AUTOSCALER_MINIMUMS:-}"
+# The lowest target index whose minimum may be taken by the move being worked out: 0 while the pool is being lowered, since capacity then binds.
+YIELD_FROM=0
 JOB_MEMORY_RETENTION_SECONDS=$(( 30 * 24 * 60 * 60 ))
 
 # Splits on whitespace: one token or several, however the Deployment env's own spacing renders.
@@ -201,14 +206,24 @@ fits() {
 # Which of the targets (indices after $1) gives up a slot next: the one with the most slack in NEW_MAX (a target's own slots above the larger of its own R and MIN_MAX_PER_TARGET), of equals the one running the fewest, so a slot granted to a busy set whose pod has not started yet outlasts a quiet set's. With $1 "true", a target whose slot would leave fewer runners without a node comes before one whose slot would not, as when the sets may use different nodes. Sets PICKED, or -1 when none has slack.
 pick_donor() {
   local only_helpful="$1" i n keep slack best_slack=0 helps best_helps=0
-  local -a trial candidates=() mixes=() unplaced=()
+  local -a trial candidates=() mixes=() unplaced=() keeps=()
   PICKED=-1
   shift
   for i in "$@"; do
-    keep=$(( R[i] > MIN_MAX_PER_TARGET ? R[i] : MIN_MAX_PER_TARGET ))
+    keep=$(( R[i] > MIN[i] ? R[i] : MIN[i] ))
+    keeps[i]=$keep
     [ "$(( NEW_MAX[i] - keep ))" -gt 0 ] || continue
     candidates+=("$i")
   done
+  if [ "${#candidates[@]}" -eq 0 ]; then
+    # Every set with a spare slot is at or under its minimum: the last-declared one that may yield gives up first.
+    for i in "$@"; do
+      keep=$(( R[i] > MIN_MAX_PER_TARGET ? R[i] : MIN_MAX_PER_TARGET ))
+      [ "$i" -ge "$YIELD_FROM" ] && [ "$(( NEW_MAX[i] - keep ))" -gt 0 ] || continue
+      candidates=("$i")
+      keeps[i]=$keep
+    done
+  fi
   [ "${#candidates[@]}" -gt 0 ] || return 0
   if [ "$only_helpful" = "true" ] && [ "$CEILING_FRESH" = "true" ]; then
     for i in "${candidates[@]}"; do
@@ -221,8 +236,7 @@ pick_donor() {
   fi
   for n in "${!candidates[@]}"; do
     i=${candidates[$n]}
-    keep=$(( R[i] > MIN_MAX_PER_TARGET ? R[i] : MIN_MAX_PER_TARGET ))
-    slack=$(( NEW_MAX[i] - keep ))
+    slack=$(( NEW_MAX[i] - keeps[i] ))
     helps=0
     if [ "${#unplaced[@]}" -gt 0 ] && [ "${unplaced[n + 1]}" -lt "${unplaced[0]}" ]; then helps=1; fi
     if [ "$PICKED" -lt 0 ] || [ "$helps" -gt "$best_helps" ] \
@@ -265,6 +279,15 @@ find_raisable() {
   RAISABLE=()
   [ "$CEILING_FRESH" = "true" ] || return 0
   read -ra counted <<< "$(demand "${MAX[@]}")"
+  # A set below its minimum goes first, whether or not it has used what it has.
+  for ((i = 0; i < ${#TARGETS[@]}; i++)); do
+    [ "${MAX[$i]}" -lt "${MIN[$i]}" ] || continue
+    trial=("${counted[@]}")
+    trial[i]=$(( trial[i] + 1 ))
+    fits "${trial[@]}" || continue
+    RAISABLE=("$i")
+    return 0
+  done
   for ((i = 0; i < ${#TARGETS[@]}; i++)); do
     trial=("${counted[@]}")
     trial[i]=$(( trial[i] + 1 ))
@@ -301,9 +324,17 @@ no_larger() {
 # Moves slots to a target that has used all of its own from targets with spare ones, so a pool at its ceiling is not stuck with an idle target's share while another queues. It takes as few slots as make room for the one given: one when the requests are equal, and several when the receiving set's runner is larger than the givers'. Nothing is changed unless that room is reached. Sets NEW_MAX, REBALANCE_FROM and REBALANCE_TO and returns 0 when a move applies, 1 when none does. A target counts as saturated when its running count has reached its own maxRunners; a donor must keep at least its running count and at least MIN_MAX_PER_TARGET runners after giving one up. Saturated targets are tried in order, so a poll's choice is stable.
 rebalance_one() {
   local i to
-  local -a donors taken
+  local -a donors taken receivers=()
   for ((to = 0; to < ${#TARGETS[@]}; to++)); do
-    [ "${R[$to]}" -ge "${MAX[$to]}" ] || continue
+    [ "${MAX[$to]}" -ge "${MIN[$to]}" ] || receivers+=("$to")
+  done
+  for ((to = 0; to < ${#TARGETS[@]}; to++)); do
+    [ "${R[$to]}" -lt "${MAX[$to]}" ] || [ "${MAX[$to]}" -lt "${MIN[$to]}" ] || receivers+=("$to")
+  done
+  for to in ${receivers[@]+"${receivers[@]}"}; do
+    # A set short of its minimum may take a later-declared one's; a set that only wants more takes no minimum, or the two would trade the slot back and forth.
+    YIELD_FROM=${#TARGETS[@]}
+    [ "${MAX[$to]}" -ge "${MIN[$to]}" ] || YIELD_FROM=$(( to + 1 ))
     donors=()
     for ((i = 0; i < ${#TARGETS[@]}; i++)); do
       [ "$i" -eq "$to" ] || donors+=("$i")
@@ -322,11 +353,13 @@ rebalance_one() {
       if fits $(demand "${NEW_MAX[@]}"); then
         REBALANCE_TO=$to
         REBALANCE_FROM=("${taken[@]}")
+        YIELD_FROM=0
         return 0
       fi
       [ "$CEILING_FRESH" = "true" ] || break
     done
   done
+  YIELD_FROM=0
   NEW_MAX=("${MAX[@]}")
   return 1
 }
@@ -502,6 +535,14 @@ RELEASES=("${READ_RELEASES[@]}")
 R=("${READ_R[@]}")
 MAX=("${READ_MAX[@]}")
 SHAPES=("${READ_SHAPES[@]}")
+read -ra minimum_entries <<< "$MINIMUMS_RAW"
+MIN=()
+for ((i = 0; i < ${#TARGETS[@]}; i++)); do
+  MIN[i]=$MIN_MAX_PER_TARGET
+  for entry in ${minimum_entries[@]+"${minimum_entries[@]}"}; do
+    [ "${entry%=*}" != "${TARGETS[$i]}" ] || MIN[i]=${entry##*=}
+  done
+done
 
 # Phase 2: memory measurements. Any failure fails safe, which can now lower every target because phase 1 read them all.
 USAGE_MIB=0

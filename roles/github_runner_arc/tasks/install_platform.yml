@@ -712,6 +712,10 @@
                   # The pooled scale sets it manages, one namespace/release token per profile (see plugins/filter/arc.py's own target field), space-separated: the script splits on whitespace.
                   - name: AUTOSCALER_TARGETS
                     value: "{{ github_runner_arc_fleet.autoscaled | map(attribute='target') | join(' ') }}"
+                  # The pooled sets that are kept at more than one runner, in the order their profiles are declared.
+                  - name: AUTOSCALER_MINIMUMS
+                    value: >-
+                      {% for profile in github_runner_arc_fleet.autoscaled if profile.autoscaler_min_runners is not none %}{{ profile.target }}={{ profile.autoscaler_min_runners }} {% endfor %}
                   - name: AUTOSCALER_STATUS_CONFIGMAP
                     value: autoscaler-status
                   # Empty leaves node pressure out; with it set the autoscaler reads each node's reporter entry from this ConfigMap (tasks/install_psi_reporter.yml).
