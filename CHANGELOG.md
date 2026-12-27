@@ -1,3 +1,9 @@
+## [4.13.3](https://github.com/ExaDev/github-runner/compare/v4.13.2...v4.13.3) (2026-12-27)
+
+### Bug Fixes
+
+* **bootstrap:** install the one pinned collection list without Galaxy ([63f0b97](https://github.com/ExaDev/github-runner/commit/63f0b979b6b02056a2272815f7d63fc69a1de97c))
+
 ## [4.13.2](https://github.com/ExaDev/github-runner/compare/v4.13.1...v4.13.2) (2026-12-27)
 
 ### Bug Fixes
