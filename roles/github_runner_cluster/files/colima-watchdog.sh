@@ -1,5 +1,5 @@
 #!/bin/bash
-# Restarts a Colima VM whose container runtime has stopped answering, and starts one that is stopped although nobody stopped it on purpose. One launchd tick runs it once (templates/colima-watchdog-launchd.plist.j2), and a tick that finds the runtime healthy only checks its network address and the node's storage (report_missing_address and bound_storage below), printing nothing unless it has something to say.
+# Restarts a Colima VM whose container runtime has stopped answering, and starts one that is stopped although nobody stopped it on purpose. One launchd tick runs it once (templates/colima-watchdog-launchd.plist.j2), and a tick that finds the runtime healthy only checks that the node has its service rules, its network address and the node's storage (check_service_rules, report_missing_address and bound_storage below), printing nothing unless it has something to say or do.
 #
 # A VZ-backed VM can stop with no crash report while its process still runs, so Colima still counts it as running: the Docker socket then never answers and the node's containers die with it. tasks/runtime_wedged.yml deals with that, but only when the playbook runs, so a VM that wedges between runs stays down. This script applies the same evidence continuously: it acts only when every one of these holds, so a loaded host, a restarting daemon and a VM that is still booting are left alone.
 #
@@ -46,6 +46,8 @@ no_address_file="$WATCHDOG_STATE_DIR/no-address"
 colima_home="${COLIMA_HOME:-$HOME/.colima}"
 over_file="$WATCHDOG_STATE_DIR/storage-over"
 pruned_file="$WATCHDOG_STATE_DIR/storage-pruned-at"
+rules_file="$WATCHDOG_STATE_DIR/service-rules-missing"
+rules_restart_file="$WATCHDOG_STATE_DIR/service-rules-restarted-at"
 
 log() {
   printf '%s colima-watchdog[%s]: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$WATCHDOG_PROFILE" "$*"
@@ -108,14 +110,51 @@ is_number() {
   case "$1" in '' | *[!0-9]*) return 1 ;; esac
 }
 
-# The kubelet's GC and eviction thresholds are fixed when the node starts, from what the host could back when the cluster role last ran, so a host that fills afterwards is not bounded by them. This applies the same bound to the host as it is now, without restarting anything: the node may hold the data disk's blocks plus the host's free space less the reserve, and once it holds more than the kubelet's high threshold of that, the images no container uses are removed (the VM's trim timer returns the blocks to the host). It bounds images only, not what running pods write. Returns 1 when a figure could not be read or the removal failed.
-bound_storage() {
-  [ -n "$STORAGE_RESERVE_GIB" ] && [ -n "$DATADISK" ] && [ -n "$COMPOSE_PROJECT" ] || return 0
-  local service node='' allocated free used removed status count
+# The id of the running k3s container, server or agent; nothing when there is none.
+node_container() {
+  local service node
   for service in k3s k3s-agent; do
     node="$(bounded_run "$PROBE_TIMEOUT" docker ps -q --filter "label=com.docker.compose.project=$COMPOSE_PROJECT" --filter "label=com.docker.compose.service=$service" 2>/dev/null)"
     [ -n "$node" ] && break
   done
+  printf '%s' "$node"
+}
+
+# A node can come back from a VM restart Ready but without kube-proxy's service rules, when its first sync fails and no later one repairs it: pods there then cannot reach the API or any other Service, while work keeps being scheduled onto it. The API's own Service always exists, so a nat table without one KUBE-SVC chain, on WATCHDOG_FAILURES consecutive runs, means the rules are missing, and restarting the node's container writes them afresh. A table that cannot be read says nothing. Restarts are at least WATCHDOG_MIN_GAP apart. Returns 1 when the restart failed.
+check_service_rules() {
+  [ -n "$COMPOSE_PROJECT" ] || return 0
+  local node rules missing=0 now last=''
+  node="$(node_container)"
+  [ -n "$node" ] || return 0
+  rules="$(bounded_run "$PROBE_TIMEOUT" docker exec "$node" iptables -t nat -S 2>/dev/null)" || return 0
+  case "$rules" in
+    *KUBE-SVC-*) rm -f "$rules_file"; return 0 ;;
+  esac
+  [ -f "$rules_file" ] && missing="$(cat "$rules_file")"
+  is_number "$missing" || missing=0
+  missing=$((missing + 1))
+  printf '%s\n' "$missing" >"$rules_file"
+  [ "$missing" -ge "$FAILURES" ] || return 0
+  now="$(date +%s)"
+  [ -f "$rules_restart_file" ] && last="$(cat "$rules_restart_file")"
+  if is_number "$last" && [ $((now - last)) -lt "$MIN_GAP" ]; then
+    return 0
+  fi
+  printf '%s\n' "$now" >"$rules_restart_file"
+  rm -f "$rules_file"
+  log "the node has had no service rules for $missing consecutive runs, so its pods cannot reach any Service; restarting its container"
+  if ! bounded_run "$CLEAN_STOP_TIMEOUT" docker restart "$node" >/dev/null 2>&1; then
+    log "restarting the node's container failed"
+    return 1
+  fi
+  return 0
+}
+
+# The kubelet's GC and eviction thresholds are fixed when the node starts, from what the host could back when the cluster role last ran, so a host that fills afterwards is not bounded by them. This applies the same bound to the host as it is now, without restarting anything: the node may hold the data disk's blocks plus the host's free space less the reserve, and once it holds more than the kubelet's high threshold of that, the images no container uses are removed (the VM's trim timer returns the blocks to the host). It bounds images only, not what running pods write. Returns 1 when a figure could not be read or the removal failed.
+bound_storage() {
+  [ -n "$STORAGE_RESERVE_GIB" ] && [ -n "$DATADISK" ] && [ -n "$COMPOSE_PROJECT" ] || return 0
+  local node allocated free used removed status count
+  node="$(node_container)"
   [ -n "$node" ] || return 0
   allocated="$(du -k "$DATADISK" 2>/dev/null | awk '{print $1}')"
   free="$(df -P -k "$(dirname "$DATADISK")" 2>/dev/null | awk 'NR == 2 {print $4}')"
@@ -163,10 +202,11 @@ if supervisor_failed "$probe"; then
 fi
 if [ "$probe" -eq 0 ]; then
   rm -f "$failures_file"
-  bound_storage
-  storage=$?
+  healthy=0
+  check_service_rules || healthy=1
+  bound_storage || healthy=1
   report_missing_address
-  exit "$storage"
+  exit "$healthy"
 fi
 
 leave_a_held_profile
