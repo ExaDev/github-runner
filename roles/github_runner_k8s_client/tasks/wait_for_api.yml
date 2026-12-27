@@ -3,7 +3,11 @@
 
 - name: Wait for the cluster's API to answer /readyz
   ansible.builtin.command:
-    argv: [kubectl, get, --raw, /readyz, --request-timeout=10s]
+    # Given --request-timeout and no kubeconfig, kubectl no longer takes a pod's in-cluster credentials and dials localhost, so in a pod each attempt is bounded by timeout instead.
+    argv: >-
+      {{ ['timeout', '10', 'kubectl', 'get', '--raw', '/readyz']
+         if github_runner_k8s_client_api_kubeconfig | length == 0 and lookup('ansible.builtin.env', 'KUBECONFIG') | length == 0 and lookup('ansible.builtin.env', 'KUBERNETES_SERVICE_HOST') | length > 0
+         else ['kubectl', 'get', '--raw', '/readyz', '--request-timeout=10s'] }}
   environment: "{{ {'KUBECONFIG': github_runner_k8s_client_api_kubeconfig} if github_runner_k8s_client_api_kubeconfig | length > 0 else {} }}"
   register: github_runner_k8s_client_api_ready
   until: github_runner_k8s_client_api_ready is not failed or github_runner_k8s_client_api_ready is not exadev.github_runner.k8s_api_transient
