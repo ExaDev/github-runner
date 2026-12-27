@@ -271,6 +271,32 @@ class AutoscalerTest(unittest.TestCase):
         env.update(extra_env or {})
         return subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, check=False)
 
+    def two_busy(self, maxima: dict[str, int], minimums: str, ceiling: int = 3, **kwargs: object) -> str:
+        """Polls until a move is confirmed with ns-a running one job and ns-b using all it has, and returns the output."""
+        outputs = ""
+        for _ in range(3):
+            result = self.poll({}, ceiling=ceiling, max_runners=maxima, ephemeral={"ns-a": ["Running"], "ns-b": ["Running"] * maxima["ns-b"]}, extra_env={"AUTOSCALER_MINIMUMS": minimums}, **kwargs)  # type: ignore[arg-type]
+            self.assertEqual(result.returncode, 0, result.stderr)
+            outputs += result.stdout
+        return outputs
+
+    def test_a_busy_set_keeps_its_minimum_when_another_busy_set_could_take_it(self) -> None:
+        self.assertIn("ns-b/release-ns-b's maxRunners", self.two_busy({"ns-a": 2, "ns-b": 1}, ""))
+        self.assertNotIn("maxRunners to", self.two_busy({"ns-a": 2, "ns-b": 1}, "ns-a/release-ns-a=2"))
+
+    def test_a_set_below_its_minimum_takes_a_spare_slot_from_another(self) -> None:
+        output = ""
+        for _ in range(3):
+            result = self.poll({}, ceiling=3, max_runners={"ns-a": 1, "ns-b": 2}, ephemeral={"ns-a": ["Running"], "ns-b": ["Running"]}, extra_env={"AUTOSCALER_MINIMUMS": "ns-a/release-ns-a=2"})
+            output += result.stdout
+        self.assertIn("ns-a/release-ns-a's maxRunners to 2", output)
+        self.assertIn("ns-b/release-ns-b's maxRunners to 1", output)
+
+    def test_a_ceiling_too_low_for_every_minimum_keeps_the_first_declared(self) -> None:
+        result = self.poll({}, ceiling=3, max_runners={"ns-a": 2, "ns-b": 2}, ephemeral={"ns-a": ["Running"], "ns-b": ["Running"]}, extra_env={"AUTOSCALER_MINIMUMS": "ns-a/release-ns-a=2 ns-b/release-ns-b=2"})
+        self.assertIn("ns-b/release-ns-b's maxRunners to 1", result.stdout, result.stderr)
+        self.assertNotIn("ns-a/release-ns-a's maxRunners to 1", result.stdout)
+
     def test_an_unschedulable_runner_pod_lowers_every_target_to_its_running_count(self) -> None:
         result = self.poll({"ns-a": [UNSCHEDULABLE_POD]})
         self.assertEqual(result.returncode, 0, result.stderr)
