@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Builds the local template VM that every job's VM is cloned from.
 #
-# The source image must be pinned by digest, so a template is always built from known bytes. The script boots a throwaway clone, installs the pinned runner package into it with its checksum verified, turns off remote login and screen sharing (jobs are reached through the guest agent, never over the network), checks both are off, and clones the result to the template name. The throwaway VM is deleted on every exit.
+# The source image must be pinned by digest, so a template is always built from known bytes. The script boots a throwaway clone, installs the pinned runner package into it with its checksum verified, turns off remote login (and on macOS screen sharing; jobs are reached through the guest agent, never over the network), checks that, and on Linux installs the job tools and points the resolver at public servers, since the host's side of the VM network is refused to jobs, and clones the result to the template name. The throwaway VM is deleted on every exit.
 #
-# Environment: TEMPLATE_COMMANDS (optional, shell lines run in the guest), TART_BIN, BASE_IMAGE (name@sha256:digest), TEMPLATE_NAME, RUNNER_VERSION, RUNNER_SHA256, RUNNER_DIR.
+# Environment: TEMPLATE_COMMANDS (optional, shell lines run in the guest), TART_BIN, BASE_IMAGE (name@sha256:digest), TEMPLATE_NAME, RUNNER_VERSION, RUNNER_SHA256, RUNNER_DIR, GUEST_OS (macos, the default, or linux).
 set -euo pipefail
 
 : "${TART_BIN:?}" "${BASE_IMAGE:?}" "${TEMPLATE_NAME:?}" "${RUNNER_VERSION:?}" "${RUNNER_SHA256:?}" "${RUNNER_DIR:?}"
@@ -37,6 +37,32 @@ for _ in $(seq 1 90); do
 done
 if [[ "${ready}" -ne 1 ]]; then echo "${work} never answered the guest agent" >&2; exit 1; fi
 
+if [[ "${GUEST_OS:-macos}" == linux ]]; then
+  package="actions-runner-linux-arm64-${RUNNER_VERSION}.tar.gz"
+  "${TART_BIN}" exec -i "${work}" /bin/bash -s <<REMOTE
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+sudo apt-get update
+sudo apt-get install -y ca-certificates curl docker.io docker-buildx docker-compose-v2 gh git jq unzip zstd
+sudo usermod -aG docker admin
+mkdir -p "${RUNNER_DIR}"
+curl -fsSL -o "/tmp/${package}" "https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/${package}"
+echo "${RUNNER_SHA256}  /tmp/${package}" | sha256sum -c -
+tar -xzf "/tmp/${package}" -C "${RUNNER_DIR}"
+rm -f "/tmp/${package}"
+sudo "${RUNNER_DIR}/bin/installdependencies.sh"
+sudo systemctl disable --now ssh.socket 2>/dev/null || true
+sudo systemctl disable --now ssh
+if systemctl is-active --quiet ssh; then echo "remote login is still on" >&2; exit 1; fi
+# Jobs cannot reach the host's resolver, which is what DHCP offers, so the guest takes none from DHCP and asks public ones.
+sudo mkdir -p /etc/systemd/resolved.conf.d
+printf '[Resolve]\nDNS=1.1.1.1 8.8.8.8\nDomains=~.\n' | sudo tee /etc/systemd/resolved.conf.d/public.conf >/dev/null
+printf 'network:\n  version: 2\n  ethernets:\n    all-en:\n      match: {name: "en*"}\n      dhcp4: true\n      dhcp4-overrides:\n        use-dns: false\n' | sudo tee /etc/netplan/99-public-dns.yaml >/dev/null
+sudo chmod 600 /etc/netplan/99-public-dns.yaml
+sudo netplan generate
+sync
+REMOTE
+else
 package="actions-runner-osx-arm64-${RUNNER_VERSION}.tar.gz"
 "${TART_BIN}" exec -i "${work}" /bin/bash -s <<REMOTE
 set -euo pipefail
@@ -51,6 +77,8 @@ for service in com.openssh.sshd com.apple.screensharing; do
   sudo launchctl print-disabled system | grep -q "\"\${service}\" => disabled"
 done
 REMOTE
+
+fi
 
 if [[ -n "${TEMPLATE_COMMANDS:-}" ]]; then
   "${TART_BIN}" exec -i "${work}" /bin/bash -s <<<"set -euo pipefail"$'\n'"${TEMPLATE_COMMANDS}"

@@ -1,6 +1,10 @@
 ---
 # One disposable Tart VM per job, beside the cluster and never part of it: ARC pods cannot run macOS, and a persistent host runner is not an isolation boundary. A VM is cloned from a local template for each job and deleted afterwards. Apple's licence allows two additional macOS instances per Mac for software development and testing, so a host never runs more than two.
 github_runner_macos_tart_runner_enabled: false
+# The guest the VMs run, macos or linux. A Linux guest is for untrusted code (Dependabot updates, pull requests from outside the team): its template holds Docker, the GitHub CLI, jq and curl, and every private range is refused outside it. To run both on one host, apply the role once for each: every default that names state on the host (directories, launch agent, template, VM prefix, label) differs between the two, so the invocations share nothing.
+github_runner_macos_tart_runner_guest_os: macos
+# Destination ranges Softnet refuses the guest, on top of its own refusal of non-public addresses, which does not cover the host's side of the VM's network. A Linux guest must keep every private range here, or the supervisor refuses to start.
+github_runner_macos_tart_runner_softnet_block: "{{ ['10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16'] if github_runner_macos_tart_runner_guest_os == 'linux' else [] }}"
 github_runner_macos_tart_runner_organization: ""
 # Empty registers the runners at the organisation, for every repository its runner group admits; a personal account has no organisation runners, so it needs a repository.
 github_runner_macos_tart_runner_repository: ""
@@ -12,30 +16,30 @@ github_runner_macos_tart_runner_private_key_op_reference: ""
 github_runner_macos_tart_runner_op_ssh_host: ""
 # The 1Password account (its URL) the remote `op` uses; needed when that machine has several accounts. Used only with github_runner_macos_tart_runner_op_ssh_host.
 github_runner_macos_tart_runner_op_ssh_account: ""
-github_runner_macos_tart_runner_label: exadev-macos-vm
+github_runner_macos_tart_runner_label: "{{ 'exadev-linux-vm' if github_runner_macos_tart_runner_guest_os == 'linux' else 'exadev-macos-vm' }}"
 # Further labels the runners carry beside that one, so that one host's VMs can serve jobs that ask for either, such as a label for an image with more in it beside the one every macOS job uses.
 github_runner_macos_tart_runner_extra_labels: []
 # The just-in-time endpoint registers into a runner group by id; 1 is the default group. For organisation runners the group decides which repositories may use them.
 github_runner_macos_tart_runner_runner_group_id: 1
 # The image the template is built from. It must be pinned by digest (name@sha256:...), so a template never changes under a running fleet.
 github_runner_macos_tart_runner_base_image: ""
-github_runner_macos_tart_runner_template_name: exadev-macos-template
-# Concurrent VMs on this host, at most the two macOS guests Virtualization.framework allows.
+github_runner_macos_tart_runner_template_name: "{{ 'exadev-linux-template' if github_runner_macos_tart_runner_guest_os == 'linux' else 'exadev-macos-template' }}"
+# Concurrent VMs on this host. macOS guests are at most the two Virtualization.framework allows.
 github_runner_macos_tart_runner_slots: 1
 # Admission limits apply only before a new VM starts. Zero disables that limit.
-github_runner_macos_tart_runner_min_free_disk_gib: 40
+github_runner_macos_tart_runner_min_free_disk_gib: "{{ 15 if github_runner_macos_tart_runner_guest_os == 'linux' else 40 }}"
 github_runner_macos_tart_runner_max_load_per_core: 3.0
 github_runner_macos_tart_runner_cpu: 4
 github_runner_macos_tart_runner_memory_mb: 8192
 github_runner_macos_tart_runner_disk_gb: 80
 # A guest's runner is installed into the template at this path by the prepare script.
-github_runner_macos_tart_runner_runner_dir: /Users/admin/actions-runner
+github_runner_macos_tart_runner_runner_dir: "{{ '/home/admin/actions-runner' if github_runner_macos_tart_runner_guest_os == 'linux' else '/Users/admin/actions-runner' }}"
 # Shell lines run once in the guest, as its user, while the template is built: the place to install what a job needs that the base image lacks, such as a language toolchain. They are the operator's own and run with that user's privileges inside the throwaway VM, so a changed list rebuilds the template on the next run.
 github_runner_macos_tart_runner_template_commands: []
 # Directories put in front of the guest's PATH for every job: the guest runner starts from a non-login shell, which does not read the user's profile.
-github_runner_macos_tart_runner_guest_path: /opt/homebrew/bin:/opt/homebrew/sbin
+github_runner_macos_tart_runner_guest_path: "{{ '/usr/local/sbin:/usr/local/bin' if github_runner_macos_tart_runner_guest_os == 'linux' else '/opt/homebrew/bin:/opt/homebrew/sbin' }}"
 github_runner_macos_tart_runner_runner_version: "2.338.2"
-github_runner_macos_tart_runner_runner_sha256: 25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388
+github_runner_macos_tart_runner_runner_sha256: "{{ '670adb2f268fe21dcbb58b3db0e0aa9d5b3bddfe2c651481336e561ff86de945' if github_runner_macos_tart_runner_guest_os == 'linux' else '25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388' }}"
 # GitHub's default maximum job time is 360 minutes; a VM whose runner outlives this is killed and deleted.
 github_runner_macos_tart_runner_job_timeout_seconds: 21600
 github_runner_macos_tart_runner_ready_attempts: 60
@@ -44,16 +48,16 @@ github_runner_macos_tart_runner_retry_seconds: 30
 github_runner_macos_tart_runner_reap_interval_seconds: 60
 github_runner_macos_tart_runner_api_url: https://api.github.com
 # VM names and runner registrations are this prefix plus 32 hexadecimal digits; only such names are ever stopped, deleted or deregistered. Supervisors on different hosts register into the same repository, so each needs its own prefix, or one would deregister another's runner while its VM is still booting. The default carries the host name.
-github_runner_macos_tart_runner_vm_prefix: "exadev-tart-{{ inventory_hostname }}-"
+github_runner_macos_tart_runner_vm_prefix: "exadev-tart-{{ 'linux-' if github_runner_macos_tart_runner_guest_os == 'linux' else '' }}{{ inventory_hostname }}-"
 # The supervisor runs as the user Ansible connects as, in that user's login session: Virtualization.framework needs an unlocked login keychain to start a macOS guest (Tart FAQ, headless machines), which a role account or a system daemon does not have. That user must therefore be logged in at the console, and the job's VM, not that user, is the isolation boundary.
-github_runner_macos_tart_runner_root: "{{ ansible_facts['user_dir'] }}/.exadev-tart-runner"
+github_runner_macos_tart_runner_root: "{{ ansible_facts['user_dir'] }}/.exadev-tart{{ '-linux' if github_runner_macos_tart_runner_guest_os == 'linux' else '' }}-runner"
 github_runner_macos_tart_runner_tart_home: "{{ github_runner_macos_tart_runner_root }}/tart"
-github_runner_macos_tart_runner_libexec_dir: /usr/local/libexec/exadev-tart-runner
+github_runner_macos_tart_runner_libexec_dir: "/usr/local/libexec/exadev-tart{{ '-linux' if github_runner_macos_tart_runner_guest_os == 'linux' else '' }}-runner"
 github_runner_macos_tart_runner_tart_bin: /opt/homebrew/bin/tart
 github_runner_macos_tart_runner_brew_bin: /opt/homebrew/bin/brew
 # launchd kills the supervisor this long after asking it to stop. Stopping lets each running cycle stop its VM, delete it and deregister its runner, so the wait must cover a guest shutting down.
 github_runner_macos_tart_runner_exit_timeout_seconds: 120
-github_runner_macos_tart_runner_launchd_label: io.exadev.tart-runner
+github_runner_macos_tart_runner_launchd_label: "io.exadev.tart{{ '-linux' if github_runner_macos_tart_runner_guest_os == 'linux' else '' }}-runner"
 github_runner_macos_tart_runner_plist: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/{{ github_runner_macos_tart_runner_launchd_label }}.plist"
 # Further supervisors on this host, each registering somewhere else: a list of dictionaries with `name` and its own registration (see meta/argument_specs.yml and the README). They share this role's programs, Tart home and template. The slots of this role's own supervisor and of every present instance add up to at most two.
 github_runner_macos_tart_runner_instances: []

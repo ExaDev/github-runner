@@ -1,8 +1,16 @@
 ---
 argument_specs:
   main:
-    short_description: Runs one disposable Tart macOS VM per GitHub Actions job on an Apple Silicon host, supervised by launchd in the connecting user's login session.
+    short_description: Runs one disposable Tart VM, macOS or Linux, per GitHub Actions job on an Apple Silicon host, supervised by launchd in the connecting user's login session.
     options:
+      github_runner_macos_tart_runner_guest_os:
+        type: str
+        choices: [macos, linux]
+        default: macos
+      github_runner_macos_tart_runner_softnet_block:
+        type: list
+        elements: str
+        default: "{{ ['10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16'] if github_runner_macos_tart_runner_guest_os == 'linux' else [] }}"
       github_runner_macos_tart_runner_enabled:
         type: bool
         default: false
@@ -33,7 +41,7 @@ argument_specs:
         default: ""
       github_runner_macos_tart_runner_label:
         type: str
-        default: "exadev-macos-vm"
+        default: "{{ 'exadev-linux-vm' if github_runner_macos_tart_runner_guest_os == 'linux' else 'exadev-macos-vm' }}"
       github_runner_macos_tart_runner_extra_labels:
         type: list
         elements: str
@@ -46,13 +54,13 @@ argument_specs:
         default: ""
       github_runner_macos_tart_runner_template_name:
         type: str
-        default: "exadev-macos-template"
+        default: "{{ 'exadev-linux-template' if github_runner_macos_tart_runner_guest_os == 'linux' else 'exadev-macos-template' }}"
       github_runner_macos_tart_runner_slots:
         type: int
         default: 1
       github_runner_macos_tart_runner_min_free_disk_gib:
         type: int
-        default: 40
+        default: "{{ 15 if github_runner_macos_tart_runner_guest_os == 'linux' else 40 }}"
       github_runner_macos_tart_runner_max_load_per_core:
         type: float
         default: 3.0
@@ -67,20 +75,20 @@ argument_specs:
         default: 80
       github_runner_macos_tart_runner_runner_dir:
         type: str
-        default: "/Users/admin/actions-runner"
+        default: "{{ '/home/admin/actions-runner' if github_runner_macos_tart_runner_guest_os == 'linux' else '/Users/admin/actions-runner' }}"
       github_runner_macos_tart_runner_template_commands:
         type: list
         elements: str
         default: []
       github_runner_macos_tart_runner_guest_path:
         type: str
-        default: "/opt/homebrew/bin:/opt/homebrew/sbin"
+        default: "{{ '/usr/local/sbin:/usr/local/bin' if github_runner_macos_tart_runner_guest_os == 'linux' else '/opt/homebrew/bin:/opt/homebrew/sbin' }}"
       github_runner_macos_tart_runner_runner_version:
         type: str
         default: "2.338.2"
       github_runner_macos_tart_runner_runner_sha256:
         type: str
-        default: "25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388"
+        default: "{{ '670adb2f268fe21dcbb58b3db0e0aa9d5b3bddfe2c651481336e561ff86de945' if github_runner_macos_tart_runner_guest_os == 'linux' else '25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388' }}"
       github_runner_macos_tart_runner_job_timeout_seconds:
         type: int
         default: 21600
@@ -101,7 +109,7 @@ argument_specs:
         default: "https://api.github.com"
       github_runner_macos_tart_runner_vm_prefix:
         type: str
-        default: "exadev-tart-{{ inventory_hostname }}-"
+        default: "exadev-tart-{{ 'linux-' if github_runner_macos_tart_runner_guest_os == 'linux' else '' }}{{ inventory_hostname }}-"
       github_runner_macos_tart_runner_root:
         type: path
         default: ""
@@ -110,7 +118,7 @@ argument_specs:
         default: ""
       github_runner_macos_tart_runner_libexec_dir:
         type: path
-        default: "/usr/local/libexec/exadev-tart-runner"
+        default: "/usr/local/libexec/exadev-tart{{ '-linux' if github_runner_macos_tart_runner_guest_os == 'linux' else '' }}-runner"
       github_runner_macos_tart_runner_tart_bin:
         type: path
         default: "/opt/homebrew/bin/tart"
@@ -122,7 +130,7 @@ argument_specs:
         default: 120
       github_runner_macos_tart_runner_launchd_label:
         type: str
-        default: "io.exadev.tart-runner"
+        default: "io.exadev.tart{{ '-linux' if github_runner_macos_tart_runner_guest_os == 'linux' else '' }}-runner"
       github_runner_macos_tart_runner_plist:
         type: path
         default: ""
