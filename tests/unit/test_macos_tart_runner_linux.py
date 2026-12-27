@@ -93,5 +93,11 @@ class RoleTest(unittest.TestCase):
             self.assertIn(fragment, script)
 
 
+    def test_the_linux_image_takes_git_from_the_git_core_archive_before_installing_it(self) -> None:
+        # Hosted runners ship current git, and jobs use subcommands the distribution's git lacks.
+        script = (ROLE / "files" / "prepare_base.sh").read_text(encoding="utf-8")
+        self.assertIn("ppa:git-core/ppa", script)
+        self.assertLess(script.index("ppa:git-core/ppa"), script.index("apt-get install -y build-essential"))
+
 if __name__ == "__main__":
     unittest.main()

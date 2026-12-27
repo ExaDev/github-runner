@@ -50,7 +50,7 @@ To remove an instance, keep its entry and set `state: absent`. The role then sto
 
 ## Linux guests
 
-`github_runner_macos_tart_runner_guest_os: linux` runs an arm64 Linux guest for each job instead, for code the team does not trust, such as dependency updates and pull requests from outside it. The template gets the Linux runner, Docker, the GitHub CLI, git, jq and curl, and runners register with `self-hosted`, `Linux` and `ARM64` beside the label (`exadev-linux-vm` by default). Give a pinned Linux image that carries the Tart guest agent, such as `ghcr.io/cirruslabs/ubuntu@sha256:<64 hexadecimal digits>`.
+`github_runner_macos_tart_runner_guest_os: linux` runs an arm64 Linux guest for each job instead, for code the team does not trust, such as dependency updates and pull requests from outside it. The template gets the Linux runner, Docker, the GitHub CLI, current git from the git-core archive, jq and curl, and runners register with `self-hosted`, `Linux` and `ARM64` beside the label (`exadev-linux-vm` by default). Give a pinned Linux image that carries the Tart guest agent, such as `ghcr.io/cirruslabs/ubuntu@sha256:<64 hexadecimal digits>`.
 
 The network limit is set outside the guest, so root inside it cannot lift it. Softnet drops IPv6 and non-public destinations, and `github_runner_macos_tart_runner_softnet_block` also refuses every private range, which covers the Mac's own side of the VM network. The supervisor refuses to start a Linux guest with any of those ranges open. The guest therefore asks public DNS servers. Public addresses, including the public address of the network the Mac is on, stay reachable.
 
