@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -105,7 +106,20 @@ class MidJobRestartTest(unittest.TestCase):
         script = (ROLE / "files" / "prepare_base.sh").read_text(encoding="utf-8")
         for unit in ("apt-daily.timer", "apt-daily-upgrade.timer", "unattended-upgrades.service"):
             self.assertRegex(script, rf"systemctl mask .*{unit}")
-        self.assertIn("$nrconf{restart} = 'l';", script)
+
+    def test_the_script_the_guest_receives_runs_to_the_end(self) -> None:
+        # The host shell expands the heredoc before the guest sees it, so the text in the file is not what runs.
+        script = (ROLE / "files" / "prepare_base.sh").read_text(encoding="utf-8")
+        body = script[script.index("/bin/bash -s <<REMOTE\n") :]
+        body = body[: body.index("\nREMOTE\n") + len("\nREMOTE\n")].split("\n", 1)[1]
+        with tempfile.TemporaryDirectory() as directory:
+            written = Path(directory) / "written"
+            values = f"package=p; RUNNER_DIR={directory}/runner; RUNNER_VERSION=1; RUNNER_SHA256=0"
+            guest = subprocess.run(["bash", "-euc", f"{values}\ncat <<REMOTE\n{body}"], capture_output=True, text=True, check=True).stdout
+            stubs = f'sudo() {{ if [[ $1 == tee ]]; then cat >> "{written}"; fi; }}; systemctl() {{ return 1; }}; curl() {{ :; }}; sha256sum() {{ cat >/dev/null; }}; tar() {{ :; }}; rm() {{ :; }}; sync() {{ :; }}\n'
+            result = subprocess.run(["bash", "-c", stubs + guest], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('$nrconf{restart} = "l";', written.read_text())
 
     def run_with(self, probes: list[int]) -> tuple[bool, int]:
         """Run a runner whose exec never returns by itself, with the guest answering the given pgrep exit statuses; report whether it was killed and how many probes it took."""
