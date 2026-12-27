@@ -26,8 +26,10 @@ case "$1 $2" in
   "context show") echo "${DOCKER_CONTEXT:-colima-node}" ;;
   "context inspect") printf '%s\\n' "$STUB_ENDPOINT" ;;
   "ps -q") case "$*" in *"service=${STUB_SERVICE:-k3s}"*) case "$*" in *"service=${STUB_SERVICE:-k3s} "*|*"service=${STUB_SERVICE:-k3s}") echo node-id ;; esac ;; esac ;;
+  "restart node-id") echo "docker restart node-id" >> "$STUB_CALLS"; exit "${STUB_RESTART:-0}" ;;
   "exec node-id")
     case "$3" in
+      iptables) [ "${STUB_RULES-present}" = unreadable ] && exit 1; [ "${STUB_RULES-present}" = present ] && echo "-N KUBE-SVC-NPX46M4PTMTKRN6Y" || echo "-P PREROUTING ACCEPT" ;;
       df) [ -n "$STUB_USED_KIB" ] && printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/vdb1 123731968 %s 1 50%% /var/lib/rancher/k3s\\n' "$STUB_USED_KIB" ;;
       crictl) echo "docker $*" >> "$STUB_CALLS"; printf '%s' "${STUB_PRUNED:-}" ;;
     esac ;;
@@ -326,6 +328,41 @@ class Misuse(Watchdog):
     def test_the_profile_and_state_directory_are_required(self) -> None:
         result = subprocess.run(["/bin/bash", str(self.install / "colima-watchdog.sh")], env={"PATH": os.environ["PATH"]}, capture_output=True, text=True, check=False)
         self.assertNotEqual(result.returncode, 0)
+
+
+class ServiceRules(Watchdog):
+    """The healthy runtime's check that kube-proxy's service rules exist in the node."""
+
+    def check(self, **overrides: str) -> subprocess.CompletedProcess[str]:
+        return self.run_watchdog(STUB_DOCKER_INFO="0", WATCHDOG_COMPOSE_PROJECT="github-runner", **overrides)
+
+    def restarted(self) -> int:
+        return self.calls.read_text().count("docker restart node-id")
+
+    def test_a_node_with_rules_is_left_alone_and_silent(self) -> None:
+        for _ in range(4):
+            result = self.check()
+        self.assertEqual((result.returncode, result.stdout, self.restarted()), (0, "", 0))
+
+    def test_rules_missing_on_consecutive_runs_restart_the_container_once(self) -> None:
+        for _ in range(2):
+            self.check(STUB_RULES="missing")
+        self.assertEqual(self.restarted(), 0)
+        result = self.check(STUB_RULES="missing")
+        self.assertIn("no service rules", result.stdout)
+        for _ in range(3):
+            self.check(STUB_RULES="missing")
+        self.assertEqual(self.restarted(), 1)
+
+    def test_a_table_that_cannot_be_read_restarts_nothing(self) -> None:
+        for _ in range(4):
+            self.check(STUB_RULES="unreadable")
+        self.assertEqual(self.restarted(), 0)
+
+    def test_a_restart_that_fails_exits_1(self) -> None:
+        for _ in range(2):
+            self.check(STUB_RULES="missing")
+        self.assertEqual(self.check(STUB_RULES="missing", STUB_RESTART="1").returncode, 1)
 
 
 if __name__ == "__main__":
