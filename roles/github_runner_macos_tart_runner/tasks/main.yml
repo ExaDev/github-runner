@@ -287,7 +287,7 @@
     # The template is built from these inputs only, so a change to any of them is a request for a new template, and the fingerprint file is how the next run tells.
     - name: Check whether the template's inputs changed
       ansible.builtin.copy:
-        content: "{{ [github_runner_macos_tart_runner_base_image, github_runner_macos_tart_runner_runner_version, github_runner_macos_tart_runner_runner_sha256, github_runner_macos_tart_runner_template_commands, github_runner_macos_tart_runner_guest_os] | to_json | hash('sha256') }}\n"
+        content: "{{ [github_runner_macos_tart_runner_base_image, github_runner_macos_tart_runner_runner_version, github_runner_macos_tart_runner_runner_sha256, github_runner_macos_tart_runner_template_commands, github_runner_macos_tart_runner_guest_os, lookup('ansible.builtin.file', 'prepare_base.sh')] | to_json | hash('sha256') }}\n"
         dest: "{{ github_runner_macos_tart_runner_root }}/template.inputs"
         mode: "0600"
       check_mode: true
@@ -329,7 +329,7 @@
 
     - name: Record what the template is built from
       ansible.builtin.copy:
-        content: "{{ [github_runner_macos_tart_runner_base_image, github_runner_macos_tart_runner_runner_version, github_runner_macos_tart_runner_runner_sha256, github_runner_macos_tart_runner_template_commands, github_runner_macos_tart_runner_guest_os] | to_json | hash('sha256') }}\n"
+        content: "{{ [github_runner_macos_tart_runner_base_image, github_runner_macos_tart_runner_runner_version, github_runner_macos_tart_runner_runner_sha256, github_runner_macos_tart_runner_template_commands, github_runner_macos_tart_runner_guest_os, lookup('ansible.builtin.file', 'prepare_base.sh')] | to_json | hash('sha256') }}\n"
         dest: "{{ github_runner_macos_tart_runner_root }}/template.inputs"
         mode: "0600"
       register: github_runner_macos_tart_runner_template_inputs
