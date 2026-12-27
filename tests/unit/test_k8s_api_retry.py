@@ -98,6 +98,9 @@ def record():
 atexit.register(record)
 if sys.argv[1:4] != ["get", "--raw", "/readyz"]:
     sys.exit("unexpected arguments: " + " ".join(sys.argv[1:]))
+# As kubectl does: given --request-timeout and no kubeconfig, it no longer takes a pod's in-cluster credentials and dials localhost.
+if os.environ.get("KUBERNETES_SERVICE_HOST") and not os.environ.get("KUBECONFIG") and any(a.startswith("--request-timeout") for a in sys.argv[1:]):
+    sys.exit("The connection to the server localhost:8080 was refused - did you specify the right host or port?")
 if os.environ.get("STUB_FORBIDDEN"):
     sys.exit('Error from server (Forbidden): forbidden: User "system:anonymous" cannot get path "/readyz"')
 try:
@@ -125,6 +128,9 @@ class WaitForApiTest(unittest.TestCase):
         (bin_dir / "kubectl").chmod(0o755)
         self.log = self.work / "kubectl.log"
         self.port = free_port()
+        # Stands in for coreutils' or busybox's timeout, which the reconciler's image has and a Mac running these tests may not.
+        (bin_dir / "timeout").write_text('#!/bin/sh\necho "$1" >> "$STUB_LOG.timeout"\nshift\nexec "$@"\n')
+        (bin_dir / "timeout").chmod(0o755)
         self.env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "STUB_LOG": str(self.log), "STUB_PORT": str(self.port), "ANSIBLE_COLLECTIONS_PATH": str(COLLECTIONS), "ANSIBLE_LOCALHOST_WARNING": "false", "ANSIBLE_INVENTORY_UNPARSED_WARNING": "false", "ANSIBLE_HOME": str(self.work / "home")}
 
     def wait(self, retries: int, kubeconfig: str = "", **env: str) -> subprocess.CompletedProcess[str]:
@@ -171,6 +177,16 @@ class WaitForApiTest(unittest.TestCase):
         completed = self.wait(retries=10, STUB_FORBIDDEN="1")
         self.assertNotEqual(completed.returncode, 0, completed.stdout)
         self.assertEqual(len(self.calls()), 1, self.calls())
+
+    def test_in_a_pod_with_no_kubeconfig_the_wait_keeps_the_in_cluster_credentials_and_is_still_bounded(self) -> None:
+        listener = socket.socket()
+        self.addCleanup(listener.close)
+        listener.bind(("127.0.0.1", self.port))
+        listener.listen(8)
+        completed = self.wait(retries=1, KUBERNETES_SERVICE_HOST="10.43.0.1", KUBECONFIG="")
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertEqual(self.calls(), ["get --raw /readyz KUBECONFIG="])
+        self.assertEqual((self.work / "kubectl.log.timeout").read_text().splitlines(), ["10"])
 
     def test_with_no_kubeconfig_the_wait_leaves_kubectl_to_its_own(self) -> None:
         listener = socket.socket()
