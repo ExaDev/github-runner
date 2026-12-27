@@ -43,7 +43,7 @@ if [[ "${GUEST_OS:-macos}" == linux ]]; then
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 sudo apt-get update
-sudo apt-get install -y ca-certificates curl docker.io docker-buildx docker-compose-v2 gh git jq unzip zstd
+sudo apt-get install -y build-essential ca-certificates curl docker.io docker-buildx docker-compose-v2 gh git jq unzip zstd
 sudo usermod -aG docker admin
 mkdir -p "${RUNNER_DIR}"
 curl -fsSL -o "/tmp/${package}" "https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/${package}"
@@ -51,6 +51,9 @@ echo "${RUNNER_SHA256}  /tmp/${package}" | sha256sum -c -
 tar -xzf "/tmp/${package}" -C "${RUNNER_DIR}"
 rm -f "/tmp/${package}"
 sudo "${RUNNER_DIR}/bin/installdependencies.sh"
+# The setup-* actions' prebuilt toolchains expect the hosted runners' tool cache path, which the job user must be able to write.
+sudo install -d -o admin -g admin /opt/hostedtoolcache
+echo AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache >> "${RUNNER_DIR}/.env"
 sudo systemctl disable --now ssh.socket 2>/dev/null || true
 sudo systemctl disable --now ssh
 if systemctl is-active --quiet ssh; then echo "remote login is still on" >&2; exit 1; fi
