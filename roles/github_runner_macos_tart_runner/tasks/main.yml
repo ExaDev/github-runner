@@ -66,7 +66,8 @@
           - ansible_facts['architecture'] == 'arm64'
           - ansible_facts['user_uid'] | int > 0
           - github_runner_macos_tart_runner_slots | int >= 1
-          - github_runner_macos_tart_runner_slots | int <= 2
+          - github_runner_macos_tart_runner_guest_os in ['macos', 'linux']
+          - github_runner_macos_tart_runner_guest_os == 'linux' or github_runner_macos_tart_runner_slots | int <= 2
           - github_runner_macos_tart_runner_organization | length > 0
           - github_runner_macos_tart_runner_app_id | string | regex_search('^[0-9]+$') is not none
           - github_runner_macos_tart_runner_installation_id | string | regex_search('^[0-9]+$') is not none
@@ -76,7 +77,7 @@
           - github_runner_macos_tart_runner_vm_prefix | regex_search('^[A-Za-z0-9_.-]+$') is not none
           - github_runner_macos_tart_runner_base_image is regex('@sha256:[0-9a-f]{64}$')
         fail_msg: >-
-          The Tart runner needs an Apple Silicon host, one or two slots (the macOS guest limit), an organisation, App credentials, safe labels and VM prefix, and a base image pinned by digest.
+          The Tart runner needs an Apple Silicon host, a guest_os of macos or linux, at least one slot (at most two macOS guests), an organisation, App credentials, safe labels and VM prefix, and a base image pinned by digest.
         quiet: true
       no_log: true
 
@@ -286,7 +287,7 @@
     # The template is built from these inputs only, so a change to any of them is a request for a new template, and the fingerprint file is how the next run tells.
     - name: Check whether the template's inputs changed
       ansible.builtin.copy:
-        content: "{{ [github_runner_macos_tart_runner_base_image, github_runner_macos_tart_runner_runner_version, github_runner_macos_tart_runner_runner_sha256, github_runner_macos_tart_runner_template_commands] | to_json | hash('sha256') }}\n"
+        content: "{{ [github_runner_macos_tart_runner_base_image, github_runner_macos_tart_runner_runner_version, github_runner_macos_tart_runner_runner_sha256, github_runner_macos_tart_runner_template_commands, github_runner_macos_tart_runner_guest_os] | to_json | hash('sha256') }}\n"
         dest: "{{ github_runner_macos_tart_runner_root }}/template.inputs"
         mode: "0600"
       check_mode: true
@@ -328,7 +329,7 @@
 
     - name: Record what the template is built from
       ansible.builtin.copy:
-        content: "{{ [github_runner_macos_tart_runner_base_image, github_runner_macos_tart_runner_runner_version, github_runner_macos_tart_runner_runner_sha256, github_runner_macos_tart_runner_template_commands] | to_json | hash('sha256') }}\n"
+        content: "{{ [github_runner_macos_tart_runner_base_image, github_runner_macos_tart_runner_runner_version, github_runner_macos_tart_runner_runner_sha256, github_runner_macos_tart_runner_template_commands, github_runner_macos_tart_runner_guest_os] | to_json | hash('sha256') }}\n"
         dest: "{{ github_runner_macos_tart_runner_root }}/template.inputs"
         mode: "0600"
       register: github_runner_macos_tart_runner_template_inputs
@@ -359,6 +360,7 @@
         RUNNER_SHA256: "{{ github_runner_macos_tart_runner_runner_sha256 }}"
         RUNNER_DIR: "{{ github_runner_macos_tart_runner_runner_dir }}"
         TEMPLATE_COMMANDS: "{{ github_runner_macos_tart_runner_template_commands | join('\n') }}"
+        GUEST_OS: "{{ github_runner_macos_tart_runner_guest_os }}"
       changed_when: true
       when:
         - not ansible_check_mode
