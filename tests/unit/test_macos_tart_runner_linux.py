@@ -99,5 +99,23 @@ class RoleTest(unittest.TestCase):
         self.assertIn("ppa:git-core/ppa", script)
         self.assertLess(script.index("ppa:git-core/ppa"), script.index("apt-get install -y build-essential"))
 
+class TemplateInputsTest(unittest.TestCase):
+    def test_a_change_to_the_build_script_asks_for_a_new_template(self) -> None:
+        contents: list[str] = []
+
+        def walk(tasks: list[dict]) -> None:
+            for task in tasks:
+                for key in ("block", "rescue", "always"):
+                    walk(task.get(key, []))
+                copy = task.get("ansible.builtin.copy")
+                if isinstance(copy, dict) and str(copy.get("dest", "")).endswith("/template.inputs"):
+                    contents.append(copy["content"])
+
+        walk(yaml.safe_load((ROLE / "tasks" / "main.yml").read_text(encoding="utf-8")))
+        self.assertEqual(len(contents), 2)
+        self.assertEqual(contents[0], contents[1])
+        self.assertIn("lookup('ansible.builtin.file', 'prepare_base.sh')", contents[0])
+
+
 if __name__ == "__main__":
     unittest.main()
