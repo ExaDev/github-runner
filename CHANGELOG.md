@@ -1,3 +1,9 @@
+## [3.30.5](https://github.com/ExaDev/github-runner/compare/v3.30.4...v3.30.5) (2026-12-27)
+
+### Bug Fixes
+
+* **k8s:** keep the in-cluster credentials while waiting for the API in a pod ([d700175](https://github.com/ExaDev/github-runner/commit/d7001757304e65339f9ec62a64ff7a74d00725a5))
+
 ## [3.30.4](https://github.com/ExaDev/github-runner/compare/v3.30.3...v3.30.4) (2026-12-27)
 
 ### Continuous Integration
