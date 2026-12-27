@@ -1,3 +1,15 @@
+## [4.13.2](https://github.com/ExaDev/github-runner/compare/v4.13.1...v4.13.2) (2026-12-27)
+
+### Bug Fixes
+
+* **arc:** survive check mode before a run's namespaces exist ([7807a2b](https://github.com/ExaDev/github-runner/commit/7807a2b85c0889ac9e78456aa334a0a60e5d140c))
+* **autoscaler:** bound each per-job record by bytes, newest first ([7f6bc7b](https://github.com/ExaDev/github-runner/commit/7f6bc7b180fe79bc0e3405f1f8e146ce19fe83b0)), closes [#266](https://github.com/ExaDev/github-runner/issues/266)
+* **fleet-role:** publish the probe window's summary, not the window ([f351e01](https://github.com/ExaDev/github-runner/commit/f351e0187626fcfeaf71530edad4a967a4f3b97b)), closes [ExaDev/github-runner#266](https://github.com/ExaDev/github-runner/issues/266)
+
+### Tests
+
+* **arc:** keep the API retry working beside the check mode clauses ([e1a376c](https://github.com/ExaDev/github-runner/commit/e1a376cf1ae5e3e95c98b5bb7ddcad854225c235))
+
 ## [4.13.1](https://github.com/ExaDev/github-runner/compare/v4.13.0...v4.13.1) (2026-12-26)
 
 ### Continuous Integration
