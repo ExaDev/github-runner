@@ -46,6 +46,9 @@ sudo apt-get update
 # Hosted runners ship current git, which jobs rely on for subcommands the distribution's git lacks.
 sudo apt-get install -y software-properties-common
 sudo add-apt-repository -y ppa:git-core/ppa
+# The distribution's gh lacks subcommands that hosted runners have, such as attestation.
+curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo tee /etc/apt/keyrings/githubcli.gpg >/dev/null
+echo "deb [arch=arm64 signed-by=/etc/apt/keyrings/githubcli.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list >/dev/null
 sudo apt-get update
 sudo apt-get install -y build-essential ca-certificates curl docker.io docker-buildx docker-compose-v2 gh git jq libatomic1 unzip zstd
 sudo usermod -aG docker admin
