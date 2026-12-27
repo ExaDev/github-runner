@@ -100,6 +100,14 @@ class RoleTest(unittest.TestCase):
         self.assertIn("ppa:git-core/ppa", script)
         self.assertLess(script.index("ppa:git-core/ppa"), script.index("apt-get install -y build-essential"))
 
+class GitHubCliTest(unittest.TestCase):
+    def test_the_linux_image_takes_gh_from_githubs_archive_before_installing_it(self) -> None:
+        # The distribution's gh is too old for `gh attestation`, which jobs use to check an image's provenance.
+        script = (ROLE / "files" / "prepare_base.sh").read_text(encoding="utf-8")
+        self.assertIn("https://cli.github.com/packages stable main", script)
+        self.assertLess(script.index("https://cli.github.com/packages stable main"), script.index("apt-get install -y build-essential"))
+
+
 class MidJobRestartTest(unittest.TestCase):
     def test_the_linux_image_never_restarts_services_under_a_running_job(self) -> None:
         # An upgrade that restarts the guest agent kills the runner, which is its child.
