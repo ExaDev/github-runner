@@ -1,3 +1,23 @@
+## [4.14.0](https://github.com/ExaDev/github-runner/compare/v4.13.6...v4.14.0) (2026-12-27)
+
+### Features
+
+* **tart-runner:** add the library dependabot-anywhere's Node needs ([45795f6](https://github.com/ExaDev/github-runner/commit/45795f681a997c4f10cf08df18a08e1e087eacc4))
+* **tart-runner:** give a Linux guest a tool cache and a compiler ([52a6d0c](https://github.com/ExaDev/github-runner/commit/52a6d0c5c404ea9ebff0c77af25742bfc8613e4b))
+* **tart-runner:** run a disposable Linux guest with private ranges refused ([1d9a641](https://github.com/ExaDev/github-runner/commit/1d9a6417b647db30f09613ec16b9deaaeddcce90))
+
+### Bug Fixes
+
+* **tart-runner:** give the Linux image current git from git-core ([817b2fd](https://github.com/ExaDev/github-runner/commit/817b2fdacfa9bd2356e0a95392b103f2861dfc05))
+* **tart-runner:** give the Linux image gh from GitHub's archive ([b67c260](https://github.com/ExaDev/github-runner/commit/b67c2609d40b59c781e513fd4adf6cbe869cac8e))
+* **tart-runner:** keep updates from restarting the guest under a job ([4396304](https://github.com/ExaDev/github-runner/commit/439630427e835c6116121b2a4c12b3a7328dccdc))
+* **tart-runner:** quote the needrestart setting so the guest script runs ([d117ff8](https://github.com/ExaDev/github-runner/commit/d117ff846d15f7fb03198a7fd0d276952641dbfa))
+* **tart-runner:** rebuild the template when its build script changes ([b5c8cce](https://github.com/ExaDev/github-runner/commit/b5c8ccece52bde8030fda82045c6163b0631321c))
+
+### Documentation
+
+* **tart-runner:** name the role as the collection ships it ([994a1e7](https://github.com/ExaDev/github-runner/commit/994a1e70e40cde1aaebfb61428c51f2ae69767c9))
+
 ## [4.13.6](https://github.com/ExaDev/github-runner/compare/v4.13.5...v4.13.6) (2026-12-27)
 
 ### Bug Fixes
