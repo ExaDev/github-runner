@@ -69,7 +69,7 @@
       - github_runner_macos_tart_runner_resolved | map(attribute='root') | unique | length == github_runner_macos_tart_runner_resolved | length
       - github_runner_macos_tart_runner_resolved | map(attribute='vm_prefix') | unique | length == github_runner_macos_tart_runner_resolved | length
       - github_runner_macos_tart_runner_resolved | map(attribute='launchd_label') | unique | length == github_runner_macos_tart_runner_resolved | length
-      - github_runner_macos_tart_runner_resolved | selectattr('state', 'equalto', 'present') | map(attribute='slots') | map('int') | sum <= 2
+      - github_runner_macos_tart_runner_guest_os == 'linux' or github_runner_macos_tart_runner_resolved | selectattr('state', 'equalto', 'present') | map(attribute='slots') | map('int') | sum <= 2
     fail_msg: >-
       Tart runner instances need distinct names, and the slots of the role's own supervisor and of every present instance add up to at most two, the macOS guests one host can run.
     quiet: true
