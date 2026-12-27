@@ -38,6 +38,8 @@ jobs:
     timeout-minutes: 105
     strategy:
       fail-fast: false
+      # The scenarios outnumber half of the hosted jobs that run at once, so two runs would take them all and queue every other workflow behind them.
+      max-parallel: 8
       matrix:
         # The hosted scenario also runs on Compose 2.39.0, the first release after the range the cluster role refuses (docker/compose#13047), so its rerun check proves that release keeps every node running. compose_faulty runs on 2.38.2, the last release in that range, and checks the role refuses it.
         include:
