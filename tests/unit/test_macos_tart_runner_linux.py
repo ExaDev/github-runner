@@ -1,0 +1,97 @@
+"""The Tart runner's Linux guest: what it registers as, what its network refuses, and what the role installs for it."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import jinja2
+import jinja2.nativetypes
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+ROLE = ROOT / "roles" / "github_runner_macos_tart_runner"
+PREFIX = "github_runner_macos_tart_runner_"
+sys.path.insert(0, str(ROLE / "files"))
+sys.path.insert(0, str(ROOT / "roles" / "github_runner_arc" / "files"))
+
+import supervisor  # noqa: E402
+
+# Every range a guest could use to reach the host, its LAN, a VPN or another guest.
+PRIVATE = ["10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"]
+
+
+def resolve(**overrides: object) -> dict[str, object]:
+    """The role's defaults, rendered as Ansible would render them."""
+    values: dict[str, object] = {**yaml.safe_load((ROLE / "defaults" / "main.yml").read_text()), **overrides, "inventory_hostname": "example-host", "ansible_facts": {"user_dir": "/Users/example", "user_uid": 501}}
+    environment = jinja2.nativetypes.NativeEnvironment(undefined=jinja2.StrictUndefined)
+    for _ in range(3):
+        values = {k: environment.from_string(v).render(**values) if isinstance(v, str) and "{{" in v else v for k, v in values.items()}
+    return values
+
+
+def settings(**overrides: object) -> supervisor.Settings:
+    fields: dict[str, object] = {field.name: "" for field in dataclasses.fields(supervisor.Settings)}
+    fields.update(slots=1, min_free_disk_gib=0, max_load_per_core=0, extra_labels=[], softnet_block=[], guest_os="macos", vm_prefix="unit-", label="exadev-linux-vm", repository="widgets", organization="acme")
+    fields.update(overrides)
+    return supervisor.Settings(**fields)
+
+
+def load(**overrides: object) -> supervisor.Settings:
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "settings.json"
+        path.write_text(json.dumps(dataclasses.asdict(settings(**overrides))))
+        return supervisor.load_settings(path)
+
+
+class SupervisorTest(unittest.TestCase):
+    def test_a_linux_guest_registers_as_linux(self) -> None:
+        github = supervisor.GitHub(settings(guest_os="linux"), token_provider=lambda: "t")
+        with mock.patch.object(github, "_request", return_value={"runner": {"id": 1}, "encoded_jit_config": "c"}) as request:
+            github.generate_jit("unit-x")
+        self.assertEqual(request.call_args.args[2]["labels"], ["self-hosted", "Linux", "ARM64", "exadev-linux-vm"])
+
+    def test_the_blocked_ranges_are_enforced_by_tart_outside_the_guest(self) -> None:
+        with mock.patch.object(supervisor.subprocess, "Popen") as popen:
+            supervisor.Tart("tart", ["10.0.0.0/8", "192.168.0.0/16"]).start("vm")
+        argv = popen.call_args.args[0]
+        self.assertIn("--net-softnet", argv)
+        self.assertIn("--net-softnet-block=10.0.0.0/8,192.168.0.0/16", argv)
+        self.assertEqual(argv[-1], "vm")
+
+    def test_only_macos_guests_are_held_to_two_slots(self) -> None:
+        self.assertEqual(load(guest_os="linux", slots=3, softnet_block=PRIVATE).slots, 3)
+        with self.assertRaises(ValueError):
+            load(slots=3)
+
+    def test_a_linux_guest_with_an_open_private_range_is_refused(self) -> None:
+        with self.assertRaises(ValueError):
+            load(guest_os="linux", softnet_block=PRIVATE[1:])
+
+
+class RoleTest(unittest.TestCase):
+    def test_a_linux_guest_blocks_every_private_range_by_default(self) -> None:
+        self.assertEqual(sorted(resolve(**{PREFIX + "guest_os": "linux"})[PREFIX + "softnet_block"]), sorted(PRIVATE))
+        self.assertEqual(resolve()[PREFIX + "softnet_block"], [])
+
+    def test_a_linux_guest_shares_no_state_with_the_macos_one(self) -> None:
+        macos, linux = resolve(), resolve(**{PREFIX + "guest_os": "linux"})
+        for name in ("root", "tart_home", "launchd_label", "plist", "vm_prefix", "template_name", "libexec_dir", "label"):
+            self.assertNotEqual(macos[PREFIX + name], linux[PREFIX + name], name)
+        # The macOS invocation finds its instances' agents by this pattern, and must not take the Linux one for one of them.
+        self.assertFalse(str(linux[PREFIX + "launchd_label"]).startswith(str(macos[PREFIX + "launchd_label"]) + "."))
+        self.assertTrue(str(linux[PREFIX + "runner_dir"]).startswith("/home/"))
+
+    def test_the_linux_template_has_the_job_tools_and_takes_no_resolver_from_the_host(self) -> None:
+        script = (ROLE / "files" / "prepare_base.sh").read_text()
+        for fragment in ("actions-runner-linux-arm64-", "docker.io", " gh ", " jq ", " curl ", "use-dns: false", "systemctl disable --now ssh"):
+            self.assertIn(fragment, script)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,6 +1,6 @@
 # github_runner_macos_tart_runner
 
-Runs a disposable macOS virtual machine for each GitHub Actions job on an Apple Silicon Mac, using [Tart](https://github.com/openai/tart). It sits beside the k3s cluster and never joins it: ARC pods are Linux containers, and a persistent host runner (`github_runner_macos_actions_runner`) is not an isolation boundary, whereas a VM that is deleted after one job is.
+Runs a disposable virtual machine, macOS or Linux, for each GitHub Actions job on an Apple Silicon Mac, using [Tart](https://github.com/openai/tart). It sits beside the k3s cluster and never joins it: ARC pods are Linux containers, and a persistent host runner (`github_runner_macos_actions_runner`) is not an isolation boundary, whereas a VM that is deleted after one job is.
 
 This role is for whoever maintains a fleet's Macs and wants jobs that need macOS to run in a throwaway VM rather than on the host. It needs an Apple Silicon Mac, a GitHub App installed on the repository or organisation, and a fleet repository with an Ansible inventory (see [docs/ansible.md](../../docs/ansible.md)).
 
@@ -47,6 +47,25 @@ The other keys an entry takes are `extra_labels`, `state`, `slots` (default 1), 
 The slots of the role's own supervisor and of every present instance add up to at most two, so a host with an instance has `github_runner_macos_tart_runner_slots: 1`. All of them share the programs, the Tart home, the base image and the one template, so an instance cannot have its own template commands: put what any instance's jobs need in `github_runner_macos_tart_runner_template_commands`. An instance adds no image or template to the disk, only what its running VM writes into its copy-on-write clone, up to `disk_gb`, which is freed when the VM is deleted.
 
 To remove an instance, keep its entry and set `state: absent`. The role then stops it, and removes its launch agent and key; the state directory and logs remain. A run fails if it finds an instance's agent that the list no longer names.
+
+## Linux guests
+
+`github_runner_macos_tart_runner_guest_os: linux` runs an arm64 Linux guest for each job instead, for code the team does not trust, such as dependency updates and pull requests from outside it. The template gets the Linux runner, Docker, the GitHub CLI, git, jq and curl, and runners register with `self-hosted`, `Linux` and `ARM64` beside the label (`exadev-linux-vm` by default). Give a pinned Linux image that carries the Tart guest agent, such as `ghcr.io/cirruslabs/ubuntu@sha256:<64 hexadecimal digits>`.
+
+The network limit is set outside the guest, so root inside it cannot lift it. Softnet drops IPv6 and non-public destinations, and `github_runner_macos_tart_runner_softnet_block` also refuses every private range, which covers the Mac's own side of the VM network. The supervisor refuses to start a Linux guest with any of those ranges open. The guest therefore asks public DNS servers. Public addresses, including the public address of the network the Mac is on, stay reachable.
+
+macOS and Linux runners on one Mac are two applications of this role, one with each `guest_os`. Every default that names state on the host differs between them, so they share nothing: the state directory is `~/.exadev-tart-linux-runner` and the launch agent `io.exadev.tart-linux-runner`. Variables set in `host_vars` apply to both, so pass the Linux invocation's settings in the play:
+
+```yaml
+- hosts: linux_tart_runners
+  roles:
+    - role: exadev.github_runner.macos_tart_runner
+      vars:
+        github_runner_macos_tart_runner_guest_os: linux
+        github_runner_macos_tart_runner_instances: []
+```
+
+The two-VM limit is macOS's, so it does not count Linux guests; size CPU and memory for both.
 
 ## Changing a running host
 

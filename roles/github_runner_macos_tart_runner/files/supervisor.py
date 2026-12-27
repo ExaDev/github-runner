@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run one disposable Tart macOS VM per GitHub Actions job, supervised by launchd.
+"""Run one disposable Tart VM, macOS or Linux, per GitHub Actions job, supervised by launchd.
 
 Each slot repeats one cycle: register a just-in-time runner for the repository, or for the organisation when no repository is set, clone the base image to a new VM named with this supervisor's prefix, boot it headless, hand the runner configuration to the guest on standard input, wait for the runner to finish its single job, then stop and delete the VM and remove the registration. The configuration never appears in an argument list, a file or a log.
 
@@ -8,7 +8,8 @@ Ownership and capacity invariants:
 - Only a VM whose name is the prefix, or a prefix this supervisor recorded using before, followed by 32 hexadecimal digits is ever stopped or deleted, so a hand-made VM or another tool's VM on the host is never touched.
 - Each prefix is recorded beside the settings file until no VM carries it, so changing the prefix cannot strand a VM a stopped run left behind.
 - A VM whose deletion failed keeps holding its slot until a later pass deletes it, so a stuck VM can never let the host exceed its slot count.
-- The slot count is at most MAX_MACOS_VMS, the number of concurrent macOS guests Virtualization.framework allows on one host.
+- A macOS guest's slot count is at most MAX_MACOS_VMS, the number of concurrent macOS guests Virtualization.framework allows on one host.
+- A Linux guest is for untrusted code: it starts only with every range in PRIVATE_RANGES refused by Softnet, a host process the guest cannot reconfigure.
 
 Usage: supervisor.py --config <settings.json>
 """
@@ -41,8 +42,10 @@ LOG = logging.getLogger("tart-runner")
 
 # Virtualization.framework runs at most two macOS guests at once on one host.
 MAX_MACOS_VMS = 2
-# A just-in-time registration carries exactly the labels it is given, with none added for the platform, so these are the labels a `runs-on: [self-hosted, macOS]` job selects on. Tart runs only on Apple silicon.
-PLATFORM_LABELS = ["self-hosted", "macOS", "ARM64"]
+# A just-in-time registration carries exactly the labels it is given, with none added for the platform, so these are the labels a `runs-on: [self-hosted, <platform>]` job selects on. Tart runs only on Apple silicon.
+PLATFORM_LABELS = {"macos": ["self-hosted", "macOS", "ARM64"], "linux": ["self-hosted", "Linux", "ARM64"]}
+# The ranges through which a guest could reach its host (the gateway included), the host's LAN, a VPN or another guest.
+PRIVATE_RANGES = ("10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16")
 # An installation token lasts an hour; reusing one for half that leaves a wide margin.
 TOKEN_REUSE_SECONDS = 1800
 # Seconds to wait for a stopped VM's `tart run` process to exit before killing it.
@@ -78,6 +81,8 @@ class Settings:
     reap_interval_seconds: int
     min_free_disk_gib: int = 0
     max_load_per_core: float = 0
+    guest_os: str = "macos"
+    softnet_block: tuple[str, ...] | list[str] = ()
 
     @property
     def owned_name(self) -> re.Pattern[str]:
@@ -91,10 +96,18 @@ def names_under(prefixes: list[str]) -> re.Pattern[str]:
 
 
 def load_settings(path: Path) -> Settings:
-    """Read settings from path, rejecting a slot count outside 1 to MAX_MACOS_VMS."""
+    """Read settings from path.
+
+    Raise ValueError for an unknown guest_os, for a slot count below 1 or, for a macOS guest, above MAX_MACOS_VMS, for a Linux guest whose softnet_block omits any of PRIVATE_RANGES, and for negative or infinite admission limits.
+    """
     settings = Settings(**json.loads(path.read_text()))
-    if not 1 <= settings.slots <= MAX_MACOS_VMS:
-        raise ValueError(f"slots must be between 1 and {MAX_MACOS_VMS}, got {settings.slots}")
+    if settings.guest_os not in PLATFORM_LABELS:
+        raise ValueError(f"guest_os must be one of {sorted(PLATFORM_LABELS)}, got {settings.guest_os!r}")
+    if settings.slots < 1 or (settings.guest_os == "macos" and settings.slots > MAX_MACOS_VMS):
+        raise ValueError(f"slots must be at least 1, and at most {MAX_MACOS_VMS} for macOS guests, got {settings.slots}")
+    open_ranges = set(PRIVATE_RANGES) - set(settings.softnet_block)
+    if settings.guest_os == "linux" and open_ranges:
+        raise ValueError(f"a Linux guest must have every private range blocked; open: {sorted(open_ranges)}")
     if settings.min_free_disk_gib < 0 or not math.isfinite(settings.max_load_per_core) or settings.max_load_per_core < 0:
         raise ValueError("host admission limits must be finite and nonnegative")
     return settings
@@ -103,8 +116,9 @@ def load_settings(path: Path) -> Settings:
 class Tart:
     """The `tart` command line, always called with an argument vector and never a shell."""
 
-    def __init__(self, binary: str) -> None:
+    def __init__(self, binary: str, softnet_block: tuple[str, ...] | list[str] = ()) -> None:
         self.binary = binary
+        self.softnet_block = list(softnet_block)
 
     def _run(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
         return subprocess.run([self.binary, *args], capture_output=True, text=True, check=check)
@@ -121,9 +135,10 @@ class Tart:
         self._run("set", name, "--cpu", str(cpu), "--memory", str(memory_mb), "--disk-size", str(disk_gb))
 
     def start(self, name: str) -> subprocess.Popen[bytes]:
-        """Boot name headless on an isolated network; the returned process lives as long as the VM."""
+        """Boot name headless on an isolated network that also refuses every range in softnet_block; the returned process lives as long as the VM."""
+        block = [f"--net-softnet-block={','.join(self.softnet_block)}"] if self.softnet_block else []
         return subprocess.Popen(
-            [self.binary, "run", "--no-graphics", "--no-clipboard", "--no-audio", "--net-softnet", name],
+            [self.binary, "run", "--no-graphics", "--no-clipboard", "--no-audio", "--net-softnet", *block, name],
             stdout=subprocess.DEVNULL,
         )
 
@@ -218,7 +233,7 @@ class GitHub:
         response = self._request(
             "POST",
             f"{self._runners_path}/generate-jitconfig",
-            {"name": name, "runner_group_id": self.settings.runner_group_id, "labels": [*PLATFORM_LABELS, self.settings.label, *self.settings.extra_labels]},
+            {"name": name, "runner_group_id": self.settings.runner_group_id, "labels": [*PLATFORM_LABELS[self.settings.guest_os], self.settings.label, *self.settings.extra_labels]},
         )
         runner = response["runner"]
         assert isinstance(runner, dict)
@@ -399,7 +414,7 @@ def main() -> None:
     arguments = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     settings = load_settings(arguments.config)
-    supervisor = Supervisor(settings, Tart(settings.tart_bin), GitHub(settings), prefix_record=arguments.config.with_name("vm-prefixes.json"))
+    supervisor = Supervisor(settings, Tart(settings.tart_bin, settings.softnet_block), GitHub(settings), prefix_record=arguments.config.with_name("vm-prefixes.json"))
     for signum in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, lambda *_: supervisor.stopping.set())
     supervisor.run()
