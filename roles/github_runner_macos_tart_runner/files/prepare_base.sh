@@ -55,6 +55,10 @@ echo "${RUNNER_SHA256}  /tmp/${package}" | sha256sum -c -
 tar -xzf "/tmp/${package}" -C "${RUNNER_DIR}"
 rm -f "/tmp/${package}"
 sudo "${RUNNER_DIR}/bin/installdependencies.sh"
+# The guest lives for one job, so it takes its updates here and never during the job: an upgrade that restarts the guest agent kills the runner, which is the agent's child.
+sudo apt-get upgrade -y
+sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service unattended-upgrades.service
+echo "\$nrconf{restart} = 'l';" | sudo tee /etc/needrestart/conf.d/list-only.conf >/dev/null
 # The setup-* actions' prebuilt toolchains expect the hosted runners' tool cache path, which the job user must be able to write.
 sudo install -d -o admin -g admin /opt/hostedtoolcache
 echo AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache >> "${RUNNER_DIR}/.env"

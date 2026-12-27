@@ -47,6 +47,9 @@ PLATFORM_LABELS = {"macos": ["self-hosted", "macOS", "ARM64"], "linux": ["self-h
 # The ranges through which a guest could reach its host (the gateway included), the host's LAN, a VPN or another guest.
 PRIVATE_RANGES = ("10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16")
 # An installation token lasts an hour; reusing one for half that leaves a wide margin.
+# How often a running job's guest is asked whether its runner is still there, and how many misses in a row end the exec: the runner replaces its own process on a self-update, so one miss proves nothing.
+RUNNER_PROBE_MISSES = 3
+RUNNER_PROBE_SECONDS = 60
 TOKEN_REUSE_SECONDS = 1800
 # Seconds to wait for a stopped VM's `tart run` process to exit before killing it.
 VM_EXIT_GRACE_SECONDS = 60
@@ -163,7 +166,7 @@ class Tart:
         try:
             process.stdin.write(jit_config + "\n")
             process.stdin.flush()
-            process.wait(timeout=timeout)
+            self._wait_for_runner(name, process, timeout)
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
@@ -171,6 +174,25 @@ class Tart:
         finally:
             process.stdin.close()
         return process.returncode
+
+    def _wait_for_runner(self, name: str, process: subprocess.Popen[str], timeout: int) -> None:
+        """Wait for the exec to return, and kill it once the guest repeatedly reports no runner: a restarted guest agent leaves the exec open with nothing behind it. Raises TimeoutExpired after timeout seconds."""
+        missing = 0
+        for _ in range(math.ceil(timeout / RUNNER_PROBE_SECONDS)):
+            try:
+                process.wait(timeout=RUNNER_PROBE_SECONDS)
+                return
+            except subprocess.TimeoutExpired:
+                pass
+            # Exit status 1 is pgrep finding nothing; any other failure means the guest was not asked.
+            gone = self._run("exec", name, "pgrep", "-f", r"run\.sh|Runner\.", check=False).returncode == 1
+            missing = missing + 1 if gone else 0
+            if missing == RUNNER_PROBE_MISSES:
+                LOG.warning("%s has no runner left, ending its exec", name)
+                process.kill()
+                process.wait()
+                return
+        raise subprocess.TimeoutExpired(process.args, timeout)
 
     def stop(self, name: str) -> None:
         self._run("stop", name, check=False)
