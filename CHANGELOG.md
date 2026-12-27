@@ -1,3 +1,9 @@
+## [4.13.5](https://github.com/ExaDev/github-runner/compare/v4.13.4...v4.13.5) (2026-12-27)
+
+### Continuous Integration
+
+* cap how many mesh scenarios run at once ([bf456f4](https://github.com/ExaDev/github-runner/commit/bf456f4beb43fe40430d11eace4347933a27d847))
+
 ## [4.13.4](https://github.com/ExaDev/github-runner/compare/v4.13.3...v4.13.4) (2026-12-27)
 
 ### Bug Fixes
