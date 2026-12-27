@@ -1,3 +1,9 @@
+## [4.13.4](https://github.com/ExaDev/github-runner/compare/v4.13.3...v4.13.4) (2026-12-27)
+
+### Bug Fixes
+
+* **cluster:** restart a node that came back without its service rules ([83bfe92](https://github.com/ExaDev/github-runner/commit/83bfe923d1e63de87ef1ff34dc1276e765cfc896))
+
 ## [4.13.3](https://github.com/ExaDev/github-runner/compare/v4.13.2...v4.13.3) (2026-12-27)
 
 ### Bug Fixes
