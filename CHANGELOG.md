@@ -1,3 +1,13 @@
+## [3.30.2](https://github.com/ExaDev/github-runner/compare/v3.30.1...v3.30.2) (2026-12-27)
+
+### Bug Fixes
+
+* **arc:** survive check mode before a run's namespaces exist ([cc4dd9e](https://github.com/ExaDev/github-runner/commit/cc4dd9e377723929e2a33eb033b1a4b9a3a4fbd2))
+
+### Tests
+
+* **arc:** keep the API retry working beside the check mode clauses ([8d96d56](https://github.com/ExaDev/github-runner/commit/8d96d568433ec432a310b7b4b02361adbfe4d2f5))
+
 ## [3.30.1](https://github.com/ExaDev/github-runner/compare/v3.30.0...v3.30.1) (2026-12-27)
 
 ### Bug Fixes
