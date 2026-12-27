@@ -1,3 +1,9 @@
+## [3.32.0](https://github.com/ExaDev/github-runner/compare/v3.31.0...v3.32.0) (2026-12-27)
+
+### Features
+
+* **autoscaler:** keep a scale set at a minimum while the nodes hold it ([9e1d218](https://github.com/ExaDev/github-runner/commit/9e1d2180e029540922592a7df331960fd557895b))
+
 ## [3.31.0](https://github.com/ExaDev/github-runner/compare/v3.30.5...v3.31.0) (2026-12-27)
 
 ### Features
