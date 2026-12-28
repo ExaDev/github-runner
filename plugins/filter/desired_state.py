@@ -154,9 +154,27 @@ def cluster_desired_state(members: Iterable[str], hostvars: Mapping[str, Any], t
     return {"errors": errors, "hosts": {} if errors else result}
 
 
+def cluster_state_topology(state: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the cluster_topology facts a host's state.json describes: every member's entry, this host's with its join settings, the servers in the controller's order and the bootstrap host."""
+    name = state["host"]
+    node = state["node"]
+    hosts: dict[str, Any] = {
+        name: {"role": node["inventory_role"], "node_name": state["node_name"], **{key: node[key] for key in ("address", "bootstrap", "server_url", "tls_sans", "native", "eligible")}}
+    }
+    for peer in state["peers"]:
+        hosts[peer["host"]] = {key: peer[key] for key in ("role", "node_name", "address", "eligible", "native")}
+    by_node_name = {entry["node_name"]: host for host, entry in hosts.items()}
+    return {"hosts": hosts, "servers": [by_node_name[server["node_name"]] for server in state["cluster"]["servers"]], "bootstrap": state["cluster"]["bootstrap"], "errors": []}
+
+
+def cluster_state_candidates(candidates: Iterable[Mapping[str, str]]) -> list[dict[str, Any]]:
+    """Return state.json's api_candidates in the shape of github_runner_cluster_api_candidates."""
+    return [{"key": candidate["node_name"], "value": dict(candidate)} for candidate in candidates]
+
+
 class FilterModule:
     """Registers the desired state filter with Ansible."""
 
     def filters(self) -> dict[str, Any]:
         """Return the filters this plugin provides."""
-        return {"cluster_desired_state": cluster_desired_state}
+        return {"cluster_desired_state": cluster_desired_state, "cluster_state_topology": cluster_state_topology, "cluster_state_candidates": cluster_state_candidates}

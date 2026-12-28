@@ -113,7 +113,7 @@ class DefaultsTest(unittest.TestCase):
         self.assertNotIn(AGENT_CONTAINER, template)
 
     def test_the_role_copies_the_api_port_override_to_the_host(self) -> None:
-        tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
+        tasks = yaml.safe_load((ROLE / "tasks" / "project_files.yml").read_text())
         copy = next(task for task in tasks if task.get("name") == "Place the collection's Compose file and k3s build context in it")
         self.assertIn("docker-compose.api-port.yml", [item["src"] for item in copy["loop"]])
 
