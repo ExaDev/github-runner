@@ -47,6 +47,16 @@ case "$1" in
   start) [ "${STUB_START:-0}" = 0 ] || exit "$STUB_START"; "$STUB_PYTHON" "$STUB_CONTEXT_STORE" start colima-node ;;
 esac
 """
+# `limactl shell --workdir / <instance> <command>`, logged apart from the other calls. The mount table is read by running the script's own program on a stand-in for /proc/mounts; the read of the mounted home answers as STUB_MOUNT_READ says.
+LIMACTL = """#!/bin/sh
+echo "LIMA_HOME=$LIMA_HOME $*" >> "$STUB_LIMACTL_CALLS"
+shift 4
+case "$1" in
+  awk) [ "${STUB_GUEST_ENTRY:-}" = hang ] && exec sleep 30; exec /usr/bin/awk "$2" "$3" "$4" "$STUB_MOUNTS" ;;
+  flock) [ "${STUB_MOUNT_READ:-0}" = hang ] && exec sleep 30; exit "${STUB_MOUNT_READ:-0}" ;;
+esac
+exit 99
+"""
 # The host agent for `ps -p`, and every process for `ps -axww`: the lines of the file $STUB_PROCESSES, as "<pid> <command line>".
 PS = """#!/bin/sh
 case "$*" in
@@ -63,7 +73,7 @@ class Watchdog(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.work, True)
         self.bin = self.work / "bin"
         self.bin.mkdir()
-        for name, body in (("docker", DOCKER), ("colima", COLIMA), ("ps", PS)):
+        for name, body in (("docker", DOCKER), ("colima", COLIMA), ("ps", PS), ("limactl", LIMACTL)):
             path = self.bin / name
             path.write_text(body)
             path.chmod(path.stat().st_mode | stat.S_IXUSR)
@@ -84,6 +94,10 @@ class Watchdog(unittest.TestCase):
         (self.instance / "vz.pid").write_text(f"{os.getpid()}\n")
         self.calls = self.work / "calls"
         self.calls.touch()
+        self.limactl = self.work / "limactl-calls"
+        self.limactl.touch()
+        self.mounts = self.work / "mounts"
+        self.mounts.write_text(f"rootfs / ext4 rw 0 0\nmount0 {self.work} virtiofs rw 0 0\n")
         self.processes = self.work / "processes"
         self.processes.write_text("1 /sbin/launchd\n")
 
@@ -98,6 +112,8 @@ class Watchdog(unittest.TestCase):
             "WATCHDOG_PROBE_TIMEOUT": "5",
             "WATCHDOG_KILL_GRACE": "1",
             "STUB_CALLS": str(self.calls),
+            "STUB_LIMACTL_CALLS": str(self.limactl),
+            "STUB_MOUNTS": str(self.mounts),
             "STUB_PYTHON": sys.executable,
             "STUB_CONTEXT_STORE": str(Path(__file__).resolve().parent / "docker_context_store.py"),
             "DOCKER_CONFIG": str(self.docker_config),
@@ -523,3 +539,79 @@ class ServiceRules(Watchdog):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TheMountedHome(Watchdog):
+    """A VM whose mount of the host's home hangs goes on answering `docker info`, so the healthy runtime's run also reads that mount inside the guest, under a deadline. It only reports: nothing is ever restarted for it."""
+
+    def check(self, **overrides: str) -> subprocess.CompletedProcess[str]:
+        # A read that hangs gets a short deadline; any other run keeps the suite's, so that a loaded machine does not time a stand-in out.
+        if overrides.get("STUB_MOUNT_READ") == "hang" or overrides.get("STUB_GUEST_ENTRY") == "hang":
+            overrides.setdefault("WATCHDOG_PROBE_TIMEOUT", "4")
+        return self.run_watchdog(STUB_DOCKER_INFO="0", **overrides)
+
+    def assert_nothing_was_restarted(self) -> None:
+        self.assertEqual(self.calls.read_text(), "")
+        self.assertEqual((self.state / "restarts").read_text(), "")
+
+    def test_a_mount_that_reads_is_silent_and_is_read_from_outside_it(self) -> None:
+        result = self.check()
+        self.assertEqual((result.returncode, result.stdout), (0, ""))
+        lima = f"LIMA_HOME={self.home}/_lima shell --workdir / colima-node "
+        calls = self.limactl.read_text().splitlines()
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all(call.startswith(lima) for call in calls), calls)
+        self.assertTrue(calls[1].endswith(f"ls -f -- {self.work}"), calls)
+        self.assert_nothing_was_restarted()
+
+    def test_the_default_profiles_instance_is_colima(self) -> None:
+        instance = self.home / "_lima" / "colima"
+        shutil.copytree(self.instance, instance)
+        self.check(WATCHDOG_PROFILE="default")
+        self.assertIn("shell --workdir / colima awk", self.limactl.read_text())
+
+    def test_a_read_that_hangs_is_reported_unhealthy_once_after_the_consecutive_failures(self) -> None:
+        results = [self.check(STUB_MOUNT_READ="hang") for _ in range(4)]
+        self.assertEqual([result.returncode for result in results], [0, 0, 1, 1])
+        self.assertEqual([bool(result.stdout) for result in results], [False, False, True, False])
+        self.assertIn("UNHEALTHY", results[2].stdout)
+        self.assertIn("nothing is restarted", results[2].stdout)
+        self.assert_nothing_was_restarted()
+
+    def test_an_earlier_read_still_stuck_and_a_read_that_errors_count_too(self) -> None:
+        for answer in ("75", "1"):
+            with self.subTest(answer=answer):
+                shutil.rmtree(self.state, True)
+                results = [self.check(STUB_MOUNT_READ=answer) for _ in range(3)]
+                self.assertEqual(results[-1].returncode, 1)
+                self.assert_nothing_was_restarted()
+
+    def test_a_mount_that_reads_again_is_said_and_resets_the_count(self) -> None:
+        for _ in range(3):
+            self.check(STUB_MOUNT_READ="75")
+        result = self.check()
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("reads again", result.stdout)
+        self.assertEqual(self.check(STUB_MOUNT_READ="75").returncode, 0)
+
+    def test_a_home_mounted_through_a_parent_is_read(self) -> None:
+        self.mounts.write_text(f"mount0 {self.work.parent} fuse.sshfs rw 0 0\n")
+        self.check()
+        self.assertIn("flock", self.limactl.read_text())
+
+    def test_a_guest_with_no_mount_of_the_home_is_not_read(self) -> None:
+        self.mounts.write_text(f"rootfs / ext4 rw 0 0\nmount0 {self.work}-other virtiofs rw 0 0\n")
+        result = self.check(STUB_MOUNT_READ="1")
+        self.assertEqual((result.returncode, result.stdout), (0, ""))
+        self.assertNotIn("flock", self.limactl.read_text())
+
+    def test_a_guest_that_cannot_be_entered_says_nothing_of_the_mount(self) -> None:
+        for _ in range(3):
+            result = self.check(STUB_GUEST_ENTRY="hang")
+        self.assertEqual((result.returncode, result.stdout), (0, ""))
+        self.assertNotIn("flock", self.limactl.read_text())
+
+    def test_a_stopped_vm_is_not_entered(self) -> None:
+        (self.instance / "vz.pid").write_text(f"{DEAD_PID}\n")
+        self.check()
+        self.assertEqual(self.limactl.read_text(), "")
