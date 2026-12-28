@@ -2070,7 +2070,7 @@ scenario_role_actuator() {
   actuator_report
   [ "$(started_member_count)" = 3 ] || { etcd_members; fail "expected three started etcd members after the removal"; }
   [ "$(etcd_members | wc -l | tr -d ' ')" = 3 ] || { etcd_members; fail "the removed member is still listed"; }
-  native_unit_is k3s inactive || fail "${native_host} still runs k3s"
+  native_unit_is k3s inactive || { native_exec systemctl status k3s --no-pager --lines=50 </dev/null || true; fail "${native_host} still runs k3s"; }
   native_unit_is k3s-agent active || fail "${native_host} does not run k3s-agent"
   native_exec test -d /var/lib/rancher/k3s/server/db.demoted </dev/null || fail "${native_host}'s datastore was not moved aside"
   if native_exec test -e /var/lib/rancher/k3s/server/db </dev/null; then fail "${native_host} still has a datastore in place"; fi
