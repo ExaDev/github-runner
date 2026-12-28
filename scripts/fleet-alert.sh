@@ -9,6 +9,8 @@
 #
 # A runner pod killed for running out of memory (the heartbeat's oom_kills) is announced too, apart from outages, while the latest kill is younger than FLEET_ALERT_OOM_WINDOW_SECONDS: in its own issue, closed once the window has passed with no further kill, and as one `oom_kill` webhook for each new latest kill. A heartbeat that publishes no oom_kills, or null because it could not read the record, announces none.
 #
+# A scheduled job the heartbeat watches (its scheduled_jobs) is announced apart from outages as well, each in an issue and webhook of its own: at once when it has not succeeded for longer than it may, and once it has held for FLEET_ALERT_AFTER_SECONDS when the heartbeat cannot read it. Nothing is said of the jobs while the heartbeat itself is stale, since what it last read of them is then out of date and the stale heartbeat is announced.
+#
 # Delivery is any of these, independently:
 # - an issue in FLEET_ALERT_ISSUE_REPO (owner/repo): opened when the outage begins and found again by a hidden marker in its body, so the open issue is the record that this outage has been announced; closed with a comment on recovery. Needs FLEET_ALERT_ISSUE_TOKEN with permission to read and write issues in that repository (a workflow's own GITHUB_TOKEN with `issues: write` is enough for the repository the workflow lives in). The heartbeat's gist token cannot do this, since a gist-scoped token carries no repository permission.
 # - a JSON POST to FLEET_ALERT_WEBHOOK_URL, which needs FLEET_ALERT_STATE_FILE to remember that the outage was announced (the file holds only whether it is firing).
@@ -20,6 +22,7 @@
 # - FLEET_ALERT_HEALTH_FILE: the gist file holding the health document (default fleet-health.json, as the heartbeat's HEALTH_GIST_FILE).
 # - FLEET_ALERT_AFTER_SECONDS: the window (default 900, longer than the heartbeat's own 600 second window, so a missed tick or a rebooting node does not alert).
 # - FLEET_ALERT_OOM_WINDOW_SECONDS: how recent an out-of-memory kill must be to be announced (default 3600, well over a scheduled pass's usual delay).
+# - FLEET_ALERT_ISSUE_ASSIGNEES: comma-separated GitHub logins every issue is assigned to (default none). GitHub notifies an assignee, and nobody else unless they watch the repository, provided the token is not their own: nobody is notified of what they did themselves.
 # - FLEET_ALERT_API_URL: GitHub's API root (default https://api.github.com).
 # Exit status: 0 when the pass finished (whether or not an outage is firing), 1 when the health document could not be read or understood or a delivery failed. A failed delivery is not recorded, so the next pass tries again.
 set -euo pipefail
@@ -32,6 +35,7 @@ oom_window="${FLEET_ALERT_OOM_WINDOW_SECONDS:-3600}"
 api="${FLEET_ALERT_API_URL:-https://api.github.com}"
 issue_repo="${FLEET_ALERT_ISSUE_REPO:-}"
 issue_token="${FLEET_ALERT_ISSUE_TOKEN:-}"
+issue_assignees="${FLEET_ALERT_ISSUE_ASSIGNEES:-}"
 webhook_url="${FLEET_ALERT_WEBHOOK_URL:-}"
 state_file="${FLEET_ALERT_STATE_FILE:-}"
 
@@ -40,6 +44,8 @@ marker='<!-- github-runner-fleet-alert -->'
 issue_title='Runner fleet is down'
 oom_marker='<!-- github-runner-oom-alert -->'
 oom_title='Runners killed for running out of memory'
+# Followed by the job's label and ' -->', so each watched job has an issue of its own.
+job_marker_start='<!-- github-runner-scheduled-job-alert:'
 
 die() {
   echo "fleet-alert: $*" >&2
@@ -53,6 +59,8 @@ if [ -n "$issue_repo" ]; then
   [[ "$issue_repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "FLEET_ALERT_ISSUE_REPO must be owner/repo, got '${issue_repo}'"
   [ -n "$issue_token" ] || die "FLEET_ALERT_ISSUE_TOKEN must be set to deliver to FLEET_ALERT_ISSUE_REPO"
 fi
+[[ "$issue_assignees" =~ ^([A-Za-z0-9-]+(,[A-Za-z0-9-]+)*)?$ ]] || die "FLEET_ALERT_ISSUE_ASSIGNEES must be comma-separated GitHub logins, got '${issue_assignees}'"
+assignees_json="$(jq -nc --arg logins "$issue_assignees" '$logins | split(",")')"
 if [ -n "$webhook_url" ]; then
   [[ "$webhook_url" =~ ^https?://[^[:space:]\"\\]+$ ]] || die "FLEET_ALERT_WEBHOOK_URL must be an http(s) URL"
   [ -n "$state_file" ] || die "FLEET_ALERT_STATE_FILE must be set to deliver to FLEET_ALERT_WEBHOOK_URL, so an outage is announced once"
@@ -118,6 +126,17 @@ if [ -n "$oom_at" ] && [ "$(jq -n --arg at "$oom_at" --argjson now "$now" --argj
   echo "firing: ${oom_detail}"
 fi
 
+# One entry for each watched job that can be judged now: whether it is late, and what to say of it. A job unreadable for less than the window is left out, so it neither opens an issue nor closes one.
+jobs="$(jq -c --argjson now "$now" --argjson after "$after" '
+  if ($now - (.at | fromdateiso8601)) >= $after then []
+  else [.scheduled_jobs[]?
+    | (if .last_success_at == null then "it has never been seen to succeed" else "it last succeeded at \(.last_success_at)" end) as $last
+    | if .problem == "overdue" then {label, late: true, detail: "the scheduled job \(.label) has been overdue since \(.since): \($last)"}
+      elif .problem == "unreadable" then select(($now - (.since | fromdateiso8601)) >= $after) | {label, late: true, detail: "the scheduled job \(.label) could not be read since \(.since): it is missing, or the heartbeat may not read it"}
+      else {label, late: false, detail: "the scheduled job \(.label) succeeded at \(.last_success_at // "no time yet, and is not due")"} end]
+  end' <<< "$health")"
+jq -r '.[] | select(.late) | "firing: \(.detail)"' <<< "$jobs"
+
 failed=false
 
 # Prints the number of the open issue carrying the marker, or nothing.
@@ -147,8 +166,8 @@ deliver_issue() {
   local found
   found="$(find_issue "$marker")" || return 1
   if [ "$firing" = true ] && [ -z "$found" ]; then
-    jq -n --arg title "$issue_title" --arg marker "$marker" --argjson conditions "$conditions" --arg checked "$checked_at" --argjson after "$after" \
-      '{title: $title, body: ($marker + "\n\nThe runner fleet has been down for at least \($after) seconds, as of the heartbeat of \($checked).\n\n" + ($conditions | map("- \(.detail) (since \(.since))") | join("\n")) + "\n\nThis issue closes itself, with a comment, when every condition has cleared.")}' > "$work/issue.json"
+    jq -n --arg title "$issue_title" --arg marker "$marker" --argjson assignees "$assignees_json" --argjson conditions "$conditions" --arg checked "$checked_at" --argjson after "$after" \
+      '{title: $title, assignees: $assignees, body: ($marker + "\n\nThe runner fleet has been down for at least \($after) seconds, as of the heartbeat of \($checked).\n\n" + ($conditions | map("- \(.detail) (since \(.since))") | join("\n")) + "\n\nThis issue closes itself, with a comment, when every condition has cleared.")}' > "$work/issue.json"
     request POST "${api}/repos/${issue_repo}/issues" "$issue_token" "$work/issue.json" >/dev/null || return 1
     echo "opened an issue in ${issue_repo}"
   elif [ "$firing" = false ] && [ -n "$found" ]; then
@@ -160,8 +179,8 @@ deliver_oom_issue() {
   local found
   found="$(find_issue "$oom_marker")" || return 1
   if [ "$oom_firing" = true ] && [ -z "$found" ]; then
-    jq -n --arg title "$oom_title" --arg marker "$oom_marker" --arg detail "$oom_detail" --argjson window "$oom_window" \
-      '{title: $title, body: ($marker + "\n\n" + $detail + ".\n\nThis issue closes itself once \($window) seconds pass without another kill.")}' > "$work/oom-issue.json"
+    jq -n --arg title "$oom_title" --arg marker "$oom_marker" --argjson assignees "$assignees_json" --arg detail "$oom_detail" --argjson window "$oom_window" \
+      '{title: $title, assignees: $assignees, body: ($marker + "\n\n" + $detail + ".\n\nThis issue closes itself once \($window) seconds pass without another kill.")}' > "$work/oom-issue.json"
     request POST "${api}/repos/${issue_repo}/issues" "$issue_token" "$work/oom-issue.json" >/dev/null || return 1
     echo "opened an out-of-memory issue in ${issue_repo}"
   elif [ "$oom_firing" = false ] && [ -n "$found" ]; then
@@ -169,7 +188,27 @@ deliver_oom_issue() {
   fi
 }
 
-# The state file records what has been announced: whether an outage is firing, and the latest out-of-memory kill.
+# Opens or closes the issue of each watched job.
+deliver_job_issues() {
+  local job label detail job_marker found
+  while IFS= read -r job; do
+    label="$(jq -r '.label' <<< "$job")"
+    detail="$(jq -r '.detail' <<< "$job")"
+    job_marker="${job_marker_start}${label} -->"
+    found="$(find_issue "$job_marker")" || return 1
+    if [ "$(jq '.late' <<< "$job")" = true ]; then
+      [ -z "$found" ] || continue
+      jq -n --arg label "$label" --arg marker "$job_marker" --argjson assignees "$assignees_json" --arg detail "$detail" --arg checked "$checked_at" \
+        '{title: "The scheduled job \($label) is late", assignees: $assignees, body: ($marker + "\n\nAs of the heartbeat of \($checked), " + $detail + ".\n\nThis issue closes itself, with a comment, once the job succeeds.")}' > "$work/job-issue.json"
+      request POST "${api}/repos/${issue_repo}/issues" "$issue_token" "$work/job-issue.json" >/dev/null || return 1
+      echo "opened an issue for the scheduled job ${label} in ${issue_repo}"
+    elif [ -n "$found" ]; then
+      close_issue "$found" "As of the heartbeat of ${checked_at}, ${detail}." || return 1
+    fi
+  done < <(jq -c '.[]' <<< "$jobs")
+}
+
+# The state file records what has been announced: whether an outage is firing, the latest out-of-memory kill, and which watched jobs are late.
 remember() {
   local previous='{}'
   [ ! -s "$state_file" ] || previous="$(cat "$state_file")"
@@ -190,6 +229,26 @@ deliver_oom_webhook() {
   # shellcheck disable=SC2016 # a jq program
   remember --arg at "$oom_at" '.oom_at = $at'
   echo "sent the oom_kill webhook"
+}
+
+deliver_job_webhooks() {
+  local job label late announced event
+  while IFS= read -r job; do
+    label="$(jq -r '.label' <<< "$job")"
+    late="$(jq '.late' <<< "$job")"
+    announced=false
+    if [ -s "$state_file" ]; then
+      announced="$(jq --arg label "$label" '.late_jobs[$label] == true' "$state_file")" || return 1
+    fi
+    [ "$late" != "$announced" ] || continue
+    event=scheduled_job_recovered
+    [ "$late" = false ] || event=scheduled_job_late
+    jq --arg event "$event" --arg at "$checked_at" '{event: $event, text: .detail, job: .label, heartbeat_at: $at}' <<< "$job" > "$work/job-webhook.json"
+    request POST "$webhook_url" "" "$work/job-webhook.json" >/dev/null || return 1
+    # shellcheck disable=SC2016 # a jq program
+    remember --arg label "$label" --argjson late "$late" '.late_jobs[$label] = $late'
+    echo "sent the ${event} webhook"
+  done < <(jq -c '.[]' <<< "$jobs")
 }
 
 deliver_webhook() {
@@ -220,6 +279,14 @@ if [ -n "$issue_repo" ] && ! deliver_issue; then
 fi
 if [ -n "$issue_repo" ] && jq -e 'has("oom_kills") and .oom_kills != null' <<< "$health" >/dev/null && ! deliver_oom_issue; then
   echo "fleet-alert: delivery of the out-of-memory issue failed" >&2
+  failed=true
+fi
+if [ -n "$issue_repo" ] && ! deliver_job_issues; then
+  echo "fleet-alert: delivery of a scheduled job's issue failed" >&2
+  failed=true
+fi
+if [ -n "$webhook_url" ] && ! deliver_job_webhooks; then
+  echo "fleet-alert: delivery of a scheduled job's webhook failed" >&2
   failed=true
 fi
 if [ -n "$webhook_url" ] && ! deliver_oom_webhook; then
