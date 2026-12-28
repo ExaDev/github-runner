@@ -155,7 +155,9 @@
           {{ github_runner_cluster_effective_node_name }} was {{ 'stopped' if github_runner_cluster_colima_size_stopped is defined else 'being stopped' }} to resize it
           ({{ github_runner_cluster_colima_size_plan.changes | join(', ') }}), and {{ github_runner_cluster_colima_size_failure }}.
           If the VM is not running, start it with `colima start --profile {{ github_runner_cluster_effective_runtime.colima_profile }} --activate=false`
-          and check its node before running again.{% else %}Not {{ github_runner_cluster_colima_size_action }}: {{ github_runner_cluster_colima_size_failure }}.
+          and check its node before running again.{% if github_runner_cluster_docker_role == 'server' %} A server whose API is down cannot give the
+          fleet-regrade Lease back, and no later run takes it for its own: it expires, or once this run has ended delete it with
+          `kubectl --namespace {{ github_runner_cluster_regrade_lease_namespace }} delete lease {{ github_runner_cluster_regrade_lease_name }}`.{% endif %}{% else %}Not {{ github_runner_cluster_colima_size_action }}: {{ github_runner_cluster_colima_size_failure }}.
           The VM was not touched.{% endif %} {{ github_runner_cluster_colima_size_cordon }}
   always:
     - name: Give the profile back to the watchdog
