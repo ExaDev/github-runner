@@ -153,22 +153,7 @@
   ansible.builtin.include_tasks: docker_role_record.yml
 
 - name: Place the collection's Compose file and k3s build context in it
-  # Before the mesh step, since the headscale_in_cluster provider starts the bootstrap server's Compose project itself. Copied on every run, so a collection upgrade reaches the host.
-  ansible.builtin.copy:
-    src: "{{ item.src }}"
-    dest: "{{ github_runner_cluster_dir }}/{{ item.src }}"
-    mode: "{{ item.mode }}"
-  loop:
-    - {src: docker-compose.yml, mode: "0644"}
-    - {src: docker-compose.api-port.yml, mode: "0644"}
-    - {src: docker-compose.node-labels.yml, mode: "0644"}
-    - {src: docker-compose.kubelet-config.yml, mode: "0644"}
-    - {src: docker-compose.fleet-role.yml, mode: "0644"}
-    - {src: docker-compose.etcd-lan.yml, mode: "0644"}
-    - {src: docker-compose.network-policy.yml, mode: "0644"}
-    - {src: docker-compose.host-network.yml, mode: "0644"}
-    - {src: docker-compose.cgroup-writable.yml, mode: "0644"}
-    - {src: k3s/Dockerfile, mode: "0644"}
+  ansible.builtin.include_tasks: project_files.yml
 
 - name: Work out which Compose files a Compose command can name
   # Right after the files are placed and before any Compose command: under --check the placement above writes nothing.
@@ -224,6 +209,9 @@
     - name: Run the role actuator's service, which switches this host for the role controller, or remove it
       ansible.builtin.include_tasks: role_actuator.yml
 
+    - name: Install the report-only host agent, or remove it
+      ansible.builtin.include_tasks: host_agent.yml
+
     - name: Remove what earlier versions bind-mounted from the project directory, once no container mounts it
       ansible.builtin.include_tasks: host_share_retire.yml
 
@@ -250,6 +238,9 @@
 
     - name: Run the role actuator's service on an eligible agent, which the role controller may promote, or remove it
       ansible.builtin.include_tasks: role_actuator.yml
+
+    - name: Install the report-only host agent, or remove it
+      ansible.builtin.include_tasks: host_agent.yml
 
     - name: Remove what earlier versions bind-mounted from the project directory, once no container mounts it
       ansible.builtin.include_tasks: host_share_retire.yml
