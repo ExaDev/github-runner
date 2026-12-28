@@ -162,6 +162,8 @@ github_runner_arc_verify_image_pull: true
 github_runner_arc_heartbeat_gist_id: ""
 github_runner_arc_heartbeat_window_seconds: 600
 github_runner_arc_heartbeat_interval_seconds: 180
+# CronJobs in this cluster whose last success the heartbeat publishes and scripts/fleet-alert.sh announces when it is too old, each a map of label (published in the gist, which anyone holding its link can read, so it should give nothing away), namespace, name and max_age_seconds (the oldest a last success may be; allow for the schedule's interval, the job's own deadlines and a run missed). The role grants nothing in the job's namespace, which may not exist yet: the heartbeat ServiceAccount in the platform namespace needs `get` on that CronJob, from a Role kept beside it. Without the grant the job is announced as one that cannot be read.
+github_runner_arc_heartbeat_scheduled_jobs: []
 # When no host in the inventory has a gist id, create one with the control node's `gh` session and stop so the operator can record it. false skips that, and the platform is simply not installed.
 github_runner_arc_heartbeat_bootstrap_gist: true
 github_runner_arc_heartbeat_gist_description: "GitHub Actions runner fleet health heartbeat"
