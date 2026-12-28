@@ -282,7 +282,7 @@ github_runner_arc_reconciler_git_secret: github-runner-reconciler-git
 # The ConfigMap each pass records its commit, mode and result in.
 github_runner_arc_reconciler_status_configmap: reconciler-status
 # How long one pass may run before it is stopped, in seconds. A full apply waits out each scale set's rollout and the API's restarts (github_runner_arc_api_retries), so this is well above one.
-github_runner_arc_reconciler_deadline_seconds: 3600
+github_runner_arc_reconciler_deadline_seconds: 6600
 # Set by scripts/reconcile.sh on the run it starts, so that run leaves the reconciler as it is. Never set it in an inventory.
 github_runner_arc_reconciler_running: false
 

@@ -63,7 +63,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(self.cronjob["spec"]["schedule"], "*/5 * * * *")
         job = self.cronjob["spec"]["jobTemplate"]["spec"]
         self.assertEqual(job["backoffLimit"], 0)
-        self.assertEqual(job["activeDeadlineSeconds"], 3600)
+        self.assertEqual(job["activeDeadlineSeconds"], 6600)
         self.assertEqual(self.pod["restartPolicy"], "Never")
 
     def test_the_settings_reach_the_script(self) -> None:
@@ -75,6 +75,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(values["RECONCILE_LIMIT"], "arc-host")
         self.assertEqual(values["RECONCILE_INVENTORY"], "")
         self.assertEqual(values["RECONCILE_RESYNC_SECONDS"], "3600")
+        self.assertEqual((values["RECONCILE_LOCK_NAMESPACE"], values["RECONCILE_LOCK_NAME"]), ("kube-system", "github-runner-arc-deploy"))
         self.assertEqual(values["RECONCILE_STATUS_CONFIGMAP"], "reconciler-status")
         self.assertEqual(self.env["RECONCILE_NAMESPACE"]["valueFrom"], {"fieldRef": {"fieldPath": "metadata.namespace"}})
 
