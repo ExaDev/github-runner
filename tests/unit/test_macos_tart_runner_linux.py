@@ -38,7 +38,7 @@ def resolve(**overrides: object) -> dict[str, object]:
 
 def settings(**overrides: object) -> supervisor.Settings:
     fields: dict[str, object] = {field.name: "" for field in dataclasses.fields(supervisor.Settings)}
-    fields.update(slots=1, min_free_disk_gib=0, max_load_per_core=0, extra_labels=[], softnet_block=[], guest_os="macos", vm_prefix="unit-", label="exadev-linux-vm", repository="widgets", organization="acme")
+    fields.update(slots=1, min_free_disk_gib=0, max_load_per_core=0, admission="load", extra_labels=[], softnet_block=[], guest_os="macos", vm_prefix="unit-", label="exadev-linux-vm", repository="widgets", organization="acme")
     fields.update(overrides)
     return supervisor.Settings(**fields)
 
