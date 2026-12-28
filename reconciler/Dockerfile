@@ -20,6 +20,24 @@ RUN set -eu; \
   echo "${sum}  /usr/local/bin/kubectl" | sha256sum -c -; \
   chmod 0755 /usr/local/bin/kubectl
 
+# Without the diff plugin kubernetes.core.helm cannot tell that a release with set_values is unchanged, so every pass upgrades every release, which restarts their listeners and takes most of the pass. Exact version, checked against the SHA-256 in the release's checksums file.
+ARG HELM_DIFF_VERSION=3.15.16
+ARG HELM_DIFF_SHA256_AMD64=41396f43a9cbd78831d72cd28f30e828a2d8f158d0c9c1acacfe1bafbaeb703f
+ARG HELM_DIFF_SHA256_ARM64=2459d44b46d628e70de79cc3cbf70788f1e97aef6924398628f44452b1245e9b
+ENV HELM_PLUGINS=/opt/helm/plugins
+RUN set -eu; \
+  case "${TARGETARCH:-$(uname -m)}" in \
+    amd64|x86_64) arch=amd64; sum="$HELM_DIFF_SHA256_AMD64" ;; \
+    arm64|aarch64) arch=arm64; sum="$HELM_DIFF_SHA256_ARM64" ;; \
+    *) echo "unsupported architecture: ${TARGETARCH:-$(uname -m)}" >&2; exit 1 ;; \
+  esac; \
+  curl -fsSLo /tmp/helm-diff.tgz "https://github.com/databus23/helm-diff/releases/download/v${HELM_DIFF_VERSION}/helm-diff-linux-${arch}.tgz"; \
+  echo "${sum}  /tmp/helm-diff.tgz" | sha256sum -c -; \
+  mkdir -p "$HELM_PLUGINS"; \
+  tar -xzf /tmp/helm-diff.tgz -C "$HELM_PLUGINS"; \
+  rm /tmp/helm-diff.tgz; \
+  helm diff version
+
 # Pinned exactly, each released at least seven days before it was pinned, so a rebuild installs the same Python packages; the venv keeps them off the system Python.
 COPY reconciler/requirements.txt /opt/reconciler/requirements.txt
 RUN python3 -m venv /opt/ansible \
