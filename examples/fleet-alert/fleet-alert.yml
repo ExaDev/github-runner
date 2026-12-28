@@ -8,6 +8,7 @@ name: Fleet alert
 #   FLEET_ALERT_GIST_ID           the heartbeat gist's id (required)
 #   FLEET_ALERT_AFTER_SECONDS     the window (optional, the script's default applies when unset)
 #   FLEET_ALERT_ISSUE_REPO        owner/repo to open the issue in (optional; defaults to this repository; set to "none" to turn issue delivery off)
+#   FLEET_ALERT_ISSUE_ASSIGNEES   comma-separated logins every issue is assigned to, and so notified of it (optional)
 #   FLEET_ALERT_SCRIPT_REF        the collection tag to take scripts/fleet-alert.sh from (default: main; pin a release tag in practice)
 # Repository secrets:
 #   FLEET_ALERT_WEBHOOK_URL       a webhook that receives a JSON POST (optional)
@@ -60,6 +61,7 @@ jobs:
           FLEET_ALERT_AFTER_SECONDS: ${{ vars.FLEET_ALERT_AFTER_SECONDS }}
           FLEET_ALERT_ISSUE_REPO: ${{ vars.FLEET_ALERT_ISSUE_REPO == 'none' && '' || vars.FLEET_ALERT_ISSUE_REPO || github.repository }}
           FLEET_ALERT_ISSUE_TOKEN: ${{ secrets.FLEET_ALERT_ISSUE_TOKEN || github.token }}
+          FLEET_ALERT_ISSUE_ASSIGNEES: ${{ vars.FLEET_ALERT_ISSUE_ASSIGNEES }}
           FLEET_ALERT_WEBHOOK_URL: ${{ secrets.FLEET_ALERT_WEBHOOK_URL }}
           FLEET_ALERT_STATE_FILE: ${{ env.WEBHOOK_CONFIGURED == 'true' && 'fleet-alert-state.json' || '' }}
         run: |
