@@ -1,0 +1,10 @@
+# Runs the github_runner_arc role's tasks/publish_host_state.yml exactly as main.yml includes it, for tests/unit/test_host_state.py to read the outcome of, as the host `controller` of a test inventory whose cluster group also holds hosts the play leaves out. The cluster is a stand-in for kubernetes.core that the test puts first on the collection paths.
+- name: Publish the host half's desired state
+  hosts: controller
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Include the role's own publishing tasks
+      ansible.builtin.include_role:
+        name: exadev.github_runner.github_runner_arc
+        tasks_from: publish_host_state

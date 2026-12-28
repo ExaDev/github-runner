@@ -1,0 +1,40 @@
+{# One object of a host's published desired state (tasks/publish_host_state.yml), chosen by `kind`, for the host `host_state` describes. #}
+{% set name = 'host-state-' ~ host_state.node_name %}
+{% set account = 'host-agent-' ~ host_state.node_name %}
+{% set metadata = {'name': account if kind == 'ServiceAccount' else name, 'namespace': github_runner_arc_host_state_namespace, 'labels': {'app.kubernetes.io/name': 'host-state', 'app.kubernetes.io/part-of': 'github-runner'}} %}
+{% if kind == 'ServiceAccount' %}
+apiVersion: v1
+kind: ServiceAccount
+metadata: {{ metadata | to_json }}
+automountServiceAccountToken: false
+{% elif kind == 'Secret' %}
+apiVersion: v1
+kind: Secret
+type: Opaque
+metadata: {{ metadata | to_json }}
+data:
+{% for key, value in host_state.data.items() %}
+  {{ key | to_json }}: {{ value | b64encode | to_json }}
+{% endfor %}
+{% elif kind == 'Role' %}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {{ metadata | to_json }}
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: {{ [name] | to_json }}
+    verbs: ["get"]
+{% else %}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {{ metadata | to_json }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ account | to_json }}
+    namespace: {{ github_runner_arc_host_state_namespace | to_json }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ name | to_json }}
+{% endif %}

@@ -247,6 +247,13 @@
           and github_runner_arc_reconciler_deadline_seconds | string is match('^[1-9][0-9]*$')
           and github_runner_arc_deploy_lock_seconds | int <= github_runner_arc_reconciler_deadline_seconds | int
         }}
+    - msg: github_runner_arc_host_state_enabled needs github_runner_arc_reconciler_enabled, since the reconciler's pass is what publishes, and github_runner_arc_host_state_namespace set to a namespace other than github_runner_arc_platform_namespace.
+      failed: >-
+        {{
+          github_runner_arc_host_state_enabled | bool
+          and (not github_runner_arc_reconciler_enabled | bool
+               or github_runner_arc_host_state_namespace | string | trim in ['', github_runner_arc_platform_namespace])
+        }}
     - msg: github_runner_arc_reconciler_running is set only by the reconciler on the run it starts; an inventory must not set it, or the reconciler would never be installed or removed.
       failed: "{{ github_runner_arc_reconciler_running | bool and lookup('ansible.builtin.env', 'RECONCILE_REPOSITORY') | length == 0 }}"
     - msg: github_runner_arc_runner_reaper_max_job_seconds must be a whole number of seconds, at least 1, and github_runner_arc_runner_reaper_completed_grace_seconds a whole number of seconds.
@@ -323,6 +330,25 @@
   when:
     - github_runner_arc_orgs | length > 0 or github_runner_arc_heartbeat_gist_id | length > 0
     - github_runner_arc_reconciler_disagreeing | length > 0
+
+# Every host that installs ARC publishes the host state or removes it, so two such hosts that disagree would undo each other too. Compared as the node taints above are.
+- name: Fail when hosts of this cluster that install ARC disagree about publishing host state
+  ansible.builtin.fail:
+    msg: "github_runner_arc_host_state_enabled differs between {{ inventory_hostname }} and {{ github_runner_arc_host_state_disagreeing | join(', ') }}; every host of the cluster that installs ARC must resolve the same value, so set it in the cluster's group_vars."
+  vars:
+    github_runner_arc_cluster_group: "{{ github_runner_cluster_group | default('github_runner_cluster') }}"
+    github_runner_arc_host_state_disagreeing: >-
+      {%- set found = namespace(hosts=[]) -%}
+      {%- for host in groups.get(github_runner_arc_cluster_group, []) if inventory_hostname in groups.get(github_runner_arc_cluster_group, []) and host != inventory_hostname -%}
+      {%- if (hostvars[host].github_runner_arc_orgs | default([]) | length > 0 or hostvars[host].github_runner_arc_heartbeat_gist_id | default('') | length > 0)
+             and (hostvars[host].github_runner_arc_host_state_enabled | default(false) | bool) != (github_runner_arc_host_state_enabled | bool) -%}
+      {%- set found.hosts = found.hosts + [host] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ found.hosts }}
+  when:
+    - github_runner_arc_orgs | length > 0 or github_runner_arc_heartbeat_gist_id | length > 0
+    - github_runner_arc_host_state_disagreeing | length > 0
 
 # The autoscaler runs from whichever host installs the platform, which need not be the host that installs the autoscaled profile, so these are checked on the platform host against the profiles of every host in its cluster.
 - name: Fail when the autoscaler's pool settings are missing or inconsistent

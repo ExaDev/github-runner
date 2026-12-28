@@ -197,6 +197,12 @@
         - name: Record the collection version this run applied
           ansible.builtin.include_tasks: record_deployed_state.yml
           when: github_runner_arc_heartbeat_gist_id | length > 0
+        - name: Wait for the cluster's API before publish_host_state
+          ansible.builtin.include_tasks: wait_for_api.yml
+
+        # After everything else, so that a host state that cannot be composed fails the run without holding back the ARC half.
+        - name: Publish each cluster host's desired state, or remove it when turned off
+          ansible.builtin.include_tasks: publish_host_state.yml
       always:
         - name: Give back the deploy lock
           ansible.builtin.include_tasks: deploy_lock.yml

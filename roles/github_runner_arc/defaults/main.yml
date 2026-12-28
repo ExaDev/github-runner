@@ -282,6 +282,10 @@ github_runner_arc_reconciler_deadline_seconds: 6600
 # Set by scripts/reconcile.sh on the run it starts, so that run leaves the reconciler as it is. Never set it in an inventory.
 github_runner_arc_reconciler_running: false
 
+# The host half's desired state (see docs/desired-state.md and tasks/publish_host_state.yml). true makes each pass of the in-cluster reconciler publish, for every host of the cluster group (and a Headscale server or standby host outside it), a Secret in github_runner_arc_host_state_namespace holding that host's desired state and the secrets it needs, which only that host's ServiceAccount may get. Nothing on any host reads or applies it yet. false (the default) removes what was published.
+github_runner_arc_host_state_enabled: false
+github_runner_arc_host_state_namespace: github-runner-hosts
+
 # Runner reaper (see the role README's Runner reaper section, tasks/install_runner_reaper.yml and files/reap-runners.sh): a CronJob in each runner namespace that deletes an EphemeralRunner whose job's workflow run is completed or cancelled, whose own job is completed, or whose job has been running for longer than github_runner_arc_runner_reaper_max_job_seconds; the scale set replaces it. It reads the runs with an installation token from the org's GitHub App restricted to actions: read, so the App needs the Actions repository permission (read) on every repository whose jobs the runners take, approved on its installation. It never deletes a runner that has not been assigned a job, and deletes nothing when GitHub or the token is unavailable. false removes the CronJob, its RBAC and its ConfigMap.
 github_runner_arc_runner_reaper_enabled: false
 # A job running for longer than this has its runner deleted. The default is GitHub's own limit on a job's execution time on a self-hosted runner, five days, past which GitHub ends the job itself, so no job can legitimately run longer; a fleet whose jobs are all shorter sets it a little above its longest job's timeout-minutes.
