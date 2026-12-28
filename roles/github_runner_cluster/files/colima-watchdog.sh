@@ -1,5 +1,5 @@
 #!/bin/bash
-# Restarts a Colima VM whose container runtime has stopped answering. One launchd tick runs it once (templates/colima-watchdog-launchd.plist.j2), and a tick that finds the runtime healthy only checks that the node has its service rules (check_service_rules below) and its storage against what the host can back (bound_storage below), printing nothing unless it has to act.
+# Restarts a Colima VM whose container runtime has stopped answering. One launchd tick runs it once (templates/colima-watchdog-launchd.plist.j2), and a tick that finds the runtime healthy only checks that the node has its service rules (check_service_rules below), its storage against what the host can back (bound_storage below) and the VM's mount of the host's home (check_home_mount below), printing nothing unless it has something to say or do.
 #
 # A VZ-backed VM can stop with no crash report while its process still runs, so Colima still counts it as running: the Docker socket then never answers and the node's containers die with it. tasks/runtime_wedged.yml deals with that, but only when the playbook runs, so a VM that wedges between runs stays down. This script applies the same evidence continuously: it acts only when every one of these holds, so a loaded host, a restarting daemon and a VM that is still booting are left alone.
 #
@@ -37,12 +37,18 @@ PRUNE_INTERVAL="${WATCHDOG_PRUNE_INTERVAL:-300}"
 here="$(cd "$(dirname "$0")" && pwd)"
 bounded="$here/run_bounded.pl"
 vm_reader="$here/colima_vm.pl"
+colima_home="${COLIMA_HOME:-$HOME/.colima}"
 failures_file="$WATCHDOG_STATE_DIR/failures"
 restarts_file="$WATCHDOG_STATE_DIR/restarts"
 over_file="$WATCHDOG_STATE_DIR/storage-over"
 pruned_file="$WATCHDOG_STATE_DIR/storage-pruned-at"
 rules_file="$WATCHDOG_STATE_DIR/service-rules-missing"
 rules_restart_file="$WATCHDOG_STATE_DIR/service-rules-restarted-at"
+mount_file="$WATCHDOG_STATE_DIR/mount-failures"
+# Held in the guest while the mounted home is read, so that a read still blocked there is not joined by another each run.
+MOUNT_LOCK=/tmp/colima-watchdog-mount.lock
+# flock's exit status when the lock is held, chosen apart from ls's and ssh's.
+MOUNT_LOCK_HELD=75
 
 log() {
   printf '%s colima-watchdog[%s]: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$WATCHDOG_PROFILE" "$*"
@@ -146,6 +152,43 @@ bound_storage() {
   return 0
 }
 
+# A command in the profile's VM, bounded. Through limactl with the guest's / as the working directory: colima ssh and colima status enter the host's current directory in the guest, which is inside the mount this script has to judge.
+guest() {
+  local instance=colima
+  [ "$WATCHDOG_PROFILE" = default ] || instance="colima-$WATCHDOG_PROFILE"
+  LIMA_HOME="$colima_home/_lima" bounded_run "$PROBE_TIMEOUT" limactl shell --workdir / "$instance" "$@" </dev/null
+}
+
+# A mount of the host's home that hangs inside the VM leaves `docker info` answering while everything that touches the mount blocks, `colima stop` included. This reads the mounted home in the guest and, once that has failed on WATCHDOG_FAILURES consecutive runs, reports the host unhealthy and returns 1 until it reads again. It only reports: it restarts nothing, since a restart of an etcd voter needs a person and the stop can hang on this fault too. A guest that cannot be entered, or that does not mount the home, says nothing.
+check_home_mount() {
+  local vm mounted status count=0
+  vm="$(COLIMA_HOME="$colima_home" perl "$vm_reader" "$WATCHDOG_PROFILE" 2>/dev/null)" || return 0
+  case "$vm" in *'"status":"Running"'*) ;; *) return 0 ;; esac
+  # The mount point holding the home, itself or a parent. Reading the mount table touches no mount.
+  # shellcheck disable=SC2016 # $2 is awk's field, not a shell expansion.
+  mounted="$(guest awk -v "home=$HOME" '$2 != "/" && ($2 == home || index(home "/", $2 "/") == 1) { print $2 }' /proc/mounts 2>/dev/null)" || return 0
+  [ -n "$mounted" ] || return 0
+  # ls -f lists the directory itself, which a cached stat of it would not.
+  guest flock -n -E "$MOUNT_LOCK_HELD" "$MOUNT_LOCK" ls -f -- "$HOME" >/dev/null 2>&1
+  status=$?
+  # 255 is ssh's own failure, which says nothing of the mount.
+  [ "$status" -ne 255 ] || return 0
+  [ -f "$mount_file" ] && count="$(cat "$mount_file")"
+  is_number "$count" || count=0
+  if [ "$status" -eq 0 ]; then
+    [ "$count" -lt "$FAILURES" ] || log "the VM's mount of $HOME reads again"
+    rm -f "$mount_file"
+    return 0
+  fi
+  count=$((count + 1))
+  printf '%s\n' "$count" >"$mount_file"
+  [ "$count" -ge "$FAILURES" ] || return 0
+  if [ "$count" -eq "$FAILURES" ]; then
+    log "UNHEALTHY: the VM's mount of $HOME could not be read on $count consecutive runs (exit $status: 124 timed out, $MOUNT_LOCK_HELD an earlier read is still blocked), although docker info answers. nothing is restarted for it. colima stop and stop --force can hang on this; after draining the node, and for an etcd server after checking that the others keep quorum, power the VM off from inside (LIMA_HOME=$colima_home/_lima limactl shell --workdir / <instance> sudo poweroff), and the next runs start it"
+  fi
+  return 1
+}
+
 mkdir -p "$WATCHDOG_STATE_DIR" || exit 2
 touch "$restarts_file" || exit 2
 
@@ -160,6 +203,7 @@ if [ "$probe" -eq 0 ]; then
   healthy=0
   check_service_rules || healthy=1
   bound_storage || healthy=1
+  check_home_mount || healthy=1
   exit "$healthy"
 fi
 
@@ -176,7 +220,6 @@ if [ "$count" -lt "$FAILURES" ]; then
 fi
 
 # The profile's VM, Running or Stopped, from its Lima instance files (one JSON line, none when the profile has no instance).
-colima_home="${COLIMA_HOME:-$HOME/.colima}"
 if ! vm="$(COLIMA_HOME="$colima_home" perl "$vm_reader" "$WATCHDOG_PROFILE" 2>&1)"; then
   log "colima_vm.pl could not read the profile's Lima instance ($vm); this says nothing about the VM"
   exit 2

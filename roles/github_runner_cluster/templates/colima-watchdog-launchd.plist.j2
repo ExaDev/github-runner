@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Managed by the github_runner_cluster role of the exadev.github_runner collection: changes are overwritten on its next run. Runs files/colima-watchdog.sh every {{ github_runner_cluster_runtime_watchdog_interval }} seconds, which restarts the Colima profile when its container runtime has stopped answering; a run that finds the runtime healthy only removes the node's unused images when it holds more than the host can back. -->
+<!-- Managed by the github_runner_cluster role of the exadev.github_runner collection: changes are overwritten on its next run. Runs files/colima-watchdog.sh every {{ github_runner_cluster_runtime_watchdog_interval }} seconds, which restarts the Colima profile when its container runtime has stopped answering; a run that finds the runtime healthy only removes the node's unused images when it holds more than the host can back, and reports, without restarting anything, a mount of the home that no longer reads inside the VM. -->
 <plist version="1.0">
 <dict>
   <key>Label</key>
