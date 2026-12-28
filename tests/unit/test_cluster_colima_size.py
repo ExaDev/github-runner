@@ -555,6 +555,10 @@ class ColimaSizeRoleTest(unittest.TestCase):
     def lease(self) -> dict[str, Any]:
         return json.loads((self.stub / "lease.json").read_text())
 
+    def delete_lease(self) -> None:
+        """Delete the Lease by hand, as after a run that could not give it back: a server whose VM did not start has no API to give it back through, and no later run takes it for its own."""
+        (self.stub / "lease.json").unlink(missing_ok=True)
+
     def recap(self, result: subprocess.CompletedProcess[str], host: str) -> dict[str, int]:
         match = re.search(rf"{host}\s+: ok=(\d+)\s+changed=(\d+)\s+unreachable=(\d+)\s+failed=(\d+)", result.stdout)
         assert match is not None, result.stdout + result.stderr
@@ -610,6 +614,7 @@ class ColimaSizeRoleTest(unittest.TestCase):
             for fails in (True, False):
                 with self.subTest(current=current, start_fails=fails):
                     write_contexts(self.docker_config, current, "colima-server1", "desktop-linux")
+                    self.delete_lease()
                     self.vm("server1")
                     flag = self.stub / "colima-start-fails"
                     flag.write_text("") if fails else flag.unlink(missing_ok=True)
@@ -620,6 +625,7 @@ class ColimaSizeRoleTest(unittest.TestCase):
     def test_the_watchdog_is_told_of_the_stop_until_the_resize_is_over_also_when_the_start_fails(self) -> None:
         for fails in (True, False):
             with self.subTest(start_fails=fails):
+                self.delete_lease()
                 self.vm("server1")
                 flag = self.stub / "colima-start-fails"
                 flag.write_text("") if fails else flag.unlink(missing_ok=True)
@@ -817,6 +823,13 @@ class ColimaSizeRoleTest(unittest.TestCase):
         self.assertEqual(len(set(hosts)), 4)
         for host in (*self.SERVERS, "agent1"):
             self.assertEqual(self.size(host), (2, 8, "Running"))
+
+    def test_a_server_whose_start_fails_keeps_the_lease_and_says_how_to_delete_it(self) -> None:
+        self.write("colima-start-fails", "")
+        result = self.run_role(limit="server1", github_runner_cluster_colima_memory_gib=8)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("kubectl --namespace kube-system delete lease fleet-regrade", " ".join(result.stdout.split()))
+        self.assertRegex(self.lease()["spec"]["holderIdentity"], r"^colima-resize/server1/[a-z0-9]{20}$")
 
     def test_a_start_that_fails_names_the_vm_and_gives_the_lease_back(self) -> None:
         self.write("colima-start-fails", "")
