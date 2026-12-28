@@ -29,13 +29,8 @@
 - name: Remove any runner reaper for {{ profile.label }}
   kubernetes.core.k8s:
     state: absent
-    api_version: "{{ item.apiVersion }}"
-    kind: "{{ item.kind }}"
-    namespace: "{{ item.metadata.namespace }}"
-    name: "{{ item.metadata.name }}"
-  loop: "{{ github_runner_arc_runner_reaper_resources | reverse | list }}"
-  loop_control:
-    label: "{{ item.kind }}/{{ item.metadata.name }}"
+    # Every manifest in one call: a module call costs seconds, and this runs for every scale set whether or not there is anything to remove.
+    definition: "{{ github_runner_arc_runner_reaper_resources | reverse | list }}"
   when: not (github_runner_arc_runner_reaper_enabled | bool)
   register: github_runner_arc_api_call
   until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
