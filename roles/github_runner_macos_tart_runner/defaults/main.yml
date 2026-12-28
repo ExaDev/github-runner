@@ -29,6 +29,8 @@ github_runner_macos_tart_runner_slots: 1
 # Admission limits apply only before a new VM starts. Zero disables that limit.
 github_runner_macos_tart_runner_min_free_disk_gib: "{{ 15 if github_runner_macos_tart_runner_guest_os == 'linux' else 40 }}"
 github_runner_macos_tart_runner_max_load_per_core: 3.0
+# "load" applies the load limit above; "idle_cpu" replaces it with measured idle cores for the VM's vCPUs, available memory for the VM, normal memory pressure and no swapping.
+github_runner_macos_tart_runner_admission: load
 github_runner_macos_tart_runner_cpu: 4
 github_runner_macos_tart_runner_memory_mb: 8192
 github_runner_macos_tart_runner_disk_gb: 80
