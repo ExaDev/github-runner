@@ -118,7 +118,8 @@ class RealRunTest(FilesInUseTest):
         self.on_host("node1", *WITH_LABELS)
         result = self.server(check=False, github_runner_cluster_compose_file_list=WITH_LABELS)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.compose_files("config-files.log"), [f"node1: {','.join(WITH_LABELS)}"])
+        # Read twice: by the turn's first check, and again under the fleet-regrade Lease it takes, since this recreate takes a running member away.
+        self.assertEqual(self.compose_files("config-files.log"), [f"node1: {','.join(WITH_LABELS)}"] * 2)
         self.assertEqual(self.compose_files("compose-files.log"), [f"node1: {','.join(WITH_LABELS)}"])
 
     def test_a_real_run_does_not_leave_a_file_out_that_is_missing_because_that_is_an_error(self) -> None:
