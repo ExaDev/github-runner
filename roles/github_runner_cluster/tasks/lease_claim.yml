@@ -1,6 +1,13 @@
 ---
 # Takes the fleet-regrade Lease, the one every step that takes a node away holds (fleet-regrade's core takes it to step a server down, the role controller for a voter swap), so that no two such steps overlap, in this run or any other. Refuses while another holds it, and when it cannot be read. Takes github_runner_cluster_lease_action (what the step does, in words that follow "Not" in a refusal), github_runner_cluster_lease_holder and github_runner_cluster_lease_seconds (how long the Lease lasts if it is never given back), and reaches the cluster through the API tasks/native/api.yml last chose. Publishes github_runner_cluster_lease_claimed, true once the Lease is written; the caller clears it before it decides whether to include this. A caller rechecks its guards after this, since what they read before it may have changed, and gives the Lease back with tasks/lease_release.yml. Under --check the Lease is read and a refusal fails as in a real run, and nothing is written.
 
+# Drawn once and kept for the host's whole run, so that a claim and its release name one holder and no other run's Lease reads as this one's.
+- name: Name this run, as the holder of the Lease
+  ansible.builtin.set_fact:
+    github_runner_cluster_lease_run: >-
+      {{ lookup('ansible.builtin.password', '/dev/null', length=20, chars=['ascii_lowercase', 'digits']) }}
+  when: github_runner_cluster_lease_run is not defined
+
 - name: Read the fleet-regrade Lease
   # A read that fails is recorded rather than failing here, so the refusal below says why. Bounded by github_runner_cluster_cluster_read_timeout, as the API call's --request-timeout.
   become: "{{ github_runner_cluster_native_api_become }}"
@@ -29,7 +36,9 @@
       {{ ('the fleet-regrade Lease is held by ' ~ github_runner_cluster_lease_claim.holder ~ ', which is taking a node away now')
          if github_runner_cluster_lease_claim.state == 'held'
          else ('the fleet-regrade Lease cannot be read (' ~ github_runner_cluster_lease_claim.problem ~ ')') }}.
-      Only one node is taken away at a time. Nothing was changed; run again once the Lease is free.
+      Only one node is taken away at a time. Nothing was changed. Each run holds the Lease as its own, so run again once its
+      holder has given it back or it has expired; only if that run is known to have stopped, delete it sooner with
+      `kubectl --namespace {{ github_runner_cluster_regrade_lease_namespace }} delete lease {{ github_runner_cluster_regrade_lease_name }}`.
   when: github_runner_cluster_lease_claim.verb | length == 0
 
 - name: Take the fleet-regrade Lease

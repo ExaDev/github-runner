@@ -167,7 +167,7 @@ class NativeServerTest(NativeRoleHarness):
         before = len(self.calls())
         result = self.run_three(laptop={"github_runner_cluster_node_taints": ["dedicated=ci:NoSchedule"]})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.in_order(self.calls()[before:], "kubectl lease server-turn/laptop", "kubectl get nodes", "systemctl restart k3s", "kubectl get node laptop", "kubectl lease released")
+        self.in_order(self.calls()[before:], "kubectl lease server-turn/laptop/", "kubectl get nodes", "systemctl restart k3s", "kubectl get node laptop", "kubectl lease released")
         self.assertEqual(self.lease_holder(), "")
 
     def test_a_server_turn_is_refused_while_another_holds_the_lease(self) -> None:
@@ -189,21 +189,21 @@ class NativeServerTest(NativeRoleHarness):
         before = len(self.calls())
         result = self.run_three(laptop={"github_runner_cluster_native_runner_wait_timeout": 1})
         self.assertNotEqual(result.returncode, 0)
-        self.in_order(self.calls()[before:], "kubectl lease server-turn/laptop", "kubectl cordon laptop", "kubectl uncordon laptop", "kubectl lease released")
+        self.in_order(self.calls()[before:], "kubectl lease server-turn/laptop/", "kubectl cordon laptop", "kubectl uncordon laptop", "kubectl lease released")
         self.assertEqual(self.lease_holder(), "")
 
     def test_a_demotion_holds_the_lease_until_the_agent_is_ready(self) -> None:
         before = len(self.calls())
         result = self.demote()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.in_order(self.calls()[before:], "kubectl lease server-turn/laptop", "kubectl cordon laptop", "kubectl annotate --overwrite node laptop", "systemctl enable --now k3s-agent", "kubectl uncordon laptop", "kubectl lease released")
+        self.in_order(self.calls()[before:], "kubectl lease server-turn/laptop/", "kubectl cordon laptop", "kubectl annotate --overwrite node laptop", "systemctl enable --now k3s-agent", "kubectl uncordon laptop", "kubectl lease released")
         self.assertEqual(self.lease_holder(), "")
 
     def test_a_demotion_that_stops_part_way_keeps_the_lease(self) -> None:
         (self.state / "member-stays").touch()
         result = self.demote_quickly()
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(self.lease_holder(), "server-turn/laptop")
+        self.assertRegex(self.lease_holder(), r"^server-turn/laptop/[a-z0-9]{20}$")
 
     def test_a_first_bootstrap_takes_no_lease(self) -> None:
         before = len(self.calls())

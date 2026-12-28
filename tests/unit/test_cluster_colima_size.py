@@ -662,6 +662,16 @@ class ColimaSizeRoleTest(unittest.TestCase):
         self.assertEqual(self.size("server1"), (2, 4, "Running"))
         self.assertEqual(self.lease()["spec"]["holderIdentity"], "server2")
 
+    def test_a_lease_another_run_of_the_same_resize_holds_is_refused(self) -> None:
+        # Each run holds it as its own, so a second run against this host cannot give it back while the first still has the VM down.
+        holder = "colima-resize/server1/anotherrunsownsuffix"
+        self.write("lease.json", json.dumps({"metadata": {"name": "fleet-regrade", "namespace": "kube-system", "resourceVersion": "3"}, "spec": {"holderIdentity": holder, "renewTime": "2999-01-01T00:00:00.000000Z", "leaseDurationSeconds": 900}}))
+        result = self.run_role(limit="server1", github_runner_cluster_colima_memory_gib=8)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"the fleet-regrade Lease is held by {holder}", result.stdout)
+        self.assertEqual(self.mutating(), [])
+        self.assertEqual(self.lease()["spec"]["holderIdentity"], holder)
+
     def test_another_server_that_is_not_ready_refuses_before_anything_changes(self) -> None:
         self.nodes("server3")
         result = self.run_role(limit="server1", github_runner_cluster_colima_memory_gib=8)
