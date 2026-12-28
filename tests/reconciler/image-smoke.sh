@@ -15,7 +15,7 @@ docker run --rm --entrypoint bash "$image" -c '
   op --version > /dev/null
   # ssh refuses to start for a uid with no passwd entry, which would fail every fetch with a deploy key.
   ssh -G github.com > /dev/null
-  test -x /app/reconcile.sh'
+  test -x /app/reconcile.sh && test -x /app/deploy-lock.sh'
 
 # The fleet repository the git stand-in "clones": an inventory with the host the pass runs as, and a playbook that fails unless it runs there locally, with the Kubernetes client importable by the interpreter the pass chose and the kubeconfig left empty.
 mkdir -p "$work/stand-ins" "$work/repository"
@@ -69,6 +69,7 @@ docker run --rm --read-only --tmpfs /tmp:exec \
   -e RECONCILE_REPOSITORY=git@github.com:example/fleet.git -e RECONCILE_BRANCH=main -e RECONCILE_PLAYBOOK=arc.yml \
   -e RECONCILE_LIMIT=arc-host -e RECONCILE_INVENTORY=inventory.yml -e RECONCILE_RESYNC_SECONDS=3600 -e RECONCILE_CHECK_MODE=false \
   -e RECONCILE_NAMESPACE=github-runner-platform -e RECONCILE_STATUS_CONFIGMAP=reconciler-status \
+  -e RECONCILE_LOCK_NAMESPACE=kube-system -e RECONCILE_LOCK_NAME=github-runner-arc-deploy \
   "$image"
 
 jq -e '.data["status.json"] | fromjson | .result == "succeeded" and .commit == "0123456789abcdef0123456789abcdef01234567"' "$work/state/patch.json" > /dev/null

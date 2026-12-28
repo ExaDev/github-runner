@@ -96,6 +96,10 @@ spec:
                       fieldPath: metadata.namespace
                 - name: RECONCILE_STATUS_CONFIGMAP
                   value: {{ github_runner_arc_reconciler_status_configmap | to_json }}
+                - name: RECONCILE_LOCK_NAMESPACE
+                  value: {{ github_runner_arc_deploy_lock_namespace | to_json }}
+                - name: RECONCILE_LOCK_NAME
+                  value: {{ github_runner_arc_deploy_lock_name | to_json }}
                 - name: RECONCILE_GIT_KEY_DIR
                   value: {{ git_dir | to_json }}
                 # The 1Password adapter's service-account route: op reads the token from the environment, with no desktop app and no prompt.
