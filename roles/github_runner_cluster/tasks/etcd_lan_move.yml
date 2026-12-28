@@ -125,6 +125,13 @@
         - name: Wait for the server's node to report Ready again
           ansible.builtin.include_tasks: server_ready.yml
 
+    - name: Give the fleet-regrade Lease back, now the server is as it was
+      # Reached only when nothing was changed or the move back ended with the node Ready: a move back that fails stops above and keeps the Lease.
+      ansible.builtin.include_tasks: lease_release.yml
+      vars:
+        github_runner_cluster_lease_holder: "{{ github_runner_cluster_server_lease_holder }}"
+      when: github_runner_cluster_lease_claimed | default(false) | bool
+
     - name: Fail the run, naming what went wrong
       ansible.builtin.fail:
         msg: >-

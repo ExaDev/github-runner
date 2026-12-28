@@ -207,8 +207,9 @@ class NativeServerTest(NativeRoleHarness):
 
     def test_a_first_bootstrap_takes_no_lease(self) -> None:
         before = len(self.calls())
-        result = self.run_role()
+        result = self.run_role(host_vars={"github_runner_cluster_bootstrap": True}, only_the_node=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("systemctl start k3s", self.calls()[before:])
         self.assertEqual([call for call in self.calls()[before:] if call.startswith("kubectl lease")], [])
 
     def test_a_check_run_reports_a_promotion_and_makes_none(self) -> None:
