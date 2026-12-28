@@ -345,7 +345,7 @@ class WiringTest(unittest.TestCase):
 
     def test_each_arc_phase_that_talks_to_the_cluster_starts_by_waiting_for_its_api(self) -> None:
         included = [task.get("ansible.builtin.include_tasks") for task in locked_steps()]
-        phases = ["check_existing_secrets.yml", "mint_app_pull_token.yml", "taint_nodes.yml", "label_nodes.yml", "install_priority_class.yml", "install_node_recovery.yml", "install_fleet_role.yml", "install_reconciler.yml", "install_platform.yml", "install_crds.yml", "install_controller.yml", "install_node_cache_pruner.yml", "install_registry_cache.yml", "install_org.yml", "remove_departed_scale_sets.yml", "record_deployed_state.yml"]
+        phases = ["check_existing_secrets.yml", "mint_app_pull_token.yml", "taint_nodes.yml", "label_nodes.yml", "install_priority_class.yml", "install_node_recovery.yml", "install_fleet_role.yml", "install_reconciler.yml", "install_platform.yml", "install_crds.yml", "install_controller.yml", "install_node_cache_pruner.yml", "install_registry_cache.yml", "install_org.yml", "remove_departed_scale_sets.yml", "record_deployed_state.yml", "publish_host_state.yml"]
         for phase in phases:
             with self.subTest(phase=phase):
                 self.assertEqual(included[included.index(phase) - 1], "wait_for_api.yml")

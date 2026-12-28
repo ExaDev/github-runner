@@ -61,7 +61,7 @@ def _kubeconfig(server: str, actuator: Mapping[str, str]) -> str:
 def cluster_desired_state(members: Iterable[str], hostvars: Mapping[str, Any], topology: Mapping[str, Any], settings: Mapping[str, Any], secrets: Mapping[str, Any], actuator: Mapping[str, str] | None = None) -> dict[str, Any]:
     """Return every host's desired state and secrets.
 
-    :param members: the cluster group's hosts, in inventory order. :param hostvars: Ansible's hostvars. :param topology: cluster_topology's result for members. :param settings: the settings the whole group shares, as the controller's host evaluates them, with mesh, api_port, role_controller, headscale_host, headscale_standby and collection_version among them. :param secrets: the values of the secret variables, keyed without their prefix; an unset one is empty. :param actuator: the role actuator's ServiceAccount name and its token Secret's base64 token and ca, required when settings' role_controller is true. :returns: ``errors``, naming hosts and variables and never a value, and ``hosts``, mapping each host (the members, then a Headscale server or standby host outside the group) to its ``node_name`` and ``data``, the keys of its Secret as plain text; ``hosts`` is empty when there are errors.
+    :param members: the cluster group's hosts, in inventory order. :param hostvars: Ansible's hostvars. :param topology: cluster_topology's result for members. :param settings: the settings the whole group shares, as the controller's host evaluates them, with mesh, api_port, role_controller, headscale_url, headscale_host, headscale_standby and collection_version among them. :param secrets: the values of the secret variables, keyed without their prefix; an unset one is empty. :param actuator: the role actuator's ServiceAccount name and its token Secret's base64 token and ca, required when settings' role_controller is true. :returns: ``errors``, naming hosts and variables and never a value, and ``hosts``, mapping each host (the members, then a Headscale server or standby host outside the group) to its ``node_name`` and ``data``, the keys of its Secret as plain text; ``hosts`` is empty when there are errors.
     """
     members = list(members)
     errors: list[str] = []
@@ -77,6 +77,11 @@ def cluster_desired_state(members: Iterable[str], hostvars: Mapping[str, Any], t
     for variable in ("k3s_token", join_key_variable):
         if not secrets.get(variable):
             errors.append(f"{PREFIX}{variable} is not set where the controller can read it, and every node needs it.")
+
+    if "standby" in parts.values():
+        for variable in ("headscale_api_key", "headscale_noise_private_key"):
+            if not secrets.get(variable):
+                errors.append(f"{PREFIX}{variable} is not set where the controller can read it, and the Headscale standby needs it.")
 
     hosts = members + [name for name in parts if name not in members]
     node_names: dict[str, str] = {}
@@ -129,6 +134,9 @@ def cluster_desired_state(members: Iterable[str], hostvars: Mapping[str, Any], t
             }
             shared = ("mesh", "datastore", "api_port", "network_policy_enforced", "etcd_heartbeat_interval", "etcd_election_timeout", "max_servers", "voters", "role_controller")
             state["cluster"] = {**{key: settings[key] for key in shared}, "bootstrap": topology["bootstrap"], "servers": [reference(member) for member in topology["servers"]]}
+            if mesh != "tailscale":
+                placement = {role: host for host, role in parts.items()}
+                state["cluster"]["headscale"] = {"url": settings["headscale_url"], "server": placement.get("server", ""), "standby": placement.get("standby", "")}
             state["api_candidates"] = [reference(member) for member in candidates]
             state["peers"] = [
                 {**reference(member), "host": member, "role": topology["hosts"][member]["role"], "eligible": topology["hosts"][member]["eligible"], "native": topology["hosts"][member]["native"],
