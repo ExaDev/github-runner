@@ -4,10 +4,10 @@
 # A VZ-backed VM can stop with no crash report while its process still runs, so Colima still counts it as running: the Docker socket then never answers and the node's containers die with it. tasks/runtime_wedged.yml deals with that, but only when the playbook runs, so a VM that wedges between runs stays down. This script applies the same evidence continuously: it acts only when every one of these holds, so a loaded host, a restarting daemon and a VM that is still booting are left alone.
 #
 # 1. `docker info` failed on WATCHDOG_FAILURES consecutive runs (the count is kept in the state directory, and any answer resets it);
-# 2. the profile's VM is running, read by colima_vm.pl (beside this script) from its Lima instance files, never through `colima list`, which hangs while the VM's Lima host agent does not answer although the VM runs; and all of these hold: a command in the guest (`colima ssh -- true`) fails within WATCHDOG_PROBE_TIMEOUT seconds; the VM's host agent (limactl hostagent, named by the pid file in the profile's Lima directory) has been running for more than WATCHDOG_BOOT_GRACE seconds, so a VM that was just restarted is never restarted again at once; and the Docker context the probe used points at this profile's socket, so a failing probe of another runtime never restarts this VM;
+# 2. the profile's VM is running, read by colima_vm.pl (beside this script) from its Lima instance files, never through `colima list`, which hangs while the VM's Lima host agent does not answer although the VM runs; and all of these hold: a command in the guest (`limactl shell --workdir / <instance> true`, which does not enter the host's mount) fails within WATCHDOG_PROBE_TIMEOUT seconds; the VM's host agent (limactl hostagent, named by the pid file in the profile's Lima directory) has been running for more than WATCHDOG_BOOT_GRACE seconds, so a VM that was just restarted is never restarted again at once; and the Docker context the probe used points at this profile's socket, so a failing probe of another runtime never restarts this VM;
 # 3. the restart log allows it: at most WATCHDOG_MAX_RESTARTS in the last hour, and the gap since the previous one is at least WATCHDOG_MIN_GAP seconds doubled for every further restart in that hour.
 #
-# A profile whose VM is stopped is left alone: the launchd job that starts it at boot or login owns that case, and a stop that the role's own resize or an operator made on purpose must not be undone from here. A restart is `colima stop` (then `colima stop --force` when that fails or times out) and colima-start.sh, which runs `colima start --activate=false` after ending a network bridge the stopped VM left behind, each bounded by run_bounded.pl; both scripts sit beside this one; those, and the guest probe, are the only colima calls, since they need the host agent and a reading does not. A restart stops every container on the host, which then come back with the VM (restart: unless-stopped). Every decision that is not "healthy" is one line on standard output, which launchd writes to the job's log.
+# A profile whose VM is stopped is left alone: the launchd job that starts it at boot or login owns that case, and a stop that the role's own resize or an operator made on purpose must not be undone from here. A restart is `colima stop` (then `colima stop --force` when that fails or times out) and colima-start.sh, which runs `colima start --activate=false` after ending a network bridge the stopped VM left behind, each bounded by run_bounded.pl; both scripts sit beside this one; those are the only colima calls, and they and the guest commands need the host agent where a reading does not. A restart stops every container on the host, which then come back with the VM (restart: unless-stopped). Every decision that is not "healthy" is one line on standard output, which launchd writes to the job's log.
 #
 # Settings come from the environment: WATCHDOG_PROFILE and WATCHDOG_STATE_DIR (required), COLIMA_HOME, DOCKER_CONTEXT, and the WATCHDOG_* numbers below, each with the default shown. Exit status: 0 healthy or nothing to do yet, 1 a restart was needed and refused or failed, 2 misuse, a supervisor that could not run or instance files that could not be read.
 set -u
@@ -228,9 +228,11 @@ status="$(printf '%s\n' "$vm" | sed -n 's/.*"status":"\([^"]*\)".*/\1/p')"
 
 case "$status" in
   Running)
-    bounded_run "$PROBE_TIMEOUT" colima ssh --profile "$WATCHDOG_PROFILE" -- true >/dev/null 2>&1
+    # Outside the mount (see guest), so that a hung mount never makes a working guest look wedged.
+    guest true >/dev/null 2>&1
     guest=$?
-    if supervisor_failed "$guest"; then
+    # Not supervisor_failed: 255 here is ssh failing to reach the guest, which is a guest that does not answer.
+    if [ "$guest" -eq 127 ]; then
       log "run_bounded.pl could not run a command in the guest (exit $guest); this says nothing about the VM"
       exit 2
     fi
