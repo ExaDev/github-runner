@@ -167,6 +167,62 @@ class FleetAlertTest(unittest.TestCase):
         self.alert(self.oom(60), **self.webhook_env())
         self.assertEqual([json.loads(call["body"])["event"] for call in self.writes()], ["oom_kill", "oom_kill"])
 
+    # Scheduled jobs that have not succeeded in time, each reported on its own and never as an outage.
+
+    JOB_MARKER = "<!-- github-runner-scheduled-job-alert:nightly-copy -->"
+
+    def scheduled(self, problem: str | None, since: int = 0, *, heartbeat_age: int = 0) -> dict[str, Any]:
+        entry = {"label": "nightly-copy", "last_success_at": stamp(9000), "problem": problem, "since": None if problem is None else stamp(since)}
+        return {**health(heartbeat_age=heartbeat_age), "scheduled_jobs": [entry]}
+
+    def test_an_overdue_job_opens_one_issue_of_its_own_and_sends_one_webhook(self) -> None:
+        document = self.scheduled("overdue", 10)
+        result = self.alert(document, **self.issue_env(), **self.webhook_env())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        webhook, issue = sorted(self.writes(), key=lambda call: call["url"] != WEBHOOK_URL)
+        body = json.loads(issue["body"])
+        self.assertIn("nightly-copy", body["title"])
+        self.assertIn(self.JOB_MARKER, body["body"])
+        self.assertNotIn(MARKER, body["body"])
+        self.assertIn(document["scheduled_jobs"][0]["last_success_at"], body["body"])
+        self.assertEqual(json.loads(webhook["body"])["event"], "scheduled_job_late")
+        self.log.unlink()
+        self.alert(document, [open_issue(7, self.JOB_MARKER)], **self.issue_env(), **self.webhook_env())
+        self.assertEqual(self.writes(), [])
+
+    def test_a_job_that_succeeds_again_closes_its_issue_and_sends_one_webhook(self) -> None:
+        self.alert(self.scheduled("overdue", 10), **self.webhook_env())
+        self.log.unlink()
+        for _ in range(2):
+            self.alert(self.scheduled(None), [open_issue(7, self.JOB_MARKER)], **self.webhook_env())
+        self.assertEqual([json.loads(call["body"])["event"] for call in self.writes()], ["scheduled_job_recovered"])
+        self.log.unlink()
+        self.alert(self.scheduled(None), [open_issue(7, self.JOB_MARKER)], **self.issue_env())
+        self.assertEqual([call["method"] for call in self.writes()], ["POST", "PATCH"])
+
+    def test_an_unreadable_job_is_announced_once_it_has_lasted_the_window(self) -> None:
+        self.alert(self.scheduled("unreadable", AFTER_SECONDS - 60), **self.issue_env())
+        self.assertEqual(self.writes(), [])
+        self.alert(self.scheduled("unreadable", AFTER_SECONDS + 1), **self.issue_env())
+        self.assertIn("could not be read", json.loads(self.writes()[0]["body"])["body"])
+
+    def test_a_job_unreadable_for_less_than_the_window_does_not_close_an_open_issue(self) -> None:
+        self.alert(self.scheduled("unreadable", 10), [open_issue(7, self.JOB_MARKER)], **self.issue_env())
+        self.assertEqual(self.writes(), [])
+
+    def test_a_stale_heartbeat_says_nothing_of_the_jobs(self) -> None:
+        for problem in ("overdue", None):
+            with self.subTest(problem):
+                self.log.unlink(missing_ok=True)
+                self.alert(self.scheduled(problem, 10, heartbeat_age=AFTER_SECONDS + 1), [open_issue(7, self.JOB_MARKER)], **self.issue_env())
+                [issue] = self.writes()
+                self.assertIn(MARKER, json.loads(issue["body"])["body"])
+
+    def test_every_issue_is_assigned_to_who_should_hear_of_it(self) -> None:
+        document = {**self.scheduled("overdue", 10), **{key: value for key, value in self.oom(60).items() if key == "oom_kills"}, "healthy": False, "reasons": ["x"], "unhealthy_since": stamp(AFTER_SECONDS * 2)}
+        self.alert(document, FLEET_ALERT_ISSUE_ASSIGNEES="example-user,other-user", **self.issue_env())
+        self.assertEqual([json.loads(call["body"])["assignees"] for call in self.writes()], [["example-user", "other-user"]] * 3)
+
     # What counts as an outage.
 
     def test_a_healthy_fleet_delivers_nothing(self) -> None:
@@ -367,6 +423,7 @@ class FleetAlertTest(unittest.TestCase):
             "FLEET_ALERT_AFTER_SECONDS": ("ten minutes", "whole number"),
             "FLEET_ALERT_ISSUE_REPO": ("not-a-repo", "owner/repo"),
             "FLEET_ALERT_WEBHOOK_URL": ("ftp://hooks.example.test", "http(s) URL"),
+            "FLEET_ALERT_ISSUE_ASSIGNEES": ("one two", "comma-separated"),
         }
         for name, (value, message) in cases.items():
             with self.subTest(name):
