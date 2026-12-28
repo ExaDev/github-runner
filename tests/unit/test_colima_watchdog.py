@@ -132,7 +132,7 @@ class Watchdog(unittest.TestCase):
         return self.run_watchdog(**overrides)
 
     def colima_calls(self) -> list[str]:
-        return [line for line in self.calls.read_text().splitlines() if not line.startswith("colima ssh")]
+        return self.calls.read_text().splitlines()
 
     def list_calls(self) -> list[str]:
         return [line for line in self.calls.read_text().splitlines() if line.startswith(("colima list", "colima status"))]
@@ -245,7 +245,7 @@ class WhenItActs(Watchdog):
         self.assertFalse((self.state / "failures").exists())
 
     def test_a_vm_whose_host_agent_hangs_is_read_from_its_instance_files(self) -> None:
-        # colima list and colima ssh both hang, as they do while the VM's Lima host agent does not answer, and the VM's process still runs: the profile is read as running from its instance files, and the guest probe, bounded, counts as a guest that does not answer.
+        # colima list hangs and the guest does not answer, as while the VM's Lima host agent does not, and the VM's process still runs: the profile is read as running from its instance files, and the guest probe, bounded, counts as a guest that does not answer.
         result = self.run_until_acting(STUB_GUEST="hang")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(self.colima_calls(), ["colima stop --profile node", "colima start --profile node --activate=false"])
@@ -408,8 +408,8 @@ class AStoppedProfile(Watchdog):
 
     def test_a_hold_written_while_the_guest_was_being_probed_counts(self) -> None:
         (self.instance / "vz.pid").write_text(f"{os.getpid()}\n")
-        colima = self.bin / "colima"
-        colima.write_text(COLIMA.replace('  ssh)', '  ssh) echo 99999999999 > "$WATCHDOG_STATE_DIR/stopped-until";'))
+        limactl = self.bin / "limactl"
+        limactl.write_text(LIMACTL.replace('  true)', '  true) echo 99999999999 > "$WATCHDOG_STATE_DIR/stopped-until";'))
         self.assertIn("stopped on purpose", self.run_until_acting().stdout)
         self.assertEqual(self.colima_calls(), [])
 
