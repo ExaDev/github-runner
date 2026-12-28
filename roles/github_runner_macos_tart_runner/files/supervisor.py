@@ -51,6 +51,13 @@ PRIVATE_RANGES = ("10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16"
 RUNNER_PROBE_MISSES = 3
 RUNNER_PROBE_SECONDS = 60
 TOKEN_REUSE_SECONDS = 1800
+# "load" admits a VM by the one-minute load average per core; "idle_cpu" by measured idle CPU and free memory, for a host whose load average counts many waiting threads while cores sit idle.
+ADMISSIONS = ("load", "idle_cpu")
+# The idle CPU gate reads this many consecutive intervals of this length, and every one must leave room, so one quiet moment admits nothing.
+IDLE_SAMPLES = 4
+IDLE_SAMPLE_SECONDS = 5
+# kern.memorystatus_vm_pressure_level: 1 is normal, 2 warning, 4 critical.
+NORMAL_MEMORY_PRESSURE = 1
 # Seconds to wait for a stopped VM's `tart run` process to exit before killing it.
 VM_EXIT_GRACE_SECONDS = 60
 
@@ -85,6 +92,7 @@ class Settings:
     min_free_disk_gib: int = 0
     max_load_per_core: float = 0
     guest_os: str = "macos"
+    admission: str = "load"
     softnet_block: tuple[str, ...] | list[str] = ()
 
     @property
@@ -113,7 +121,53 @@ def load_settings(path: Path) -> Settings:
         raise ValueError(f"a Linux guest must have every private range blocked; open: {sorted(open_ranges)}")
     if settings.min_free_disk_gib < 0 or not math.isfinite(settings.max_load_per_core) or settings.max_load_per_core < 0:
         raise ValueError("host admission limits must be finite and nonnegative")
+    if settings.admission not in ADMISSIONS:
+        raise ValueError(f"admission must be one of {list(ADMISSIONS)}, got {settings.admission!r}")
     return settings
+
+
+@dataclass(frozen=True)
+class HostSample:
+    """What the host had spare over one sampling window."""
+
+    min_idle_percent: float
+    available_bytes: int
+    pressure_level: int
+    swapouts: int
+
+
+def parse_idle_percents(top_output: str) -> list[float]:
+    """Return the idle percentage of each `CPU usage` line of `top -l`, leaving out the first, which averages since boot.
+
+    Raise ValueError when fewer than two such lines are present.
+    """
+    idle = [float(value) for value in re.findall(r"^CPU usage:.*?([0-9.]+)% idle", top_output, re.MULTILINE)]
+    if len(idle) < 2:
+        raise ValueError("top reported no CPU usage samples")
+    return idle[1:]
+
+
+def parse_vm_stat(output: str) -> tuple[int, int]:
+    """Return the bytes a new process could take (free, inactive and speculative pages) and the cumulative swapped-out pages.
+
+    Raise KeyError or AttributeError when `vm_stat` printed something else.
+    """
+    page_size = int(re.search(r"page size of (\d+) bytes", output).group(1))  # type: ignore[union-attr]
+    pages = {name: int(count) for name, count in re.findall(r'^"?([^:"\n]+)"?:\s+(\d+)\.', output, re.MULTILINE)}
+    return (pages["Pages free"] + pages["Pages inactive"] + pages["Pages speculative"]) * page_size, pages["Swapouts"]
+
+
+def _output(*argv: str) -> str:
+    return subprocess.run(argv, check=True, capture_output=True, text=True).stdout
+
+
+def sample_host() -> HostSample:
+    """Measure idle CPU, available memory, memory pressure and swapping over IDLE_SAMPLES intervals on macOS."""
+    _, swapouts_before = parse_vm_stat(_output("/usr/bin/vm_stat"))
+    idle = parse_idle_percents(_output("/usr/bin/top", "-l", str(IDLE_SAMPLES + 1), "-n", "0", "-s", str(IDLE_SAMPLE_SECONDS)))
+    available, swapouts_after = parse_vm_stat(_output("/usr/bin/vm_stat"))
+    level = int(_output("/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level"))
+    return HostSample(min(idle), available, level, swapouts_after - swapouts_before)
 
 
 class Tart:
@@ -300,11 +354,23 @@ class Supervisor:
             if free_gib < self.settings.min_free_disk_gib:
                 LOG.info("deferring new runner: %.1f GiB free, minimum %s GiB", free_gib, self.settings.min_free_disk_gib)
                 return False
+        if self.settings.admission == "idle_cpu":
+            return self._has_idle_headroom()
         if self.settings.max_load_per_core:
             load = os.getloadavg()[0] / (os.cpu_count() or 1)
             if load > self.settings.max_load_per_core:
                 LOG.info("deferring new runner: %.2f load per core, maximum %s", load, self.settings.max_load_per_core)
                 return False
+        return True
+
+    def _has_idle_headroom(self) -> bool:
+        """Admit when every sample left idle cores for the VM's vCPUs, its memory is available, pressure is normal and nothing was swapped out."""
+        sample = sample_host()
+        idle_cores = sample.min_idle_percent / 100 * (os.cpu_count() or 1)
+        needed = self.settings.memory_mb * 2**20
+        if idle_cores < self.settings.cpu or sample.available_bytes < needed or sample.pressure_level != NORMAL_MEMORY_PRESSURE or sample.swapouts > 0:
+            LOG.info("deferring new runner: %.1f idle cores (need %d), %.1f GiB available (need %.1f), memory pressure level %d, %d pages swapped out", idle_cores, self.settings.cpu, sample.available_bytes / 2**30, needed / 2**30, sample.pressure_level, sample.swapouts)
+            return False
         return True
 
     def _claim(self, name: str) -> bool:
