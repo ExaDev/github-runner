@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs what the reconciler's pod runs, from the image as built (reconciler/Dockerfile), with nothing that reaches a cluster or a repository: the tools the playbook needs on its control node are present (ansible-core with the Kubernetes Python client, helm, kubectl, git with ssh, openssl, jq and the 1Password CLI), and one real pass of scripts/reconcile.sh, on a read-only root filesystem as the pod has, fetches a repository through a git stand-in, installs its (empty) collection requirements and runs its playbook with the image's own Ansible as the configured inventory host over a local connection, then records success through a kubectl stand-in. Needs only Docker.
+# Runs what the reconciler's pod runs, from the image as built (reconciler/Dockerfile), with nothing that reaches a cluster or a repository: the tools the playbook needs on its control node are present (ansible-core with the Kubernetes Python client, helm with its diff plugin, kubectl, git with ssh, openssl, jq and the 1Password CLI), and one real pass of scripts/reconcile.sh, on a read-only root filesystem as the pod has, fetches a repository through a git stand-in, installs its (empty) collection requirements and runs its playbook with the image's own Ansible as the configured inventory host over a local connection, then records success through a kubectl stand-in. Needs only Docker.
 #
 # Usage: tests/reconciler/image-smoke.sh <image>   (the image must already be built)
 set -euo pipefail
@@ -15,7 +15,9 @@ docker run --rm --entrypoint bash "$image" -c '
   op --version > /dev/null
   # ssh refuses to start for a uid with no passwd entry, which would fail every fetch with a deploy key.
   ssh -G github.com > /dev/null
-  test -x /app/reconcile.sh && test -x /app/deploy-lock.sh'
+  test -x /app/reconcile.sh && test -x /app/deploy-lock.sh
+  # Without it every pass upgrades every Helm release, changed or not.
+  helm diff version > /dev/null'
 
 # The fleet repository the git stand-in "clones": an inventory with the host the pass runs as, and a playbook that fails unless it runs there locally, with the Kubernetes client importable by the interpreter the pass chose and the kubeconfig left empty.
 mkdir -p "$work/stand-ins" "$work/repository"
