@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import re
 import stat
 import subprocess
 import unittest
+from datetime import datetime, timezone
 
 import yaml
 from native_stand_ins import DOMAIN, ROLE, TAILSCALE_VERSION, NativeRoleHarness
@@ -146,6 +148,68 @@ class NativeServerTest(NativeRoleHarness):
         before = len(self.calls())
         self.assertEqual(self.run_three(laptop=taints).returncode, 0)
         self.assertEqual(self.unit_calls(before), [])
+
+    def lease_holder(self) -> str:
+        return str(json.loads((self.state / "fleet-regrade-lease").read_text())["spec"]["holderIdentity"])
+
+    def hold_lease(self, holder: str) -> None:
+        stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        (self.state / "fleet-regrade-lease").write_text(json.dumps({"metadata": {"name": "fleet-regrade", "namespace": "kube-system", "resourceVersion": "3"}, "spec": {"holderIdentity": holder, "renewTime": stamp, "leaseDurationSeconds": 3600}}))
+
+    def in_order(self, calls: list[str], *wanted: str) -> None:
+        """Each of the wanted prefixes is the start of a call, in this order."""
+        remaining = iter(calls)
+        for prefix in wanted:
+            self.assertTrue(any(call.startswith(prefix) for call in remaining), f"{prefix!r} is not in its place in {calls}")
+
+    def test_a_restart_holds_the_lease_from_before_its_last_check_until_the_node_is_ready(self) -> None:
+        self.assertEqual(self.run_three().returncode, 0)
+        before = len(self.calls())
+        result = self.run_three(laptop={"github_runner_cluster_node_taints": ["dedicated=ci:NoSchedule"]})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.in_order(self.calls()[before:], "kubectl lease server-turn/laptop", "kubectl get nodes", "systemctl restart k3s", "kubectl get node laptop", "kubectl lease released")
+        self.assertEqual(self.lease_holder(), "")
+
+    def test_a_server_turn_is_refused_while_another_holds_the_lease(self) -> None:
+        self.assertEqual(self.run_three().returncode, 0)
+        for holder in ("server2", "fleet-role"):
+            for check in (False, True):
+                with self.subTest(holder=holder, check=check):
+                    self.hold_lease(holder)
+                    before = len(self.calls())
+                    result = self.run_three(laptop={"github_runner_cluster_node_taints": ["dedicated=ci:NoSchedule"]}, check=check)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(holder, result.stdout)
+                    self.assertEqual(self.unit_calls(before), [])
+                    self.assertEqual(self.lease_holder(), holder)
+
+    def test_a_promotion_holds_the_lease_and_an_abandoned_drain_gives_it_back(self) -> None:
+        self.running_as("agent")
+        (self.state / "runner-pods").write_text("pod/runner-abc12\n")
+        before = len(self.calls())
+        result = self.run_three(laptop={"github_runner_cluster_native_runner_wait_timeout": 1})
+        self.assertNotEqual(result.returncode, 0)
+        self.in_order(self.calls()[before:], "kubectl lease server-turn/laptop", "kubectl cordon laptop", "kubectl uncordon laptop", "kubectl lease released")
+        self.assertEqual(self.lease_holder(), "")
+
+    def test_a_demotion_holds_the_lease_until_the_agent_is_ready(self) -> None:
+        before = len(self.calls())
+        result = self.demote()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.in_order(self.calls()[before:], "kubectl lease server-turn/laptop", "kubectl cordon laptop", "kubectl annotate --overwrite node laptop", "systemctl enable --now k3s-agent", "kubectl uncordon laptop", "kubectl lease released")
+        self.assertEqual(self.lease_holder(), "")
+
+    def test_a_demotion_that_stops_part_way_keeps_the_lease(self) -> None:
+        (self.state / "member-stays").touch()
+        result = self.demote_quickly()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.lease_holder(), "server-turn/laptop")
+
+    def test_a_first_bootstrap_takes_no_lease(self) -> None:
+        before = len(self.calls())
+        result = self.run_role()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([call for call in self.calls()[before:] if call.startswith("kubectl lease")], [])
 
     def test_a_check_run_reports_a_promotion_and_makes_none(self) -> None:
         self.assertEqual(self.run_three(laptop={"github_runner_cluster_node_role": "agent"}).returncode, 0)

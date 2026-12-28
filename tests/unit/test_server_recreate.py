@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import itertools
+import json
 import re
 import shutil
 import subprocess
@@ -492,7 +493,7 @@ class StartServersTest(RoleTestCase):
             self.assertIn(f"Compose would recreate node{n}-k3s on node{n}", result.stdout)
             self.assertEqual(recap(result.stdout, f"node{n}")["changed"], 1)
         self.assertEqual([call for call in self.calls() if call.startswith("module up") and "check=False" in call], [])
-        self.assertEqual([call for call in self.calls() if " kubectl get lease " in call], [])
+        self.assertEqual([call for call in self.calls() if " kubectl get lease --namespace kube-node-lease " in call or call.startswith("lease ")], [])
         self.assertEqual((self.stub / "cluster.nodes").read_text().split(), ["node1", "True", "node2", "True", "node3", "True"])
 
     def test_check_mode_on_a_first_run_reports_the_start_it_cannot_ask_compose_about(self) -> None:
@@ -522,6 +523,112 @@ class StartServersTest(RoleTestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("fatal: [node1]", result.stdout)
         self.assertIn("server node2 is not Ready", result.stdout)
+
+
+class ServerTurnLeaseTest(RoleTestCase):
+    """A turn that recreates a running server other servers are registered with holds the fleet-regrade Lease from before its last check until the node is Ready again, so that no other run takes a second etcd member away meanwhile."""
+
+    def turn(self, *extra: str, check: bool = False, limit: str | None = "node1", servers: tuple[str, ...] = ("node1", "node2", "node3"), **hostvars: Any) -> subprocess.CompletedProcess[str]:
+        hosts, group_vars = self.hosts(servers, **hostvars)
+        return self.run_tasks("start_servers", hosts, group_vars, *extra, check=check, limit=limit)
+
+    def drifted(self, *old: str) -> None:
+        for name in ("node1", "node2", "node3"):
+            self.container(f"{name}-k3s", config_hash=HASH_OLD if name in (old or ("node1",)) else HASH_NEW)
+            self.rendered(name, HASH_NEW)
+        self.nodes(node1="True", node2="True", node3="True")
+
+    def held_by(self, holder: str, seconds: int = 3600) -> None:
+        stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        self.write("fleet-regrade.lease", text=json.dumps({"metadata": {"name": "fleet-regrade", "namespace": "kube-system", "resourceVersion": "3"}, "spec": {"holderIdentity": holder, "renewTime": stamp, "leaseDurationSeconds": seconds}}))
+
+    def holder(self) -> str:
+        return str(json.loads((self.stub / "fleet-regrade.lease").read_text())["spec"]["holderIdentity"])
+
+    def steps(self) -> list[str]:
+        """What a turn did that bears on the Lease, in order: taking and giving back, reading the other servers, starting the server and waiting for it."""
+        found = []
+        for call in self.calls():
+            if call.startswith("lease "):
+                found.append(call)
+            elif "kubectl get nodes" in call:
+                found.append("check")
+            elif call.startswith("module up"):
+                found.append("up")
+            elif "get lease --namespace kube-node-lease" in call and found[-1] != "wait":
+                found.append("wait")
+        return found
+
+    def test_the_lease_is_held_from_before_the_last_check_until_the_node_is_ready(self) -> None:
+        self.drifted()
+        result = self.turn()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.steps(), ["check", "lease server-turn/node1", "check", "up", "wait", "lease released"])
+
+    def test_a_server_is_not_recreated_while_another_step_or_a_voter_swap_holds_the_lease(self) -> None:
+        for holder in ("node2", "fleet-role", "colima-resize/node3"):
+            for check in (False, True):
+                with self.subTest(holder=holder, check=check):
+                    self.drifted()
+                    self.held_by(holder)
+                    result = self.turn(check=check)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"the fleet-regrade Lease is held by {holder}", " ".join(result.stdout.split()))
+                    self.assertEqual([call for call in self.calls() if call.startswith(("module up", "lease "))], [])
+                    self.assertEqual(self.holder(), holder)
+
+    def test_what_changed_before_the_lease_was_taken_is_seen_and_the_lease_given_back(self) -> None:
+        self.drifted()
+        self.write("nodes-after-claim", text="node1 True\nnode2 False\nnode3 True\n")
+        result = self.turn()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("server node2 is not Ready", result.stdout)
+        self.assertEqual([call for call in self.calls() if call.startswith("module up")], [])
+        self.assertEqual(self.holder(), "")
+
+    def test_a_server_that_does_not_come_back_keeps_the_lease(self) -> None:
+        self.drifted()
+        self.write("never-ready-node1", text="")
+        result = self.turn(github_runner_cluster_server_ready_timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.holder(), "server-turn/node1")
+
+    def test_a_rerun_takes_back_the_lease_its_own_node_left(self) -> None:
+        self.drifted()
+        self.held_by("server-turn/node1")
+        result = self.turn()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.holder(), "")
+
+    def test_each_servers_turn_gives_the_lease_back_before_the_next_takes_it(self) -> None:
+        self.drifted("node1", "node2", "node3")
+        result = self.turn(limit=None)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        writes = [call for call in self.calls() if call.startswith("lease ")]
+        self.assertEqual(writes[1::2], ["lease released"] * 3)
+        self.assertCountEqual(writes[0::2], [f"lease server-turn/node{n}" for n in (1, 2, 3)])
+
+    def test_no_lease_is_taken_when_no_member_is_taken_away(self) -> None:
+        # A first start, a single server, a bootstrap server nothing has joined, an unchanged configuration and a dry run.
+        for case in ("first start", "single server", "nothing joined", "unchanged", "check mode"):
+            with self.subTest(case=case):
+                self.setUp()
+                self.drifted()
+                servers: tuple[str, ...] = ("node1", "node2", "node3")
+                if case == "first start":
+                    shutil.rmtree(self.stub / "containers")
+                    (self.stub / "cluster.nodes").unlink()
+                elif case == "single server":
+                    servers = ("node1",)
+                    self.write("containers", "node1-k3s.kubectl-fails", text="")
+                elif case == "nothing joined":
+                    self.nodes(node1="True")
+                elif case == "unchanged":
+                    self.container("node1-k3s", config_hash=HASH_NEW)
+                result = self.turn(servers=servers, check=case == "check mode", github_runner_cluster_server_ready_timeout=10)
+                if case != "single server":
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual([call for call in self.calls() if call.startswith("lease ")], [])
 
 
 @unittest.skipUnless(has_compose(), "docker compose is not installed")
@@ -560,10 +667,10 @@ class TaskStructureTest(unittest.TestCase):
     def test_a_turn_checks_before_it_starts_and_waits_only_afterwards(self) -> None:
         tasks = role_tasks("start_server.yml")
         order = [task.get("ansible.builtin.include_tasks") or next(key for key in task if key.startswith(("community.docker", "ansible.builtin."))) for task in tasks]
-        self.assertEqual(order, ["server_recreate_check.yml", "ansible.builtin.stat", "ansible.builtin.debug", "server_compose_up.yml", "server_ready.yml", "etcd_lan_move.yml"])
+        self.assertEqual(order, ["server_recreate_check.yml", "ansible.builtin.stat", "ansible.builtin.debug", "ansible.builtin.set_fact", "server_lease.yml", "server_compose_up.yml", "server_ready.yml", "etcd_lan_move.yml", "lease_release.yml"])
         (start,) = role_tasks("server_compose_up.yml")
         self.assertEqual(start["community.docker.docker_compose_v2"]["profiles"], ["server"])
-        self.assertIn("not ansible_check_mode", tasks[4]["when"])
+        self.assertIn("not ansible_check_mode", tasks[6]["when"])
 
     def test_the_turns_loop_over_the_servers_in_the_play_and_run_for_one_host_each(self) -> None:
         (task,) = role_tasks("start_servers.yml")
@@ -576,7 +683,7 @@ class TaskStructureTest(unittest.TestCase):
 
     def test_every_step_that_takes_a_server_s_etcd_member_away_checks_the_other_servers_have_settled(self) -> None:
         # One guard (tasks/servers_settled.yml, one filter) for every such step, so none can be given a copy that drifts.
-        for name in ("server_recreate_check.yml", "restart_guard.yml", "native/server_turn.yml", "native/demote.yml"):
+        for name in ("server_recreate_check.yml", "restart_guard.yml", "native/turn_guard.yml", "native/demote_guard.yml"):
             with self.subTest(name=name):
                 self.assertIn("servers_settled.yml", [task.get("ansible.builtin.include_tasks") for task in flatten(role_tasks(name))])
         (refusal,) = [task for task in role_tasks("servers_settled.yml") if "ansible.builtin.fail" in task and "cluster_unsettled_servers" in str(task)]

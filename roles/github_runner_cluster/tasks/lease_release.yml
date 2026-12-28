@@ -1,0 +1,34 @@
+---
+# Gives the fleet-regrade Lease back if github_runner_cluster_lease_holder still holds it (tasks/lease_claim.yml took it), through the API tasks/native/api.yml last chose. A Lease that cannot be read now (the API did not come back) is left to expire.
+
+- name: Read the Lease again, to give it back
+  become: "{{ github_runner_cluster_native_api_become }}"
+  ansible.builtin.command:
+    argv: >-
+      {{ github_runner_cluster_native_api_argv + ['get', 'lease', github_runner_cluster_regrade_lease_name, '--namespace', github_runner_cluster_regrade_lease_namespace,
+         '--output', 'json', '--request-timeout=' ~ github_runner_cluster_cluster_read_timeout ~ 's'] }}
+  environment: "{{ github_runner_cluster_native_api_environment }}"
+  delegate_to: "{{ github_runner_cluster_native_api_host }}"
+  register: github_runner_cluster_lease_held
+  changed_when: false
+  failed_when: false
+
+- name: Give the Lease back, if this step still holds it
+  vars:
+    github_runner_cluster_lease_returned: >-
+      {{ github_runner_cluster_lease_held | exadev.github_runner.cluster_lease_release(github_runner_cluster_lease_holder) }}
+  become: "{{ github_runner_cluster_native_api_become }}"
+  ansible.builtin.command:
+    argv: >-
+      {{ ((github_runner_cluster_native_api_argv[:2] + ['--interactive'] + github_runner_cluster_native_api_argv[2:])
+          if github_runner_cluster_native_api_argv[0] == 'docker' else github_runner_cluster_native_api_argv)
+         + [github_runner_cluster_lease_returned.verb, '-f', '-'] }}
+    stdin: "{{ github_runner_cluster_lease_returned.manifest | to_json }}"
+  environment: "{{ github_runner_cluster_native_api_environment }}"
+  delegate_to: "{{ github_runner_cluster_native_api_host }}"
+  changed_when: true
+  when: github_runner_cluster_lease_returned.verb | length > 0
+
+- name: Note that the Lease is no longer held
+  ansible.builtin.set_fact:
+    github_runner_cluster_lease_claimed: false

@@ -138,6 +138,19 @@ def cluster_native_voter_blockers(read: Any, node_name: Any, min_others: Any = 0
     return problems
 
 
+def cluster_native_other_voters(read: Any, node_name: Any) -> list[str]:
+    """Name every etcd voter the cluster lists besides this host's node.
+
+    :param read: the result of ``kubectl get nodes`` as cluster_native_voter_blockers takes it, or a skipped result. :param node_name: this host's node name, which is left out. :returns: the other voters' node names; none when the read was skipped or failed (cluster_native_voter_blockers refuses a failed one).
+    """
+    if not isinstance(read, dict):
+        raise AnsibleFilterError(f"{read!r} is not a task result.")
+    if read.get("rc") != 0:
+        return []
+    lines = [[field.strip() for field in line.split(",")] for line in str(read.get("stdout", "")).splitlines()]
+    return [fields[0] for fields in lines if len(fields) == 3 and fields[0] != str(node_name) and fields[2] == "true"]
+
+
 class FilterModule:
     """Registers the native node's filters with Ansible."""
 
@@ -150,4 +163,5 @@ class FilterModule:
             "cluster_native_tailnet_login": cluster_native_tailnet_login,
             "cluster_native_cluster_init": cluster_native_cluster_init,
             "cluster_native_voter_blockers": cluster_native_voter_blockers,
+            "cluster_native_other_voters": cluster_native_other_voters,
         }

@@ -1,0 +1,43 @@
+---
+# The guards of a native server's turn (server_turn.yml), included once before anything is decided and again wherever what they read may have changed: under the fleet-regrade Lease (turn_lease.yml), and after a promotion's drain. Only reads, under --check too; a refusal changes nothing.
+
+- name: Read which nodes are etcd voters and whether each is Ready
+  # A voter is a node with k3s's etcd role label, which k3s puts on every server whose etcd is a member. Comma-separated, since either of the last two fields can be empty.
+  become: "{{ github_runner_cluster_native_api_become }}"
+  ansible.builtin.command:
+    argv: >-
+      {{ github_runner_cluster_native_api_argv + ['get', 'nodes', '--request-timeout=' ~ github_runner_cluster_cluster_read_timeout ~ 's', '-o',
+         'jsonpath={range .items[*]}{.metadata.name}{","}{.status.conditions[?(@.type=="Ready")].status}{","}{.metadata.labels.node-role\.kubernetes\.io/etcd}{"\n"}{end}'] }}
+  environment: "{{ github_runner_cluster_native_api_environment }}"
+  # Ansible resolves delegate_to before it evaluates when, so a task that is skipped because there is no other server still needs a host here.
+  delegate_to: "{{ github_runner_cluster_native_api_host if github_runner_cluster_native_api_host | length > 0 else inventory_hostname }}"
+  register: github_runner_cluster_native_voters
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  timeout: "{{ github_runner_cluster_cluster_read_timeout | int }}"
+  when:
+    - github_runner_cluster_native_turn in ['promote', 'restart'] or (github_runner_cluster_native_turn == 'first start' and not github_runner_cluster_native_cluster_init | bool)
+    - github_runner_cluster_native_api_host | length > 0
+
+- name: Refuse while another etcd voter is not Ready
+  vars:
+    github_runner_cluster_native_voter_problems: >-
+      {{ github_runner_cluster_native_voters | exadev.github_runner.cluster_native_voter_blockers(github_runner_cluster_effective_node_name) }}
+  ansible.builtin.fail:
+    msg: >-
+      Not going ahead with the {{ github_runner_cluster_native_turn }} of {{ github_runner_cluster_native_server_service }} on {{ inventory_hostname }}:
+      {{ github_runner_cluster_native_voter_problems | join('; ') }}. A native server is restarted, started for the first time beside a
+      cluster, or promoted from an agent only while every other voter is Ready, so that the cluster keeps its quorum and a learner is only
+      added beside a healthy membership. Bring the other voters back and run again. Nothing was changed.
+  when:
+    - github_runner_cluster_native_voters is not skipped
+    - github_runner_cluster_native_voter_problems | length > 0
+
+- name: Refuse to restart this server while another server's k3s has only just started
+  # Only a restart takes this server's etcd member away; a promotion adds a learner and a start or first start brings a member back. Ready, checked above, lags a restart, so a server that is restarting over and over can pass it.
+  ansible.builtin.include_tasks: servers_settled.yml
+  vars:
+    github_runner_cluster_settled_action: >-
+      restarting {{ github_runner_cluster_native_server_service }} on {{ inventory_hostname }}
+  when: github_runner_cluster_native_turn == 'restart'

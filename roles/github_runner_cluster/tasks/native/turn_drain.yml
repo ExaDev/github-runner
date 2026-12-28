@@ -1,0 +1,32 @@
+---
+# Empties this host's node under the fleet-regrade Lease, for a promotion or a demotion (server_turn.yml, demote.yml), and runs the step's guards again once it is empty, since a voter may have gone away while its pods finished. Nothing of the server has been touched by then, so a failure gives the Lease back; drain.yml has already uncordoned a node it could not empty.
+
+- name: Empty the node, then check the cluster again
+  block:
+    - name: Empty the node
+      ansible.builtin.include_tasks: native/drain.yml
+
+    - name: Check again, now the node is empty
+      ansible.builtin.include_tasks: "{{ github_runner_cluster_lease_guard_tasks }}"
+  rescue:
+    - name: Keep why the step stopped
+      ansible.builtin.set_fact:
+        github_runner_cluster_lease_refusal: "{{ ansible_failed_result.msg }}"
+
+    - name: Let the node run workloads again
+      become: "{{ github_runner_cluster_native_api_become }}"
+      ansible.builtin.command:
+        argv: "{{ github_runner_cluster_native_api_argv + ['uncordon', github_runner_cluster_effective_node_name] }}"
+      environment: "{{ github_runner_cluster_native_api_environment }}"
+      delegate_to: "{{ github_runner_cluster_native_api_host }}"
+      changed_when: true
+
+    - name: Give the Lease back, since the server was not touched
+      ansible.builtin.include_tasks: lease_release.yml
+      vars:
+        github_runner_cluster_lease_holder: "{{ github_runner_cluster_server_lease_holder }}"
+      when: github_runner_cluster_lease_claimed | bool
+
+    - name: Fail, saying why
+      ansible.builtin.fail:
+        msg: "{{ github_runner_cluster_lease_refusal }}"
