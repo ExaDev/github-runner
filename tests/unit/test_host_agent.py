@@ -138,7 +138,7 @@ class Evaluation(unittest.TestCase):
 
     def test_what_the_install_places_is_enough_to_evaluate(self) -> None:
         placed = self.work / "collections" / "ansible_collections" / "exadev" / "github_runner"
-        tasks = list(flatten(yaml.safe_load((TASKS / "host_agent.yml").read_text())))
+        tasks = list(flatten(yaml.safe_load((TASKS / "host_agent_install.yml").read_text())))
         [place] = [task for task in tasks if task.get("name") == "Place this release's cluster role, plugins and report playbook"]
         for item in place["loop"]:
             source, destination = ROLE / item["src"], placed / item["dest"]
@@ -322,7 +322,7 @@ class PerHostPathTest(unittest.TestCase):
 
 class InstallTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.tasks = list(flatten(yaml.safe_load((TASKS / "host_agent.yml").read_text())))
+        self.tasks = [task for name in ("host_agent.yml", "host_agent_install.yml") for task in flatten(yaml.safe_load((TASKS / name).read_text()))]
 
     def test_it_is_off_by_default(self) -> None:
         self.assertIs(DEFAULTS["github_runner_cluster_host_agent"], False)
@@ -337,6 +337,13 @@ class InstallTest(unittest.TestCase):
             if "token" in str(task.get("register", "")) or "stdin" in task.get("ansible.builtin.command", {}):
                 if "secret" in str(task.get("register", "")):
                     self.assertIs(task.get("no_log"), True, task["name"])
+
+    def test_an_agent_that_is_off_templates_no_delegation(self) -> None:
+        # Ansible templates delegate_to even for a task its condition skips, and the server it names is only worked out while installing. So the delegating tasks are in a file of their own, included only when the agent is on.
+        own = list(flatten(yaml.safe_load((TASKS / "host_agent.yml").read_text())))
+        self.assertEqual([task["name"] for task in own if "delegate_to" in task], [])
+        [install] = [task for task in own if task.get("ansible.builtin.include_tasks") == "host_agent_install.yml"]
+        self.assertEqual(install["when"], "github_runner_cluster_host_agent | bool")
 
     def test_every_docker_branch_of_the_role_installs_or_removes_it(self) -> None:
         main = yaml.safe_load((TASKS / "main.yml").read_text())
