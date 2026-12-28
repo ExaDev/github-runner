@@ -42,7 +42,7 @@ COLIMA = """#!/bin/sh
 echo "colima $*" >> "$STUB_CALLS"
 case "$1" in
   list) exec sleep 30 ;;
-  ssh) [ "${STUB_GUEST:-1}" = hang ] && exec sleep 30; exit "${STUB_GUEST:-1}" ;;
+  ssh) exec sleep 30 ;;
   stop) "$STUB_PYTHON" "$STUB_CONTEXT_STORE" stop colima-node; case "$*" in *--force*) [ "${STUB_FORCE:-}" = hang ] && exec sleep 30; exit 0 ;; *) exit "${STUB_STOP:-0}" ;; esac ;;
   start) [ "${STUB_START:-0}" = 0 ] || exit "$STUB_START"; "$STUB_PYTHON" "$STUB_CONTEXT_STORE" start colima-node ;;
 esac
@@ -52,6 +52,7 @@ LIMACTL = """#!/bin/sh
 echo "LIMA_HOME=$LIMA_HOME $*" >> "$STUB_LIMACTL_CALLS"
 shift 4
 case "$1" in
+  true) [ "${STUB_GUEST:-1}" = hang ] && exec sleep 30; exit "${STUB_GUEST:-1}" ;;
   awk) [ "${STUB_GUEST_ENTRY:-}" = hang ] && exec sleep 30; exec /usr/bin/awk "$2" "$3" "$4" "$STUB_MOUNTS" ;;
   flock) [ "${STUB_MOUNT_READ:-0}" = hang ] && exec sleep 30; exit "${STUB_MOUNT_READ:-0}" ;;
 esac
@@ -293,6 +294,12 @@ class WhenItLeavesTheVmAlone(Watchdog):
     def test_a_guest_that_answers(self) -> None:
         self.assert_left_alone(self.run_until_acting(STUB_GUEST="0"), "a command in the guest works")
 
+    def test_a_hung_mount_does_not_make_a_working_guest_look_wedged(self) -> None:
+        # colima ssh enters the mount and would hang; the probe stays outside it.
+        self.assert_left_alone(self.run_until_acting(STUB_GUEST="0"), "a command in the guest works")
+        self.assertNotIn("colima ssh", self.calls.read_text())
+        self.assertIn("shell --workdir / colima-node true", self.limactl.read_text())
+
     def test_a_host_agent_younger_than_the_boot_grace(self) -> None:
         self.assert_left_alone(self.run_until_acting(STUB_PS="05:00 /opt/homebrew/bin/limactl hostagent --pidfile ha.pid"), "300 seconds")
 
@@ -322,6 +329,12 @@ class WhenItLeavesTheVmAlone(Watchdog):
         result = self.run_until_acting(STUB_PS="2-03:04:05 /opt/homebrew/bin/limactl hostagent --pidfile ha.pid")
         self.assertIn("183845 seconds", result.stdout)
         self.assertEqual(len(self.colima_calls()), 2)
+
+
+class AGuestThatDoesNotAnswer(Watchdog):
+    def test_ssh_failing_to_reach_it_counts_as_not_answering(self) -> None:
+        result = self.run_until_acting(STUB_GUEST="255")
+        self.assertIn("restarting", result.stdout)
 
 
 class AStoppedProfile(Watchdog):
