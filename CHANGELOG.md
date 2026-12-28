@@ -1,3 +1,9 @@
+## [4.16.3](https://github.com/ExaDev/github-runner/compare/v4.16.2...v4.16.3) (2026-12-28)
+
+### Bug Fixes
+
+* **reconciler:** stop upgrading unchanged releases on every pass ([1a8bd85](https://github.com/ExaDev/github-runner/commit/1a8bd851680acd59a788f05a5834f2a008d0287f)), closes [ExaDev/github-runner#434](https://github.com/ExaDev/github-runner/issues/434)
+
 ## [4.16.2](https://github.com/ExaDev/github-runner/compare/v4.16.1...v4.16.2) (2026-12-28)
 
 ### Bug Fixes
