@@ -55,6 +55,7 @@ ARC's `gha-runner-scale-set` on a k3s cluster (embedded-etcd HA across three `se
 - [Node recovery](docs/node-recovery.md): what happens when a node's host stops, pruning, the recovery image.
 - [Role controller and voter swap](docs/role-controller.md): the probe, fitness rules, regrading, the swap procedure and its status.
 - [In-cluster reconciler](docs/reconciler.md): deploying the ARC half from inside the cluster on a merge to the fleet's repository, off by default.
+- [Host desired state](docs/desired-state.md): the per-host Secrets a reconciler pass publishes for a later host agent, off by default.
 
 ## Conventions
 
@@ -98,7 +99,7 @@ Each entry is a trap with a diagnosis and fix in [docs/non-obvious-behaviour.md]
 
 ## References
 
-Further detail lives in `docs/`: [ansible.md](docs/ansible.md) (roles, server election, profiles, host prerequisites, Unraid, capabilities, registry cache), [build-and-test.md](docs/build-and-test.md) (builds, smoke tests, canaries, lint), [releases.md](docs/releases.md) (release steps and the deploy key), [architecture.md](docs/architecture.md) (design and Tailscale), [heartbeat.md](docs/heartbeat.md) (health gist and alerts), [autoscaler.md](docs/autoscaler.md), [node-recovery.md](docs/node-recovery.md), [role-controller.md](docs/role-controller.md) (voter regrading and swap), [reconciler.md](docs/reconciler.md) (the in-cluster deploy), [non-obvious-behaviour.md](docs/non-obvious-behaviour.md) (read when a cluster, mesh or etcd symptom is odd). Each role also has its own README under `roles/`.
+Further detail lives in `docs/`: [ansible.md](docs/ansible.md) (roles, server election, profiles, host prerequisites, Unraid, capabilities, registry cache), [build-and-test.md](docs/build-and-test.md) (builds, smoke tests, canaries, lint), [releases.md](docs/releases.md) (release steps and the deploy key), [architecture.md](docs/architecture.md) (design and Tailscale), [heartbeat.md](docs/heartbeat.md) (health gist and alerts), [autoscaler.md](docs/autoscaler.md), [node-recovery.md](docs/node-recovery.md), [role-controller.md](docs/role-controller.md) (voter regrading and swap), [reconciler.md](docs/reconciler.md) (the in-cluster deploy), [desired-state.md](docs/desired-state.md) (the per-host state and secrets it publishes), [non-obvious-behaviour.md](docs/non-obvious-behaviour.md) (read when a cluster, mesh or etcd symptom is odd). Each role also has its own README under `roles/`.
 
 - [`ExaDev/runner-fallback-action`](https://github.com/ExaDev/runner-fallback-action) — reads the heartbeat gist; its `docs/spec.md` documents the routing algorithm.
 - [`actions/actions-runner-controller`](https://github.com/actions/actions-runner-controller) — upstream ARC project.

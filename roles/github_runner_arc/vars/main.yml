@@ -95,11 +95,12 @@ github_runner_arc_scale_set_release_annotation: github-runner.exadev/scale-set-r
 # The chart every scale-set release is installed from, as `helm list` names it before the version. A departed namespace holding a release of any other chart, the controller's among them, is refused.
 github_runner_arc_scale_set_chart_name: gha-runner-scale-set
 
-# Namespaces the departed scale-set removal never touches, even carrying the marker: Kubernetes' own, and those the role installs its controller, platform and registry cache into.
+# Namespaces the departed scale-set removal never touches, even carrying the marker: Kubernetes' own, and those the role installs its controller, platform, registry cache and host state into.
 github_runner_arc_scale_set_protected_namespaces: >-
   {{
     ['default', 'kube-system', 'kube-public', 'kube-node-lease',
-     github_runner_arc_controller_namespace, github_runner_arc_platform_namespace, github_runner_arc_registry_cache_namespace]
+     github_runner_arc_controller_namespace, github_runner_arc_platform_namespace, github_runner_arc_registry_cache_namespace,
+     github_runner_arc_host_state_namespace]
   }}
 
 # The nodeSelector of the platform's control Deployments (heartbeat, autoscaler, node recovery and the role controller): the eligibility label the controller, listeners and runner pods are restricted to, or none while github_runner_arc_node_label_key is empty. A node outside it may be one that comes and goes or runs from storage that fails while the kubelet still reports it Ready, where a Deployment's pod is scheduled and never starts.
