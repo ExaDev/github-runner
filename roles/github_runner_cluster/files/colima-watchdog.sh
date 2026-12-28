@@ -215,6 +215,8 @@ check_home_mount() {
   # ls -f lists the directory itself, which a cached stat of it would not.
   guest flock -n -E "$MOUNT_LOCK_HELD" "$MOUNT_LOCK" ls -f -- "$HOME" >/dev/null 2>&1
   status=$?
+  # 255 is ssh's own failure, which says nothing of the mount.
+  [ "$status" -ne 255 ] || return 0
   [ -f "$mount_file" ] && count="$(cat "$mount_file")"
   is_number "$count" || count=0
   if [ "$status" -eq 0 ]; then

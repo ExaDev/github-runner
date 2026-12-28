@@ -617,6 +617,11 @@ class TheMountedHome(Watchdog):
         self.assertEqual((result.returncode, result.stdout), (0, ""))
         self.assertNotIn("flock", self.limactl.read_text())
 
+    def test_a_connection_that_drops_says_nothing_of_the_mount(self) -> None:
+        results = [self.check(STUB_MOUNT_READ="255") for _ in range(3)]
+        self.assertEqual([(result.returncode, result.stdout) for result in results], [(0, "")] * 3)
+        self.assertFalse((self.state / "mount-failures").exists())
+
     def test_a_stopped_vm_is_not_entered(self) -> None:
         (self.instance / "vz.pid").write_text(f"{DEAD_PID}\n")
         self.check()
