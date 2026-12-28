@@ -1,0 +1,54 @@
+---
+# Composes every cluster host's desired state and secrets (plugins/filter/desired_state.py, docs/desired-state.md) as the fact github_runner_cluster_desired_state, for the github_runner_arc role's tasks/publish_host_state.yml to publish. Runs on the controller's host alone and reaches no other host: it reads only the inventory, so it works with the rest of the group left out by --limit. The caller passes github_runner_cluster_desired_state_collection_version and, while the role controller is on, github_runner_cluster_desired_state_actuator (the role actuator's ServiceAccount name and its token Secret's base64 token and ca). The group's consistency is checked by the same tasks a run of the role checks it with.
+
+- name: Work out the cluster's topology
+  ansible.builtin.include_tasks: topology.yml
+
+- name: Check the group's image versions
+  ansible.builtin.include_tasks: versions.yml
+
+- name: Check the group's API port
+  ansible.builtin.include_tasks: api_port.yml
+
+- name: Check the group's NetworkPolicy setting
+  ansible.builtin.include_tasks: network_policy.yml
+
+- name: Check the servers' etcd timing
+  ansible.builtin.include_tasks: etcd_timing.yml
+
+- name: Check the role controller's settings
+  ansible.builtin.include_tasks: voters.yml
+
+- name: Compose each host's desired state and secrets
+  ansible.builtin.set_fact:
+    github_runner_cluster_desired_state: >-
+      {{ groups[github_runner_cluster_group] | exadev.github_runner.cluster_desired_state(
+           hostvars, github_runner_cluster_topology,
+           {'collection_version': github_runner_cluster_desired_state_collection_version,
+            'mesh': github_runner_cluster_mesh,
+            'datastore': github_runner_cluster_datastore,
+            'api_port': github_runner_cluster_api_port | int,
+            'network_policy_enforced': github_runner_cluster_network_policy_enforced,
+            'etcd_heartbeat_interval': github_runner_cluster_etcd_heartbeat_interval,
+            'etcd_election_timeout': github_runner_cluster_etcd_election_timeout,
+            'max_servers': github_runner_cluster_max_servers | int,
+            'voters': github_runner_cluster_voters,
+            'role_controller': github_runner_cluster_role_controller | bool,
+            'headscale_host': github_runner_cluster_headscale_host,
+            'headscale_standby': github_runner_cluster_headscale_standby_host},
+           {'k3s_token': github_runner_cluster_k3s_token | default(''),
+            'tailscale_join_key': github_runner_cluster_tailscale_join_key,
+            'headscale_join_key': github_runner_cluster_headscale_join_key,
+            'headscale_api_key': github_runner_cluster_headscale_api_key,
+            'headscale_noise_private_key': github_runner_cluster_headscale_noise_private_key,
+            'headscale_litestream_replica': github_runner_cluster_headscale_litestream_replica,
+            'headscale_litestream_env': github_runner_cluster_headscale_litestream_env,
+            'headscale_litestream_files': github_runner_cluster_headscale_litestream_files},
+           github_runner_cluster_desired_state_actuator | default(none)) }}
+  no_log: true
+
+# Apart from the task above, whose output is censored: these name hosts and variables, never a value.
+- name: Fail if a host's desired state cannot be composed
+  ansible.builtin.fail:
+    msg: "{{ github_runner_cluster_desired_state.errors | join(' ') }} Nothing was published."
+  when: github_runner_cluster_desired_state.errors | length > 0

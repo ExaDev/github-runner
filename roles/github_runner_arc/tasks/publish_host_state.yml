@@ -1,0 +1,132 @@
+---
+# Publishes each cluster host's desired state and secrets (docs/desired-state.md) as one Secret per host that only that host's ServiceAccount may get, and removes the objects of a host that has left. Only a run the in-cluster reconciler started publishes (github_runner_arc_reconciler_running), since it is the controller; with github_runner_arc_host_state_enabled off, any run removes what was published. Nothing here reaches or changes a host. Every task that holds a value is no_log.
+
+- name: "Host state: compose and publish it"
+  when:
+    - github_runner_arc_host_state_enabled | bool
+    - github_runner_arc_reconciler_running | bool
+  block:
+    - name: "Host state: read the role actuator's token"
+      kubernetes.core.k8s_info:
+        kind: Secret
+        namespace: "{{ github_runner_cluster_role_actuator_namespace | default(github_runner_arc_platform_namespace) }}"
+        name: "{{ github_runner_cluster_role_actuator_name | default('fleet-role-actuator') }}-token"
+      register: github_runner_arc_host_state_actuator
+      no_log: true
+      when: github_runner_cluster_role_controller | default(false) | bool
+      until: github_runner_arc_host_state_actuator is not failed or github_runner_arc_host_state_actuator is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_arc_api_retries }}"
+      delay: "{{ github_runner_arc_api_delay }}"
+
+    - name: "Host state: fail if the role actuator has no token yet"
+      ansible.builtin.fail:
+        msg: >-
+          github_runner_cluster_role_controller is true, but the Secret {{ github_runner_cluster_role_actuator_name | default('fleet-role-actuator') }}-token
+          holds no token yet. A run of site.yml on a server creates it. Nothing was published.
+      when:
+        - github_runner_cluster_role_controller | default(false) | bool
+        - github_runner_arc_host_state_actuator.resources | length == 0 or 'token' not in github_runner_arc_host_state_actuator.resources[0].data | default({})
+
+    - name: "Host state: compose each host's state"
+      ansible.builtin.include_role:
+        name: exadev.github_runner.github_runner_cluster
+        tasks_from: desired_state
+      vars:
+        github_runner_cluster_desired_state_collection_version: "{{ github_runner_arc_collection_version }}"
+        github_runner_cluster_desired_state_actuator: >-
+          {{ {'name': github_runner_cluster_role_actuator_name | default('fleet-role-actuator'),
+              'token': github_runner_arc_host_state_actuator.resources[0].data.token,
+              'ca': github_runner_arc_host_state_actuator.resources[0].data['ca.crt']}
+             if github_runner_cluster_role_controller | default(false) | bool else none }}
+
+    - name: "Host state: create its namespace"
+      kubernetes.core.k8s:
+        definition:
+          apiVersion: v1
+          kind: Namespace
+          metadata:
+            name: "{{ github_runner_arc_host_state_namespace }}"
+      register: github_runner_arc_api_call
+      until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_arc_api_retries }}"
+      delay: "{{ github_runner_arc_api_delay }}"
+
+    # Server-side apply under one field manager, so a key the role stops giving a host leaves its Secret, and no copy of the values is kept in an annotation as a client-side apply would. Under --check the namespace may not exist yet, so a refusal for that alone counts as a change.
+    - name: "Host state: apply each host's ServiceAccount, Secret, Role and RoleBinding"
+      kubernetes.core.k8s:
+        definition: "{{ lookup('ansible.builtin.template', 'host-state.yaml.j2', template_vars={'host_state': github_runner_cluster_desired_state.hosts[item.0], 'kind': item.1}) | from_yaml }}"
+        apply: true
+        server_side_apply:
+          field_manager: github-runner-host-state
+          force_conflicts: true
+      loop: "{{ github_runner_cluster_desired_state.hosts.keys() | product(['ServiceAccount', 'Secret', 'Role', 'RoleBinding']) | list }}"
+      loop_control:
+        label: "{{ item.0 }}: {{ item.1 }}"
+      no_log: true
+      register: github_runner_arc_api_call
+      changed_when: github_runner_arc_api_call is changed or github_runner_arc_api_call is exadev.github_runner.k8s_namespace_pending([github_runner_arc_host_state_namespace], ansible_check_mode)
+      failed_when: github_runner_arc_api_call is failed and github_runner_arc_api_call is not exadev.github_runner.k8s_namespace_pending([github_runner_arc_host_state_namespace], ansible_check_mode)
+      until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_arc_api_retries }}"
+      delay: "{{ github_runner_arc_api_delay }}"
+
+- name: "Host state: check whether its namespace exists"
+  kubernetes.core.k8s_info:
+    kind: Namespace
+    name: "{{ github_runner_arc_host_state_namespace }}"
+  register: github_runner_arc_host_state_namespace_found
+  when: not (github_runner_arc_host_state_enabled | bool)
+  until: github_runner_arc_host_state_namespace_found is not failed or github_runner_arc_host_state_namespace_found is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
+
+- name: "Host state: remove the objects of hosts that are not published"
+  when: >-
+    (github_runner_arc_host_state_enabled | bool and github_runner_arc_reconciler_running | bool)
+    or (not (github_runner_arc_host_state_enabled | bool) and github_runner_arc_host_state_namespace_found.resources | default([]) | length > 0)
+  vars:
+    github_runner_arc_host_state_wanted: >-
+      {{ (github_runner_cluster_desired_state.hosts.values() | map(attribute='node_name') | list) if github_runner_arc_host_state_enabled | bool else [] }}
+  block:
+    - name: "Host state: list what was published"
+      kubernetes.core.k8s_info:
+        kind: "{{ item }}"
+        namespace: "{{ github_runner_arc_host_state_namespace }}"
+        label_selectors: [app.kubernetes.io/name=host-state]
+      loop: [RoleBinding, Role, Secret, ServiceAccount]
+      register: github_runner_arc_host_state_published
+      no_log: true
+      until: github_runner_arc_host_state_published is not failed or github_runner_arc_host_state_published is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_arc_api_retries }}"
+      delay: "{{ github_runner_arc_api_delay }}"
+
+    # Names alone, since a listed Secret carries its values.
+    - name: "Host state: pick out what no published host owns"
+      ansible.builtin.set_fact:
+        github_runner_arc_host_state_departed: >-
+          {%- set departed = [] -%}
+          {%- for listed in github_runner_arc_host_state_published.results -%}
+          {%- set prefix = 'host-agent-' if listed.item == 'ServiceAccount' else 'host-state-' -%}
+          {%- for object in listed.resources -%}
+          {%- if object.metadata.name.removeprefix(prefix) not in github_runner_arc_host_state_wanted -%}
+          {%- set _ = departed.append({'kind': listed.item, 'name': object.metadata.name}) -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {%- endfor -%}
+          {{ departed }}
+      no_log: true
+
+    - name: "Host state: remove it"
+      kubernetes.core.k8s:
+        state: absent
+        api_version: "{{ 'rbac.authorization.k8s.io/v1' if item.kind.startswith('Role') else 'v1' }}"
+        kind: "{{ item.kind }}"
+        namespace: "{{ github_runner_arc_host_state_namespace }}"
+        name: "{{ item.name }}"
+      loop: "{{ github_runner_arc_host_state_departed }}"
+      loop_control:
+        label: "{{ item.kind }}/{{ item.name }}"
+      register: github_runner_arc_api_call
+      until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_arc_api_retries }}"
+      delay: "{{ github_runner_arc_api_delay }}"

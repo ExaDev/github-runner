@@ -2,7 +2,7 @@
 
 The reconciler deploys a fleet's ARC half (`playbooks/arc.yml`: the controller, the scale sets and the fleet-health platform) from inside the cluster. A merge to the fleet's inventory repository (the repository holding its inventory, `host_vars` and Helm values, which installs this collection) then deploys without anyone running Ansible from a control machine. It is a CronJob named `reconciler` in the platform namespace (`github_runner_arc_platform_namespace`, default `github-runner-platform`), running `scripts/reconcile.sh` from the `ghcr.io/exadev/github-runner-reconciler` image, which every release of this collection builds and publishes. The ARC role installs it when `github_runner_arc_reconciler_enabled` is true; it is off by default. The design, its failure cases and the options it was chosen over are in [#338](https://github.com/ExaDev/github-runner/issues/338).
 
-The host half (`github_runner_cluster`: Compose files, the Colima VM, k3s, Tailscale) is not covered: a pod cannot apply it, so it stays an operator's run of `playbooks/site.yml`.
+The host half (`github_runner_cluster`: Compose files, the Colima VM, k3s, Tailscale) is not covered: a pod cannot apply it, so it stays an operator's run of `playbooks/site.yml`. A pass can publish each host's desired state and secrets for a later host-side agent ([desired-state.md](desired-state.md)), which changes nothing on a host.
 
 ## What a pass does
 
@@ -53,7 +53,7 @@ The ServiceAccount is bound to `cluster-admin`: the ARC role installs CRDs, Clus
 
 ## Secrets
 
-The 1Password adapter (`roles/github_runner_secrets_onepassword`, whose README covers service accounts) uses `OP_SERVICE_ACCOUNT_TOKEN` when it is set, with no desktop app and no prompt; the CronJob sets it from a Secret, so the playbook reads its secrets exactly as on an operator's machine. The ARC half only reads, so the service account needs read access only, to a vault holding only the fleet's items ([1Password: service accounts](https://developer.1password.com/docs/service-accounts/get-started/)). Its read cache lives in the pod's scratch volume and goes with the pod.
+The 1Password adapter (`roles/github_runner_secrets_onepassword`, whose README covers service accounts) uses `OP_SERVICE_ACCOUNT_TOKEN` when it is set, with no desktop app and no prompt; the CronJob sets it from a Secret, so the playbook reads its secrets exactly as on an operator's machine (the cluster role's fields too when it [publishes host state](desired-state.md)). The ARC half only reads, so the service account needs read access only, to a vault holding only the fleet's items ([1Password: service accounts](https://developer.1password.com/docs/service-accounts/get-started/)). Its read cache lives in the pod's scratch volume and goes with the pod.
 
 The role never writes the two Secrets and never removes them. A person creates them once, in the platform namespace, under the names the two settings above give (shown here with their defaults):
 
