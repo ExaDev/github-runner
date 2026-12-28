@@ -7,6 +7,10 @@ argument_specs:
       - With github_runner_cluster_node_mode compose (the default) the host runs its k3s node as a server or an agent in a container under Docker Compose, with Tailscale inside the container.
       - With github_runner_cluster_node_mode native a Linux host runs k3s directly under systemd, as the k3s-agent unit or, when the inventory makes it a server, the k3s unit, with no Docker or Compose layer, and its own Tailscale client joins the cluster's tailnet through k3s's --vpn-auth. Its tasks that change the host use become (sudo), so run the play with passwordless sudo for the connecting user or with --ask-become-pass.
     options:
+      github_runner_cluster_host_agent:
+        type: bool
+        default: false
+        description: Install the report-only host agent on a Docker host, which records what a run of the per-host part of the role would change and applies nothing; false removes it. See docs/host-agent.md.
       github_runner_cluster_node_mode:
         type: str
         default: compose

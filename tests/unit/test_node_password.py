@@ -200,7 +200,7 @@ class TaskStructureTest(unittest.TestCase):
         self.assertIn("node_password.yml", includes)
         # Before the mesh step, which can start the bootstrap server's Compose project, and after the Compose file that mounts the volume is in place.
         self.assertLess(includes.index("node_password.yml"), includes.index("mesh/main.yml"))
-        placed = next(index for index, task in enumerate(tasks) if "ansible.builtin.copy" in task and task["name"].startswith("Place the collection's Compose file"))
+        placed = next(index for index, task in enumerate(tasks) if task["name"].startswith("Place the collection's Compose file"))
         self.assertLess(placed, includes.index("node_password.yml"))
 
     def test_the_seeding_task_that_handles_the_password_never_prints_it(self) -> None:

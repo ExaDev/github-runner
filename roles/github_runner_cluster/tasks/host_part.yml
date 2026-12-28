@@ -1,0 +1,42 @@
+---
+# The per-host part of the role that the host agent evaluates (docs/host-agent.md): what one host can work out from its own published state and its own Docker daemon. It runs only in check mode, against an inventory of this host alone, and no task here may reach another host; where the role reads other hosts' variables, this reads github_runner_cluster_host_state. agent.py's NOT_EVALUATED_FILES lists the parts of tasks/main.yml that are not here.
+
+- name: Refuse to run outside check mode
+  ansible.builtin.assert:
+    that: ansible_check_mode
+    fail_msg: The per-host part is report-only and runs only in check mode. Nothing was changed.
+    quiet: true
+
+- name: Take the cluster's shape from the published state
+  ansible.builtin.set_fact:
+    github_runner_cluster_topology: "{{ github_runner_cluster_host_state | exadev.github_runner.cluster_state_topology }}"
+    github_runner_cluster_effective_node_role: "{{ github_runner_cluster_host_state.node.inventory_role }}"
+    github_runner_cluster_effective_bootstrap: "{{ github_runner_cluster_host_state.node.bootstrap }}"
+    github_runner_cluster_effective_server_url: "{{ github_runner_cluster_host_state.node.server_url }}"
+    github_runner_cluster_effective_tls_sans: "{{ github_runner_cluster_host_state.node.tls_sans }}"
+
+- name: Take the API servers the host may reach from the published state
+  ansible.builtin.set_fact:
+    github_runner_cluster_api_candidates: "{{ github_runner_cluster_host_state.api_candidates | exadev.github_runner.cluster_state_candidates }}"
+
+- name: Read which operating system this host runs
+  ansible.builtin.include_tasks: host_os.yml
+
+- name: Check which Docker daemon the role drives on this host
+  ansible.builtin.include_tasks: docker_context.yml
+
+- name: Read a role directory the project directory still holds against the fleet-role volume
+  ansible.builtin.include_tasks: fleet_role_volume.yml
+
+- name: Decide which role this host runs, from its role directory when it is eligible
+  ansible.builtin.include_tasks: docker_role.yml
+
+- name: Compare the Compose files and k3s build context with what the host has
+  ansible.builtin.include_tasks: project_files.yml
+
+- name: Compare the entrypoint in the node-files volume
+  ansible.builtin.include_tasks: node_files.yml
+
+- name: Compare the regrade service's files and settings
+  ansible.builtin.include_tasks: regrade_files.yml
+  when: github_runner_cluster_regrade | bool and github_runner_cluster_docker_role == 'server'

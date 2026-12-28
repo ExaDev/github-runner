@@ -241,7 +241,7 @@ class ComposeOverrideTest(unittest.TestCase):
 
     def test_the_role_writes_the_override_and_counts_it_as_its_own(self) -> None:
         self.assertIn("docker-compose.etcd-lan.yml", DEFAULTS["github_runner_cluster_compose_files_written"])
-        copied = next(task for task in yaml.safe_load((ROLE / "tasks" / "main.yml").read_text()) if task.get("name") == "Place the collection's Compose file and k3s build context in it")
+        copied = next(task for task in yaml.safe_load((ROLE / "tasks" / "project_files.yml").read_text()) if task.get("name") == "Place the collection's Compose file and k3s build context in it")
         self.assertIn({"src": "docker-compose.etcd-lan.yml", "mode": "0644"}, copied["loop"])
 
 
