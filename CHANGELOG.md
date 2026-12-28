@@ -1,3 +1,16 @@
+## [4.16.2](https://github.com/ExaDev/github-runner/compare/v4.16.1...v4.16.2) (2026-12-28)
+
+### Bug Fixes
+
+* **cluster:** bound the watchdog's forced stop of a Colima VM ([69cba4a](https://github.com/ExaDev/github-runner/commit/69cba4a1c69a81e72551f6b42ec9955fe249eaac))
+* **cluster:** do not count a dropped guest connection against the mount ([d339b19](https://github.com/ExaDev/github-runner/commit/d339b19484f663718aa3438fb8e3b12c2f95f2fd))
+* **cluster:** probe a silent Colima guest without entering the host mount ([35e8306](https://github.com/ExaDev/github-runner/commit/35e83060e9ff873524fac247b721e71d5798191e))
+* **cluster:** report a Colima VM whose mount of the home no longer reads ([0c3ee0b](https://github.com/ExaDev/github-runner/commit/0c3ee0baa057527a7a0bea9d3be56b9f3adcc466))
+
+### Tests
+
+* **cluster:** write the mid-probe hold from the guest probe the watchdog runs ([3360b4c](https://github.com/ExaDev/github-runner/commit/3360b4c692e00ff7365020eae0217ebec5ebef26))
+
 ## [4.16.1](https://github.com/ExaDev/github-runner/compare/v4.16.0...v4.16.1) (2026-12-28)
 
 ### Bug Fixes
