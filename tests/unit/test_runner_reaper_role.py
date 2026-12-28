@@ -120,7 +120,9 @@ class ToggleTest(unittest.TestCase):
         remove = self.task("Remove any runner reaper")
         self.assertEqual(remove["when"], "not (github_runner_arc_runner_reaper_enabled | bool)")
         self.assertEqual(remove["kubernetes.core.k8s"]["state"], "absent")
-        self.assertEqual(remove["loop"], "{{ github_runner_arc_runner_reaper_resources | reverse | list }}")
+        # One module call for them all: a call costs seconds, and this runs for every scale set on every pass.
+        self.assertNotIn("loop", remove)
+        self.assertEqual(remove["kubernetes.core.k8s"]["definition"], "{{ github_runner_arc_runner_reaper_resources | reverse | list }}")
         self.assertEqual(list(render())[-1], "CronJob")
 
     def test_each_profile_includes_it(self) -> None:
