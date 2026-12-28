@@ -331,7 +331,12 @@ if supervisor_failed "$stop"; then
 fi
 if [ "$stop" -ne 0 ]; then
   log "colima stop exited $stop; stopping without a graceful shutdown"
-  colima stop --profile "$WATCHDOG_PROFILE" --force >/dev/null 2>&1
+  bounded_run "$CLEAN_STOP_TIMEOUT" colima stop --profile "$WATCHDOG_PROFILE" --force >/dev/null 2>&1
+  forced=$?
+  if [ "$forced" -eq 124 ]; then
+    log "colima stop --force did not stop within $CLEAN_STOP_TIMEOUT seconds; not starting a VM that did not stop. Power it off from inside the guest"
+    exit 1
+  fi
 fi
 
 bounded_run "$START_TIMEOUT" bash "$here/colima-start.sh" "$WATCHDOG_PROFILE" >/dev/null 2>&1
