@@ -21,6 +21,16 @@
     msg: "{{ github_runner_arc_fleet.errors | union(github_runner_arc_local.errors) }}"
   when: (github_runner_arc_fleet.errors | union(github_runner_arc_local.errors)) | length > 0
 
+- name: Fail on a watched job the heartbeat could not read from its settings
+  ansible.builtin.fail:
+    msg: "github_runner_arc_heartbeat_scheduled_jobs: label and namespace may hold a-z, 0-9 and hyphens, name dots as well, each label may be used once, and max_age_seconds must be above 0. Got {{ github_runner_arc_heartbeat_scheduled_jobs }}."
+  when: >-
+    github_runner_arc_heartbeat_scheduled_jobs | rejectattr('label', 'match', '^[a-z0-9-]+$') | length > 0
+    or github_runner_arc_heartbeat_scheduled_jobs | rejectattr('namespace', 'match', '^[a-z0-9-]+$') | length > 0
+    or github_runner_arc_heartbeat_scheduled_jobs | rejectattr('name', 'match', '^[a-z0-9.-]+$') | length > 0
+    or github_runner_arc_heartbeat_scheduled_jobs | map(attribute='max_age_seconds') | map('int') | select('<', 1) | length > 0
+    or github_runner_arc_heartbeat_scheduled_jobs | map(attribute='label') | unique | length < github_runner_arc_heartbeat_scheduled_jobs | length
+
 - name: Fail on an invalid runner environment or Node preload timeout
   ansible.builtin.fail:
     msg: "{{ github_runner_arc_runner_env_problems }}"
