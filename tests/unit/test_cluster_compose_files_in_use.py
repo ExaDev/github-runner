@@ -163,7 +163,7 @@ class OrderTest(unittest.TestCase):
         self.assertIn("github_runner_cluster_compose_file_list", defaults["github_runner_cluster_compose_files_in_use"])
 
     def test_the_files_the_role_writes_are_the_ones_it_copies_and_the_mesh_provider_writes(self) -> None:
-        copied = [item["src"] for task in self.main_tasks() if task["name"].startswith("Place the collection's Compose file") for item in task["loop"] if item["src"].startswith("docker-compose.")]
+        copied = [item["src"] for task in yaml.safe_load((self.TASKS / "project_files.yml").read_text()) if task["name"].startswith("Place the collection's Compose file") for item in task["loop"] if item["src"].startswith("docker-compose.")]
         defaults = yaml.safe_load((ROLE / "defaults" / "main.yml").read_text())
         self.assertCountEqual(copied + ["docker-compose.mesh.yml"], defaults["github_runner_cluster_compose_files_written"])
 

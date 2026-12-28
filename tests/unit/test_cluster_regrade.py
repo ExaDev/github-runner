@@ -309,7 +309,7 @@ class ComposeServiceTest(unittest.TestCase):
         for name in ("fleet-regrade.sh", "fleet-regrade-core.sh", "fleet-regrade-k3s.sh", "fleet-regrade-docker.sh"):
             self.assertTrue((directory / name).is_file(), name)
         self.assertTrue(os.access(directory / "fleet-regrade.sh", os.X_OK))
-        tasks = (ROLE / "tasks" / "regrade_service.yml").read_text()
+        tasks = (ROLE / "tasks" / "regrade_files.yml").read_text()
         for name in ("Dockerfile", "fleet-regrade.sh", "fleet-regrade-core.sh", "fleet-regrade-k3s.sh", "fleet-regrade-docker.sh"):
             self.assertIn(f"name: {name}", tasks)
 

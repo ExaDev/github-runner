@@ -1,6 +1,6 @@
 # Host desired state
 
-The second step of applying the host half from inside the fleet ([#403](https://github.com/ExaDev/github-runner/issues/403)): the in-cluster [reconciler](reconciler.md), as the controller, publishes what each host should look like and the secrets that host needs. No host reads or applies it yet, so publishing changes nothing on any host. It is off by default.
+The second step of applying the host half from inside the fleet ([#403](https://github.com/ExaDev/github-runner/issues/403)): the in-cluster [reconciler](reconciler.md), as the controller, publishes what each host should look like and the secrets that host needs. The [host agent](host-agent.md) reads it to report what would change; nothing applies it, so publishing changes nothing on any host. It is off by default.
 
 Set `github_runner_arc_host_state_enabled: true` beside the reconciler's settings (in the cluster's `group_vars` where several hosts install ARC). Each pass that runs the playbook then writes, in the namespace `github_runner_arc_host_state_namespace` (default `github-runner-hosts`), for every host of the cluster group and for a Headscale server or standby host outside it:
 
@@ -50,4 +50,4 @@ The pass reads them as it reads any secret. With `github_runner_secrets_source: 
 
 ## Who can read it
 
-Each host's account can get its own Secret only. So can anything that can read Secrets across the cluster (cluster-admin, which includes the reconciler and a privileged job that reaches a node running such a pod), and anything that can create a pod in the namespace, which nothing else uses. Keep the namespace for these objects alone.
+Each host's account can get its own Secret only, with the token an operator's run creates for it where the host agent is on. So can anything that can read Secrets across the cluster (cluster-admin, which includes the reconciler and a privileged job that reaches a node running such a pod), and anything that can create a pod in the namespace, which nothing else uses. Keep the namespace for these objects alone.

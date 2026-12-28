@@ -1,0 +1,29 @@
+---
+# The regrade service's build context, scripts and settings on a server's host, for tasks/regrade_service.yml and the host agent's tasks/host_part.yml. Registers github_runner_cluster_regrade_scripts and github_runner_cluster_regrade_settings.
+
+- name: Create the regrade service's directory
+  ansible.builtin.file:
+    path: "{{ github_runner_cluster_dir }}/regrade"
+    state: directory
+    mode: "0755"
+
+- name: Place the regrade service's image build context and scripts
+  # Copied on every run, so a collection upgrade reaches the host. The directory is mounted into the service rather than built into its image, so a changed script takes effect when the service is created again, below.
+  ansible.builtin.copy:
+    src: "regrade/{{ item.name }}"
+    dest: "{{ github_runner_cluster_dir }}/regrade/{{ item.name }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {name: Dockerfile, mode: "0644"}
+    - {name: fleet-regrade.sh, mode: "0755"}
+    - {name: fleet-regrade-core.sh, mode: "0644"}
+    - {name: fleet-regrade-k3s.sh, mode: "0644"}
+    - {name: fleet-regrade-docker.sh, mode: "0644"}
+  register: github_runner_cluster_regrade_scripts
+
+- name: Template the regrade service's settings
+  ansible.builtin.template:
+    src: regrade.env.j2
+    dest: "{{ github_runner_cluster_dir }}/regrade/fleet-regrade.env"
+    mode: "0644"
+  register: github_runner_cluster_regrade_settings

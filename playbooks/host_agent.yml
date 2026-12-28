@@ -1,0 +1,10 @@
+---
+# What the host agent (roles/github_runner_cluster/files/host_agent) runs, on the host itself, always with --check, against an inventory of that host alone and its published state. Not a playbook an operator runs.
+- name: Report what the per-host part of the cluster role would change
+  hosts: all
+  gather_facts: true
+  tasks:
+    - name: Evaluate the per-host part
+      ansible.builtin.include_role:
+        name: exadev.github_runner.github_runner_cluster
+        tasks_from: host_part.yml
