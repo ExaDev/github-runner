@@ -1,3 +1,13 @@
+## [4.16.1](https://github.com/ExaDev/github-runner/compare/v4.16.0...v4.16.1) (2026-12-28)
+
+### Bug Fixes
+
+* **reconciler:** give back the deploy lock when a pass is stopped ([d04b955](https://github.com/ExaDev/github-runner/commit/d04b9552eaec6c3a32bd3482db0558c1a10704c7))
+
+### Tests
+
+* **mesh:** print the k3s unit when a demoted node still runs it ([ad70a9e](https://github.com/ExaDev/github-runner/commit/ad70a9e85a816ff0c1b7d7691214b2a316944af7)), closes [ExaDev/github-runner#431](https://github.com/ExaDev/github-runner/issues/431)
+
 ## [4.16.0](https://github.com/ExaDev/github-runner/compare/v4.15.0...v4.16.0) (2026-12-28)
 
 ### Features
