@@ -3,11 +3,11 @@
 #
 # 1. github_runner_cluster_runtime_force_stop_wedged is on;
 # 2. docker info still fails on every one of github_runner_cluster_runtime_probe_attempts further tries, each given github_runner_cluster_runtime_probe_timeout seconds (files/run_bounded.pl ends one that has not finished, with TERM and then KILL after github_runner_cluster_runtime_kill_grace seconds, so a program that ignores signals cannot hold the run) and github_runner_cluster_runtime_probe_delay seconds apart, so a host that is only loaded or a dockerd that is restarting answers somewhere in that window and nothing is stopped;
-# 3. a command run in the guest (colima ssh -- true) fails within github_runner_cluster_runtime_probe_timeout seconds, so a guest that works while its Docker daemon does not is left alone. This probe needs the VM's Lima host agent and stays on colima ssh, since the Docker daemon, the other route into the VM, is what has already failed; a hung agent makes it time out, which counts as a failure;
+# 3. a command run in the guest (limactl shell --workdir / <instance> true) fails within github_runner_cluster_runtime_probe_timeout seconds, so a guest that works while its Docker daemon does not is left alone. The Docker daemon, the other route into the VM, is what has already failed, so this goes over ssh, through limactl with the guest's / as the working directory: colima ssh enters the host's current directory in the guest, so a hung mount of it would make a working guest look wedged;
 # 4. the VM's host agent has been running for more than github_runner_cluster_runtime_boot_grace seconds, read from the elapsed time of the live process the pid file in the profile's Lima instance directory names (and only if the program it runs is Lima's host agent, named by the basename limactl and the argument hostagent), so a VM that is still booting is left alone. A missing file, a dead pid, another program or an unreadable time means the agent's age is unknown and does not count as old, whatever the file's date;
 # 5. the Docker context the probes used can be read and points at the socket of the profile that would be stopped (<colima home>/<profile>/docker.sock), so a failing probe of one runtime never stops another's VM and a context that cannot be read never proves anything.
 #
-# The stop is first a clean one (colima stop), given github_runner_cluster_runtime_clean_stop_timeout seconds, and a forced one (colima stop --force, which ends the VM without a graceful shutdown) only when that fails. Either way the VM's disk is kept and nothing is removed, so the start that follows boots it from the same disk, and the profile's Docker context is kept, so the user's current context is the same afterwards (github_runner_cluster_runtime_stop_environment in defaults/main.yml). When any condition fails, or the switch is off, the run fails here and says which signals it saw and how to recover. Under --check every read is made and nothing is stopped; the report says what a real run would do.
+# The stop is first a clean one (colima stop), given github_runner_cluster_runtime_clean_stop_timeout seconds, and a forced one (colima stop --force, which ends the VM without a graceful shutdown) only when that fails, under the same deadline; a forced stop that passes it fails the run. Either way the VM's disk is kept and nothing is removed, so the start that follows boots it from the same disk, and the profile's Docker context is kept, so the user's current context is the same afterwards (github_runner_cluster_runtime_stop_environment in defaults/main.yml). When any condition fails, or the switch is off, the run fails here and says which signals it saw and how to recover. Under --check every read is made and nothing is stopped; the report says what a real run would do.
 #
 # Needs github_runner_cluster_runtime_environment and github_runner_cluster_runtime_colima_home from runtime.yml; it reads the context's endpoint itself, because a host that names its Colima home may have no context to read.
 
@@ -78,13 +78,18 @@
               - "{{ lookup('ansible.builtin.file', 'run_bounded.pl') }}"
               - "{{ github_runner_cluster_runtime_probe_timeout }}"
               - "{{ github_runner_cluster_runtime_kill_grace }}"
-              - colima
-              - ssh
-              - --profile
-              - "{{ github_runner_cluster_effective_runtime.colima_profile }}"
-              - --
+              # ssh exits 255 when it cannot reach the guest, which the supervisor uses for its own misuse, so that one status is passed on as 1.
+              - sh
+              - -c
+              - '"$@"; s=$?; [ "$s" -ne 255 ] || exit 1; exit "$s"'
+              - sh
+              - limactl
+              - shell
+              - --workdir
+              - /
+              - "{{ 'colima' if github_runner_cluster_effective_runtime.colima_profile == 'default' else 'colima-' ~ github_runner_cluster_effective_runtime.colima_profile }}"
               - "true"
-          environment: "{{ github_runner_cluster_runtime_environment }}"
+          environment: "{{ github_runner_cluster_runtime_environment | combine({'LIMA_HOME': github_runner_cluster_runtime_colima_dir ~ '/_lima'}) }}"
           register: github_runner_cluster_runtime_guest
           changed_when: false
           failed_when: false
@@ -217,7 +222,7 @@
         - name: Stop the wedged profile without a graceful shutdown, since the clean stop failed
           # colima stop --force ends the VM without a graceful shutdown (colima stop --help: "stop without graceful shutdown"): every process in the guest, k3s and etcd included, is killed. The VM's disk and everything on it are kept.
           ansible.builtin.command:
-            argv: [colima, stop, --profile, "{{ github_runner_cluster_effective_runtime.colima_profile }}", --force]
+            argv: [perl, -e, "{{ lookup('ansible.builtin.file', 'run_bounded.pl') }}", "{{ github_runner_cluster_runtime_clean_stop_timeout }}", "{{ github_runner_cluster_runtime_kill_grace }}", colima, stop, --profile, "{{ github_runner_cluster_effective_runtime.colima_profile }}", --force]
           environment: "{{ github_runner_cluster_runtime_stop_environment }}"
           changed_when: true
           when:

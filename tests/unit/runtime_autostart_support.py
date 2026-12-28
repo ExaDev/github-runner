@@ -45,7 +45,7 @@ def ansible_env() -> dict[str, str]:
     return {**os.environ, "ANSIBLE_COLLECTIONS_PATH": str(ROOT / "playbooks" / "collections"), "ANSIBLE_LOCALHOST_WARNING": "false", "ANSIBLE_INVENTORY_UNPARSED_WARNING": "false", "ANSIBLE_RETRY_FILES_ENABLED": "false"}
 
 
-# Stands in for docker, colima, launchctl, plutil, sudo, ps and taskinfo, which are all this one script under seven names. State is files in $RUNTIME_STUB: runtime-up (the Docker daemon answers), colima-listed-running (the profile's VM runs, mirrored to its Lima instance under the Colima home, $COLIMA_HOME or $RUNTIME_HOME/.colima: vz.pid naming the live process $RUNTIME_VM_PID while it runs, and a lima.yaml), session (the user has a login session), loaded (the agent is loaded in it), daemon-loaded (the daemon is loaded into the system domain, which only root can change; the watchdog's and the VM priority daemon's flags carry a watchdog- or vm-priority- prefix), <container>.state (what docker ps prints), colima-start-fails; every call is appended to calls.log with the Docker context it ran with. `colima list` and `colima status` hang, and so does `colima ssh` for anything but the probe `true`, as they do while the VM's Lima host agent does not answer: the role reads the profile from its instance files and runs commands in the VM through `docker run ... nsenter ... --`, which reaches the VM while its Docker daemon answers. The Colima VM is the directory vm in $RUNTIME_STUB: its files are under vm/files, /proc/sys/net/bridge exists under vm/files only while br_netfilter is loaded, and a sysctl is the file vm/sysctl/<key> (a bridge key reads 1 once the module is loaded, as the kernel's default, unless the file says otherwise).
+# Stands in for docker, colima, launchctl, plutil, sudo, ps and taskinfo, which are all this one script under eight names. State is files in $RUNTIME_STUB: runtime-up (the Docker daemon answers), colima-listed-running (the profile's VM runs, mirrored to its Lima instance under the Colima home, $COLIMA_HOME or $RUNTIME_HOME/.colima: vz.pid naming the live process $RUNTIME_VM_PID while it runs, and a lima.yaml), session (the user has a login session), loaded (the agent is loaded in it), daemon-loaded (the daemon is loaded into the system domain, which only root can change; the watchdog's and the VM priority daemon's flags carry a watchdog- or vm-priority- prefix), <container>.state (what docker ps prints), colima-start-fails; every call is appended to calls.log with the Docker context it ran with. `colima list` and `colima status` hang, and so does `colima ssh`, which also enters the host's mount; the guest probe is `limactl shell --workdir /`, which exits 255 while the guest does not answer: the role reads the profile from its instance files and runs commands in the VM through `docker run ... nsenter ... --`, which reaches the VM while its Docker daemon answers. The Colima VM is the directory vm in $RUNTIME_STUB: its files are under vm/files, /proc/sys/net/bridge exists under vm/files only while br_netfilter is loaded, and a sysctl is the file vm/sysctl/<key> (a bridge key reads 1 once the module is loaded, as the kernel's default, unless the file says otherwise).
 STUB = """#!{python}
 import os, sys
 sys.path.insert(0, "{tests}")
@@ -209,18 +209,23 @@ elif name == "docker":
             print(open(os.path.join(stub, container + ".state")).read(), end="")
     else:
         sys.exit("unexpected docker call: " + " ".join(args))
-elif name == "colima" and args[0] == "ssh":
-    # Only the wedge probe still runs through colima ssh; anything else would hang with the host agent.
-    if args[args.index("--") + 1:] != ["true"]:
-        import time
-        time.sleep(30)
-        sys.exit("colima: ha.sock did not answer")
+elif name == "limactl":
+    profile = os.environ.get("RUNTIME_PROFILE", "default")
+    instance = "colima" if profile == "default" else "colima-" + profile
+    if args != ["shell", "--workdir", "/", instance, "true"]:
+        sys.exit("unexpected limactl call: " + " ".join(args))
+    colima_home = os.environ.get("COLIMA_HOME") or os.path.join(os.environ["RUNTIME_HOME"], ".colima")
+    if os.environ.get("LIMA_HOME") != os.path.join(colima_home, "_lima"):
+        sys.exit("limactl: LIMA_HOME " + repr(os.environ.get("LIMA_HOME")) + " does not hold the Colima instance")
     if exists("guest-hangs"):
         hang()
-    if exists("guest-answers"):
-        sys.exit(0)
-    if not exists("runtime-up"):
-        sys.exit("colima: the VM is not running")
+    if not exists("guest-answers") and not exists("runtime-up"):
+        sys.exit(255)
+elif name == "colima" and args[0] == "ssh":
+    # It enters the host's current directory in the guest, so it hangs with a hung mount.
+    import time
+    time.sleep(30)
+    sys.exit("colima: the mount did not answer")
 elif name == "colima" and args[0] in ("list", "status"):
     import time
     time.sleep(30)
@@ -230,6 +235,8 @@ elif name == "colima" and args[0] == "stop":
     record_hold("stop")
     if args[:3] != ["stop", "--profile", os.environ.get("RUNTIME_PROFILE", "default")] or args[3:] not in ([], ["--force"]):
         sys.exit("unexpected colima stop call: " + " ".join(args))
+    if args[3:] == ["--force"] and exists("forced-stop-hangs"):
+        hang()
     if args[3:] == [] and exists("clean-stop-hangs"):
         hang()
     if args[3:] == [] and exists("clean-stop-fails"):
@@ -326,7 +333,7 @@ class RoleFixture(unittest.TestCase):
         self.bin.mkdir()
         # A Colima home a host names with github_runner_cluster_colima_home, away from the one its Docker context points at; writable, since the stand-in keeps the profile's Lima instance there.
         self.elsewhere = str(self.work / "elsewhere")
-        for name in ("docker", "colima", "launchctl", "plutil", "sudo", "ps", "taskinfo"):
+        for name in ("docker", "colima", "limactl", "launchctl", "plutil", "sudo", "ps", "taskinfo"):
             tool = self.bin / name
             tool.write_text(STUB.format(python=sys.executable, tests=Path(__file__).resolve().parent))
             tool.chmod(0o755)
