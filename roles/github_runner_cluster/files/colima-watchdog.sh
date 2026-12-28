@@ -383,7 +383,12 @@ if [ "$status" = Running ]; then
   fi
   if [ "$stop" -ne 0 ]; then
     log "colima stop exited $stop; stopping without a graceful shutdown"
-    DOCKER_CONFIG=/var/empty colima stop --profile "$WATCHDOG_PROFILE" --force >/dev/null 2>&1
+    DOCKER_CONFIG=/var/empty bounded_run "$CLEAN_STOP_TIMEOUT" colima stop --profile "$WATCHDOG_PROFILE" --force >/dev/null 2>&1
+    forced=$?
+    if [ "$forced" -eq 124 ]; then
+      log "colima stop --force did not stop within $CLEAN_STOP_TIMEOUT seconds; not starting a VM that did not stop. Power it off from inside the guest"
+      exit 1
+    fi
   fi
 else
   log "$report; starting it"

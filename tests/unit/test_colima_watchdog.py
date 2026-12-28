@@ -43,7 +43,7 @@ echo "colima $*" >> "$STUB_CALLS"
 case "$1" in
   list) exec sleep 30 ;;
   ssh) [ "${STUB_GUEST:-1}" = hang ] && exec sleep 30; exit "${STUB_GUEST:-1}" ;;
-  stop) "$STUB_PYTHON" "$STUB_CONTEXT_STORE" stop colima-node; case "$*" in *--force*) exit 0 ;; *) exit "${STUB_STOP:-0}" ;; esac ;;
+  stop) "$STUB_PYTHON" "$STUB_CONTEXT_STORE" stop colima-node; case "$*" in *--force*) [ "${STUB_FORCE:-}" = hang ] && exec sleep 30; exit 0 ;; *) exit "${STUB_STOP:-0}" ;; esac ;;
   start) [ "${STUB_START:-0}" = 0 ] || exit "$STUB_START"; "$STUB_PYTHON" "$STUB_CONTEXT_STORE" start colima-node ;;
 esac
 """
@@ -253,6 +253,12 @@ class WhenItActs(Watchdog):
     def test_a_clean_stop_that_fails_is_followed_by_a_forced_one(self) -> None:
         self.run_until_acting(STUB_STOP="1")
         self.assertEqual(self.colima_calls(), ["colima stop --profile node", "colima stop --profile node --force", "colima start --profile node --activate=false"])
+
+    def test_a_forced_stop_that_hangs_is_ended_and_nothing_is_started(self) -> None:
+        result = self.run_until_acting(STUB_STOP="1", STUB_FORCE="hang", WATCHDOG_CLEAN_STOP_TIMEOUT="3")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(self.colima_calls(), ["colima stop --profile node", "colima stop --profile node --force"])
+        self.assertIn("did not stop", result.stdout)
 
     def test_a_start_that_fails_exits_1_and_still_counts_against_the_cap(self) -> None:
         result = self.run_until_acting(STUB_START="1")
