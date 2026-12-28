@@ -13,6 +13,7 @@
 # - FLEET_ROLE_STATUS_CONFIGMAP: name of the ConfigMap, in the state namespace, the role controller (scripts/fleet-role.sh) publishes its status to; empty (the default) when there is no role controller, and nothing is republished
 # - FLEET_ROLE_STATUS_GIST_FILE: the gist file that status is republished to (default fleet-role-status.json)
 # - HEARTBEAT_OOM_CONFIGMAP: name of the ConfigMap, in the state namespace, holding the runner pods killed for running out of memory (scripts/oom-watch.sh; default oom-kills)
+# - HEARTBEAT_SCHEDULED_JOBS: whitespace-separated label=namespace/name=seconds tokens, one per CronJob whose last success is published and how old it may be (default: none)
 # - HEARTBEAT_REGRADE_LEVEL_LABEL: the label memory-pressure regrading puts on a server it has stepped down, with the level as its value (default github-runner.exadev.com/regrade-level, the cluster role's github_runner_cluster_regrade_level_label)
 # - HEARTBEAT_DEPLOYED_STATE_CONFIGMAP: name of the ConfigMap, in the state namespace, holding the collection version the ARC role last applied (default deployed-state)
 # - HEARTBEAT_DEPLOYED_VERSION_ANNOTATION: the node annotation holding the collection version the cluster role last applied on that node's host
@@ -35,6 +36,7 @@ FLEET_ROLE_STATUS_GIST_FILE="${FLEET_ROLE_STATUS_GIST_FILE:-fleet-role-status.js
 DEPLOYED_STATE_CONFIGMAP="${HEARTBEAT_DEPLOYED_STATE_CONFIGMAP:-deployed-state}"
 DEPLOYED_VERSION_ANNOTATION="${HEARTBEAT_DEPLOYED_VERSION_ANNOTATION:-github-runner.exadev.com/deployed-version}"
 OOM_CONFIGMAP="${HEARTBEAT_OOM_CONFIGMAP:-oom-kills}"
+SCHEDULED_JOBS="${HEARTBEAT_SCHEDULED_JOBS:-}"
 REGRADE_LEVEL_LABEL="${HEARTBEAT_REGRADE_LEVEL_LABEL:-github-runner.exadev.com/regrade-level}"
 # How far in the future to set the timestamp: comfortably longer than the loop interval, so a single missed/slow tick doesn't look like an outage, but short enough that a real outage is detected promptly.
 HEARTBEAT_WINDOW_SECONDS="${HEARTBEAT_WINDOW_SECONDS:-600}"
@@ -43,6 +45,13 @@ HEARTBEAT_CONTROLLER_NAMESPACE="${HEARTBEAT_CONTROLLER_NAMESPACE:-actions-runner
 HEARTBEAT_UNSCHEDULABLE_AFTER_SECONDS="${HEARTBEAT_UNSCHEDULABLE_AFTER_SECONDS:-${HEARTBEAT_INTERVAL_SECONDS:-180}}"
 # How long a scale set's listener must have been running before it counts: one heartbeat interval, so a listener the controller has just re-created has been seen on at least two ticks before the scale set is vouched for again.
 HEARTBEAT_LISTENER_SETTLE_SECONDS="${HEARTBEAT_LISTENER_SETTLE_SECONDS:-${HEARTBEAT_INTERVAL_SECONDS:-180}}"
+
+for entry in $SCHEDULED_JOBS; do
+  if [[ ! "$entry" =~ ^[a-z0-9-]+=[a-z0-9-]+/[a-z0-9.-]+=[1-9][0-9]*$ ]]; then
+    echo "HEARTBEAT_SCHEDULED_JOBS must hold label=namespace/name=seconds, got '${entry}'" >&2
+    exit 1
+  fi
+done
 
 healthy=true
 reasons=()
@@ -130,8 +139,27 @@ unhealthy_since="$(jq -nc --arg at "$at" --argjson healthy "$healthy" --argjson 
 oom_json="$(kubectl get configmap "$OOM_CONFIGMAP" -n "$HEARTBEAT_STATE_NAMESPACE" -o jsonpath='{.data.records}' 2>/dev/null \
   | jq -c '(sort_by(.at) | last) as $l | {recorded: length, latest_at: $l.at, latest_cause: $l.cause, latest_limit: $l.limit}' 2>/dev/null || true)"
 
-health_json="$(jq -nc --argjson oom "${oom_json:-null}" --argjson healthy "$healthy" --argjson reasons "$reasons_json" --argjson node_pressure "$node_pressure" --argjson deployed "$deployed_json" --argjson not_ready "$not_ready_json" --argjson unhealthy_since "$unhealthy_since" --arg at "$at" \
-  '{healthy: $healthy, reasons: $reasons, unhealthy_since: $unhealthy_since, not_ready_nodes: $not_ready, node_pressure: $node_pressure, deployed: $deployed, oom_kills: $oom, at: $at}')"
+# CronJobs that must keep succeeding, for a reader to announce when one has not (scripts/fleet-alert.sh). Only a success counts, so a job that fails, is suspended, cannot be placed or is never started shows alike; one that has never succeeded is counted from its creation. A CronJob that is missing or cannot be read is a problem too, since its last success is then unknown. None of this makes the fleet unhealthy: runners take jobs whether or not another workload's schedule is kept. Only the label is published, never the namespace or name, because the gist is readable by anyone holding its link.
+scheduled_jobs_json='[]'
+for entry in $SCHEDULED_JOBS; do
+  IFS='=' read -r label target max_age <<< "$entry"
+  cronjob_json="$(kubectl get cronjob "${target#*/}" -n "${target%%/*}" -o json 2>/dev/null | jq -c '{metadata, status}' 2>/dev/null || true)"
+  scheduled_jobs_json="$(jq -c --arg label "$label" --arg at "$at" --argjson max "$max_age" --argjson cronjob "${cronjob_json:-null}" --argjson previous "${previous_health:-null}" '
+    ($at | fromdateiso8601) as $now
+    | $cronjob.status.lastSuccessfulTime as $last
+    | ($last // $cronjob.metadata.creationTimestamp) as $from
+    | (if $from == null then
+        {problem: "unreadable", since: (first($previous.scheduled_jobs[]? | select(.label == $label and .problem == "unreadable") | .since) // $at)}
+      elif $now - ($from | fromdateiso8601) > $max then
+        {problem: "overdue", since: (($from | fromdateiso8601) + $max | todate)}
+      else
+        {problem: null, since: null}
+      end) as $judged
+    | . + [{label: $label, last_success_at: $last} + $judged]' <<< "$scheduled_jobs_json")"
+done
+
+health_json="$(jq -nc --argjson scheduled_jobs "$scheduled_jobs_json" --argjson oom "${oom_json:-null}" --argjson healthy "$healthy" --argjson reasons "$reasons_json" --argjson node_pressure "$node_pressure" --argjson deployed "$deployed_json" --argjson not_ready "$not_ready_json" --argjson unhealthy_since "$unhealthy_since" --arg at "$at" \
+  '{healthy: $healthy, reasons: $reasons, unhealthy_since: $unhealthy_since, not_ready_nodes: $not_ready, node_pressure: $node_pressure, deployed: $deployed, oom_kills: $oom, scheduled_jobs: $scheduled_jobs, at: $at}')"
 files_json="$(jq -n --arg content "$health_json" --arg file "$HEALTH_GIST_FILE" '{($file): {content: $content}}')"
 
 if [ "$healthy" = "true" ]; then

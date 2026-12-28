@@ -30,6 +30,12 @@ FAKE_KUBECTL = textwrap.dedent(
     if args[:2] == ["get", "deployment"]:
         sys.stdout.write(str(state["controller_replicas"]))
         sys.exit(0)
+    if args[:2] == ["get", "cronjob"]:
+        cronjob = state.get("cronjobs", {}).get(args[args.index("-n") + 1] + "/" + args[2])
+        if cronjob is None:
+            sys.exit(1)
+        sys.stdout.write(cronjob if isinstance(cronjob, str) else json.dumps(cronjob))
+        sys.exit(0)
     if args[:2] == ["get", "autoscalingrunnerset"]:
         sys.exit(0 if args[2] in state["scale_sets"] else 1)
     if args[:2] == ["get", "pods"] and "-A" not in args:
@@ -159,6 +165,59 @@ class HeartbeatTest(unittest.TestCase):
         self.assertTrue(health["healthy"])
         self.assertEqual(health["oom_kills"], {"recorded": 2, "latest_at": "2026-01-01T10:00:00Z", "latest_cause": "OOMKilled", "latest_limit": "8Gi"})
         self.assertNotIn("secret", json.dumps(files))
+
+    def scheduled_job(self, cronjob: dict[str, object] | str | None, previous: dict[str, object] | None = None) -> dict[str, object]:
+        """What one tick publishes of a CronJob whose last success may be an hour old. A tick with a late job still refreshes the gist: the fleet takes work whether or not somebody's backup ran."""
+        cronjobs = {} if cronjob is None else {"example-ns/example-cronjob": cronjob}
+        result, files = self.tick(env={"HEARTBEAT_SCHEDULED_JOBS": "nightly-copy=example-ns/example-cronjob=3600"}, state_extra={"cronjobs": cronjobs}, previous=previous)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(TIMESTAMP_FILE, files)
+        self.assertNotIn("example-", files[HEALTH_FILE])
+        [entry] = json.loads(files[HEALTH_FILE])["scheduled_jobs"]
+        self.assertEqual(entry.pop("label"), "nightly-copy")
+        return entry
+
+    @staticmethod
+    def ago(seconds: int) -> str:
+        return (datetime.now(timezone.utc) - timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def test_a_scheduled_job_that_succeeded_in_time_has_no_problem(self) -> None:
+        last = self.ago(3000)
+        self.assertEqual(self.scheduled_job({"metadata": {"creationTimestamp": self.ago(90000)}, "status": {"lastSuccessfulTime": last}}), {"last_success_at": last, "problem": None, "since": None})
+
+    def test_a_scheduled_job_past_its_age_is_overdue_since_it_passed_it(self) -> None:
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        last, passed = ((now - timedelta(seconds=s)).strftime("%Y-%m-%dT%H:%M:%SZ") for s in (5000, 1400))
+        # Suspended and failing alike: only a success counts, not that the job was started.
+        cronjob = {"metadata": {"creationTimestamp": self.ago(90000)}, "spec": {"suspend": True}, "status": {"lastScheduleTime": self.ago(60), "lastSuccessfulTime": last}}
+        self.assertEqual(self.scheduled_job(cronjob), {"last_success_at": last, "problem": "overdue", "since": passed})
+
+    def test_a_scheduled_job_that_never_succeeded_is_counted_from_its_creation(self) -> None:
+        new = self.scheduled_job({"metadata": {"creationTimestamp": self.ago(600)}, "status": {}})
+        self.assertEqual(new, {"last_success_at": None, "problem": None, "since": None})
+        old = self.scheduled_job({"metadata": {"creationTimestamp": self.ago(5000)}})
+        self.assertEqual((old["last_success_at"], old["problem"]), (None, "overdue"))
+
+    def test_a_scheduled_job_that_is_missing_or_unreadable_is_a_problem_since_it_was_first_seen(self) -> None:
+        for cronjob in (None, "not json"):
+            with self.subTest(cronjob):
+                first = self.scheduled_job(cronjob)
+                self.assertEqual((first["last_success_at"], first["problem"]), (None, "unreadable"))
+                since = self.ago(1000)
+                again = self.scheduled_job(cronjob, previous={"healthy": True, "scheduled_jobs": [{"label": "nightly-copy", "last_success_at": None, "problem": "unreadable", "since": since}]})
+                self.assertEqual(again["since"], since)
+
+    def test_a_malformed_scheduled_job_setting_stops_the_tick(self) -> None:
+        for setting in ("example-ns/example-cronjob=3600", "a=b=3600", "a=b/c=soon"):
+            with self.subTest(setting):
+                result, files = self.tick(env={"HEARTBEAT_SCHEDULED_JOBS": setting})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("HEARTBEAT_SCHEDULED_JOBS", result.stderr)
+                self.assertEqual(files, {})
+
+    def test_with_no_scheduled_job_configured_the_list_is_empty(self) -> None:
+        _, files = self.tick()
+        self.assertEqual(json.loads(files[HEALTH_FILE])["scheduled_jobs"], [])
 
     def test_an_empty_oom_record_differs_from_an_unreadable_one(self) -> None:
         _, files = self.tick(state_extra={"configmaps": {"oom-kills": {"records": "[]"}}})

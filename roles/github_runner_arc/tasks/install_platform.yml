@@ -567,7 +567,7 @@
             containers:
               - name: heartbeat
                 image: "{{ github_runner_arc_heartbeat_image }}"
-                env: "{{ github_runner_arc_heartbeat_env + github_runner_arc_heartbeat_controller_env + github_runner_arc_heartbeat_role_env }}"
+                env: "{{ github_runner_arc_heartbeat_env + github_runner_arc_heartbeat_controller_env + github_runner_arc_heartbeat_role_env + github_runner_arc_heartbeat_scheduled_jobs_env }}"
                 resources:
                   requests:
                     cpu: "50m"
@@ -617,6 +617,13 @@
         [{'name': 'FLEET_ROLE_STATUS_CONFIGMAP', 'value': github_runner_arc_role_controller_status_configmap}]
         if github_runner_arc_role_controller_enabled | bool else []
       }}
+    # Passed only when a job is watched, for the same reason. The Jinja loop joins each map into the token scripts/heartbeat.sh reads.
+    github_runner_arc_heartbeat_scheduled_jobs_env: >-
+      {{
+        [{'name': 'HEARTBEAT_SCHEDULED_JOBS', 'value': github_runner_arc_heartbeat_scheduled_jobs_tokens | trim}]
+        if github_runner_arc_heartbeat_scheduled_jobs | length > 0 else []
+      }}
+    github_runner_arc_heartbeat_scheduled_jobs_tokens: "{% for job in github_runner_arc_heartbeat_scheduled_jobs %}{{ job.label }}={{ job.namespace }}/{{ job.name }}={{ job.max_age_seconds }} {% endfor %}"
     github_runner_arc_heartbeat_controller_env: >-
       {{
         [{'name': 'HEARTBEAT_CONTROLLER_NAMESPACE', 'value': github_runner_arc_controller_namespace}]

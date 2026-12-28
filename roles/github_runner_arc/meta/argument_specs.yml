@@ -309,6 +309,28 @@ argument_specs:
         type: int
         default: 180
         description: How often the heartbeat checks the cluster.
+      github_runner_arc_heartbeat_scheduled_jobs:
+        type: list
+        elements: dict
+        default: []
+        description: CronJobs whose last success the heartbeat publishes, for scripts/fleet-alert.sh to announce when it is too old.
+        options:
+          label:
+            type: str
+            required: true
+            description: What the job is called in the gist and the alert.
+          namespace:
+            type: str
+            required: true
+            description: The CronJob's namespace, where the heartbeat ServiceAccount needs get on it.
+          name:
+            type: str
+            required: true
+            description: The CronJob's name.
+          max_age_seconds:
+            type: int
+            required: true
+            description: The oldest its last success may be.
       github_runner_arc_heartbeat_bootstrap_gist:
         type: bool
         default: true
