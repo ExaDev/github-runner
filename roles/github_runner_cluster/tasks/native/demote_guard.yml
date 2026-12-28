@@ -1,0 +1,34 @@
+---
+# The guards of a demotion (demote.yml), included before anything is decided and again under the fleet-regrade Lease and after the drain. Only reads, under --check too; a refusal changes nothing.
+
+- name: Read which nodes are etcd voters and whether each is Ready
+  become: "{{ github_runner_cluster_native_api_become }}"
+  ansible.builtin.command:
+    argv: >-
+      {{ github_runner_cluster_native_api_argv + ['get', 'nodes', '--request-timeout=' ~ github_runner_cluster_cluster_read_timeout ~ 's', '-o',
+         'jsonpath={range .items[*]}{.metadata.name}{","}{.status.conditions[?(@.type=="Ready")].status}{","}{.metadata.labels.node-role\.kubernetes\.io/etcd}{"\n"}{end}'] }}
+  environment: "{{ github_runner_cluster_native_api_environment }}"
+  delegate_to: "{{ github_runner_cluster_native_api_host }}"
+  register: github_runner_cluster_native_voters
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  timeout: "{{ github_runner_cluster_cluster_read_timeout | int }}"
+
+- name: Refuse unless at least three other voters, every one Ready, hold quorum without this server
+  vars:
+    github_runner_cluster_native_voter_problems: >-
+      {{ github_runner_cluster_native_voters | exadev.github_runner.cluster_native_voter_blockers(github_runner_cluster_effective_node_name,
+                                                                                                  github_runner_cluster_native_demotion_min_voters) }}
+  ansible.builtin.fail:
+    msg: >-
+      Not demoting {{ inventory_hostname }}: {{ github_runner_cluster_native_voter_problems | join('; ') }}. A demotion takes a vote away only
+      while enough Ready voters remain for etcd to keep a quorum that tolerates a failure, so add a server first, then demote this one.
+      Nothing was changed.
+  when: github_runner_cluster_native_voter_problems | length > 0
+
+- name: Refuse to demote this server while another server's k3s has only just started
+  # The voters counted above are Ready, which lags a restart, so a voter that is restarting over and over can be counted on to hold quorum.
+  ansible.builtin.include_tasks: servers_settled.yml
+  vars:
+    github_runner_cluster_settled_action: "demoting {{ inventory_hostname }}"

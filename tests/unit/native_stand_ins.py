@@ -234,8 +234,16 @@ case "$*" in
   "label "*cgroup-writable=true) if [ -e "$state/labelled" ]; then echo "node/laptop not labeled"; else touch "$state/labelled"; echo "node/laptop labeled"; fi ;;
   "label "*cgroup-writable-) rm -f "$state/labelled"; echo "node/laptop unlabeled" ;;
   "get node "*) if [ -e "$state/node-ready" ]; then cat "$state/node-ready"; else printf 'True,True'; fi ;;
-  # The regrade Lease, as JSON, and nothing when there is none; any other Lease is a node's, whose renew time is asked for.
-  "get lease fleet-regrade "*) [ ! -e "$state/fleet-regrade-lease" ] || cat "$state/fleet-regrade-lease" ;;
+  # The regrade Lease, as JSON: when there is none, nothing with --ignore-not-found and otherwise the API's NotFound; any other Lease is a node's, whose renew time is asked for.
+  "get lease fleet-regrade "*)
+    if [ -e "$state/fleet-regrade-lease" ]; then cat "$state/fleet-regrade-lease"; else
+      case "$*" in *--ignore-not-found*) ;; *) echo 'Error from server (NotFound): leases.coordination.k8s.io "fleet-regrade" not found' >&2; exit 1 ;; esac
+    fi ;;
+  # A write of the Lease: what was written is kept, and its holder logged among the calls, so a test can see where in the run it was taken and given back.
+  "create -f -"|"replace -f -")
+    cat > "$state/fleet-regrade-lease"
+    holder=$(sed -n 's/.*"holderIdentity": "\([^"]*\)".*/\1/p' "$state/fleet-regrade-lease")
+    echo "kubectl lease ${holder:-released}" >> "$STUB/calls.log" ;;
   "get lease "*) if [ -e "$state/lease" ]; then cat "$state/lease"; else echo 2099-01-01T00:00:00Z; fi ;;
   "get pods "*) [ -e "$state/runner-pods" ] && cat "$state/runner-pods"; exit 0 ;;
   # The API's readiness: not ready for as many reads as the file api-unready-reads says, then ok.

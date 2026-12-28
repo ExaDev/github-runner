@@ -1,0 +1,29 @@
+---
+# Takes the fleet-regrade Lease for a Compose server's turn that takes a running member away (tasks/start_server.yml), and checks again while holding it, since another run may have taken a server away between the turn's first check and the claim. A recheck that refuses has touched nothing, so the Lease is given back. Once the server is started it is given back only after its node is Ready again (tasks/start_server.yml); a start or wait that fails leaves it to expire, so that nothing else takes a member away from a cluster that may be short of this one.
+
+- name: Reach the cluster through this server's own container
+  ansible.builtin.include_tasks: native/api.yml
+  vars:
+    github_runner_cluster_native_api_self: true
+
+- name: Take the fleet-regrade Lease for this server's turn
+  ansible.builtin.include_tasks: lease_claim.yml
+  vars:
+    github_runner_cluster_lease_action: "recreating {{ github_runner_cluster_node_container }} on {{ inventory_hostname }}"
+    github_runner_cluster_lease_holder: "{{ github_runner_cluster_server_lease_holder }}"
+    github_runner_cluster_lease_seconds: "{{ github_runner_cluster_server_lease_seconds }}"
+
+- name: Check again, while holding the Lease, and give it back if that refuses
+  block:
+    - name: Check again that recreating this server takes no quorum away
+      ansible.builtin.include_tasks: server_recreate_check.yml
+  rescue:
+    - name: Give the Lease back, since nothing was touched
+      ansible.builtin.include_tasks: lease_release.yml
+      vars:
+        github_runner_cluster_lease_holder: "{{ github_runner_cluster_server_lease_holder }}"
+      when: github_runner_cluster_lease_claimed | bool
+
+    - name: Fail with the refusal
+      ansible.builtin.fail:
+        msg: "{{ ansible_failed_result.msg }}"

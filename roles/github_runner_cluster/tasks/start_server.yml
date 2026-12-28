@@ -1,5 +1,5 @@
 ---
-# One server's turn of starting the k3s servers (see tasks/start_servers.yml, which gives each server of the play its turn, one at a time): checks whether Compose would recreate this server's container and whether that is safe, starts it, and, when it was recreated, waits for its node to report Ready again, so that the next server's turn finds a whole quorum. Runs for the host whose turn it is, and needs the .env already templated.
+# One server's turn of starting the k3s servers (see tasks/start_servers.yml, which gives each server of the play its turn, one at a time): checks whether Compose would recreate this server's container and whether that is safe, takes the fleet-regrade Lease and checks again when that takes a running member away (tasks/server_lease.yml), starts it, and, when it was recreated, waits for its node to report Ready again, so that the next server's turn finds a whole quorum. Runs for the host whose turn it is, and needs the .env already templated.
 
 - name: Check whether Compose would recreate this server's container, and refuse if that would take quorum away
   ansible.builtin.include_tasks: server_recreate_check.yml
@@ -21,6 +21,18 @@
     - ansible_check_mode
     - not github_runner_cluster_dir_state.stat.exists
 
+- name: Note whether this turn takes a running server's etcd member away
+  # Only then is there quorum to protect: a container Compose keeps or only starts, and a bootstrap server nothing has joined, take no member from the cluster, so a first bootstrap, and a single server whose API is down, need no API to take a Lease from.
+  ansible.builtin.set_fact:
+    github_runner_cluster_server_takes_member: >-
+      {{ github_runner_cluster_etcd_lan_switch | length > 0
+         or (github_runner_cluster_recreate_reason | length > 0 and github_runner_cluster_recreate_running | bool and github_runner_cluster_recreate_held | bool) }}
+    github_runner_cluster_lease_claimed: false
+
+- name: Take the fleet-regrade Lease and check again while holding it
+  ansible.builtin.include_tasks: server_lease.yml
+  when: github_runner_cluster_server_takes_member | bool
+
 - name: Start k3s via docker compose (bootstrapping or joining, per this host's own .env)
   ansible.builtin.include_tasks: server_compose_up.yml
   when:
@@ -41,3 +53,9 @@
   # Only for the one server whose running member this run moves (tasks/etcd_lan.yml). The check above has already refused unless every other server is Ready; see tasks/etcd_lan_move.yml for the rest.
   ansible.builtin.include_tasks: etcd_lan_move.yml
   when: github_runner_cluster_etcd_lan_switch | length > 0
+
+- name: Give the fleet-regrade Lease back, now this server's node is Ready again
+  ansible.builtin.include_tasks: lease_release.yml
+  vars:
+    github_runner_cluster_lease_holder: "{{ github_runner_cluster_server_lease_holder }}"
+  when: github_runner_cluster_lease_claimed | bool

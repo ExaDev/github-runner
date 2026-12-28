@@ -260,10 +260,10 @@ class TurnTest(unittest.TestCase):
     def test_the_move_takes_the_place_of_the_plain_start_in_the_moving_server_s_turn(self) -> None:
         tasks = yaml.safe_load((ROLE / "tasks" / "start_server.yml").read_text())
         includes = [task.get("ansible.builtin.include_tasks") for task in tasks]
-        self.assertEqual(includes, ["server_recreate_check.yml", None, None, "server_compose_up.yml", "server_ready.yml", "etcd_lan_move.yml"])
-        for task in tasks[3:5]:
+        self.assertEqual(includes, ["server_recreate_check.yml", None, None, None, "server_lease.yml", "server_compose_up.yml", "server_ready.yml", "etcd_lan_move.yml", "lease_release.yml"])
+        for task in tasks[5:7]:
             self.assertIn("github_runner_cluster_etcd_lan_switch == ''", task["when"])
-        self.assertEqual(tasks[5]["when"], "github_runner_cluster_etcd_lan_switch | length > 0")
+        self.assertEqual(tasks[7]["when"], "github_runner_cluster_etcd_lan_switch | length > 0")
 
     def test_the_move_updates_etcd_only_after_checking_and_moves_back_on_any_failure(self) -> None:
         (report, move) = yaml.safe_load((ROLE / "tasks" / "etcd_lan_move.yml").read_text())

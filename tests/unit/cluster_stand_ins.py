@@ -193,13 +193,35 @@ elif command == "compose" and "config" in args:
         die("no configuration to render")
     print(text, end="")
 elif command == "exec":
-    container, rest = args[1], args[2:]
+    words = args[2:] if args[1] == "--interactive" else args[1:]
+    container, rest = words[0], words[1:]
     if read("containers", container + ".state") != "running":
         die("Error response from daemon: container " + container + " is not running")
-    if rest[:2] == ["kubectl", "get"]:
+    if rest[:2] in (["kubectl", "create"], ["kubectl", "replace"]):
+        # As kubectl does it: create fails on a Lease that exists, replace on one that changed since it was read, and the manifest comes on standard input, which docker exec passes on only with --interactive.
+        import json
+        if args[1] != "--interactive":
+            die("kubectl -f - needs docker exec --interactive")
+        manifest = json.loads(sys.stdin.read())
+        current = read("fleet-regrade.lease")
+        if rest[1] == "create" and current is not None:
+            die('Error from server (AlreadyExists): leases.coordination.k8s.io "fleet-regrade" already exists')
+        if rest[1] == "replace" and (current is None or json.loads(current)["metadata"]["resourceVersion"] != manifest["metadata"].get("resourceVersion")):
+            die("Error from server (Conflict): the object has been modified")
+        manifest["metadata"]["resourceVersion"] = str(int(json.loads(current)["metadata"]["resourceVersion"]) + 1 if current else 1)
+        write("fleet-regrade.lease", text=json.dumps(manifest))
+        holder = manifest["spec"]["holderIdentity"]
+        with open(p("calls.log"), "a") as log:
+            log.write("lease " + (holder or "released") + "\\n")
+        # What the cluster looks like by the time the holder looks again, for a test of the check made under the Lease.
+        if holder and read("nodes-after-claim") is not None:
+            write("cluster.nodes", text=read("nodes-after-claim"))
+    elif rest[:2] == ["kubectl", "get"]:
         if read("containers", container + ".kubectl-fails") is not None:
             die("The connection to the server 127.0.0.1:6443 was refused")
         if rest[2:4] == ["lease", "fleet-regrade"]:
+            if read("fleet-regrade.lease") is None and "--ignore-not-found" not in rest:
+                die('Error from server (NotFound): leases.coordination.k8s.io "fleet-regrade" not found')
             print(read("fleet-regrade.lease") or "", end="")
         elif rest[2] == "nodes":
             print(read("cluster.nodes") or "", end="")

@@ -431,6 +431,12 @@ github_runner_cluster_colima_guest_baseline_gib: 3.4
 github_runner_cluster_colima_runner_memory_limit_gib: ""
 # Derived, never set directly: how long the Lease a resize takes lasts if its holder never gives it back. It covers the holder's long steps, each bounded by its own timeout: the wait for the runner pods and the drain (github_runner_cluster_native_runner_wait_timeout each), and the stop, the start and the wait for the node to come back (github_runner_cluster_native_ready_timeout each). A holder that is working never loses it; one that crashed blocks other steps for no longer than this.
 github_runner_cluster_colima_resize_lease_seconds: "{{ 2 * (github_runner_cluster_native_runner_wait_timeout | int) + 3 * (github_runner_cluster_native_ready_timeout | int) }}"
+# Derived, never set directly: how long the Lease a server's turn takes (a Compose recreate or etcd move, a native restart, promotion or demotion) lasts if it is never given back, which is when a server did not come back or its run was stopped. It covers a promotion's or demotion's wait for the runner pods and drain (github_runner_cluster_native_runner_wait_timeout each), the start, the wait for the node (github_runner_cluster_server_ready_timeout each) and an etcd move's settling, twice for its rollback. A Compose start has no bound of its own, so one that outlasts this is protected only by the other steps' Ready checks.
+github_runner_cluster_server_lease_seconds: >-
+  {{ 2 * (github_runner_cluster_native_runner_wait_timeout | int) + 3 * (github_runner_cluster_server_ready_timeout | int)
+     + 2 * (github_runner_cluster_etcd_lan_settle_seconds | int) }}
+# Derived, never set directly: who a server's turn holds the Lease as. It names the node but is never a node name, as a resize's holder is not, so the node's own regrade service reads it as held by another. A run stopped part way takes it back on the same node's next turn.
+github_runner_cluster_server_lease_holder: "server-turn/{{ github_runner_cluster_effective_node_name }}"
 # Derived, never set directly: who a resize holds the Lease as. It names the node but is never a node name, so that the node's own regrade service, which holds it by node name, reads it as held by another and does not step meanwhile.
 github_runner_cluster_colima_resize_lease_holder: "colima-resize/{{ github_runner_cluster_effective_node_name }}"
 # Not a setting: the kubelet's image GC period, the 5 minutes between its rounds of image garbage collection (ImageGCPeriod in kubernetes pkg/kubelet/kubelet.go, a constant no flag changes).

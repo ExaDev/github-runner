@@ -6,7 +6,7 @@
 # - restart: the server runs and something it reads changed. Its etcd member is away while k3s restarts.
 # - start: the server unit is installed and stopped; it is started, and rejoins with its own datastore.
 #
-# Every one but a start, and a first start that bootstraps, goes ahead only while every other etcd voter the cluster lists is Ready, read from each node's etcd role label (plugins/filter/cluster_native.py's cluster_native_voter_blockers), never from the inventory, since a host's role can change at run time; a restart also waits until every other server of the inventory's k3s has run for github_runner_cluster_server_stability_window (tasks/servers_settled.yml). Under --check the guard still reads and refuses, and the change is reported, not made.
+# Every one but a start, and a first start that bootstraps, goes ahead only while every other etcd voter the cluster lists is Ready, read from each node's etcd role label (plugins/filter/cluster_native.py's cluster_native_voter_blockers), never from the inventory, since a host's role can change at run time; a restart also waits until every other server of the inventory's k3s has run for github_runner_cluster_server_stability_window (tasks/servers_settled.yml). A restart or promotion of a cluster with another voter holds the fleet-regrade Lease from before its guards are checked again until the node is back (turn_lease.yml). Under --check the guards and the Lease still read and refuse, and the change is reported, not made.
 
 - name: Work out what this server's unit needs
   ansible.builtin.set_fact:
@@ -21,46 +21,23 @@
   vars:
     github_runner_cluster_native_api_self: "{{ github_runner_cluster_native_server_active | bool }}"
 
-- name: Read which nodes are etcd voters and whether each is Ready
-  # A voter is a node with k3s's etcd role label, which k3s puts on every server whose etcd is a member. Comma-separated, since either of the last two fields can be empty.
-  become: "{{ github_runner_cluster_native_api_become }}"
-  ansible.builtin.command:
-    argv: >-
-      {{ github_runner_cluster_native_api_argv + ['get', 'nodes', '--request-timeout=' ~ github_runner_cluster_cluster_read_timeout ~ 's', '-o',
-         'jsonpath={range .items[*]}{.metadata.name}{","}{.status.conditions[?(@.type=="Ready")].status}{","}{.metadata.labels.node-role\.kubernetes\.io/etcd}{"\n"}{end}'] }}
-  environment: "{{ github_runner_cluster_native_api_environment }}"
-  # Ansible resolves delegate_to before it evaluates when, so a task that is skipped because there is no other server still needs a host here.
-  delegate_to: "{{ github_runner_cluster_native_api_host if github_runner_cluster_native_api_host | length > 0 else inventory_hostname }}"
-  register: github_runner_cluster_native_voters
-  changed_when: false
-  failed_when: false
-  check_mode: false
-  timeout: "{{ github_runner_cluster_cluster_read_timeout | int }}"
-  when:
-    - github_runner_cluster_native_turn in ['promote', 'restart'] or (github_runner_cluster_native_turn == 'first start' and not github_runner_cluster_native_cluster_init | bool)
-    - github_runner_cluster_native_api_host | length > 0
+- name: Check that the turn takes no quorum away
+  ansible.builtin.include_tasks: native/turn_guard.yml
 
-- name: Refuse while another etcd voter is not Ready
-  vars:
-    github_runner_cluster_native_voter_problems: >-
-      {{ github_runner_cluster_native_voters | exadev.github_runner.cluster_native_voter_blockers(github_runner_cluster_effective_node_name) }}
-  ansible.builtin.fail:
-    msg: >-
-      Not going ahead with the {{ github_runner_cluster_native_turn }} of {{ github_runner_cluster_native_server_service }} on {{ inventory_hostname }}:
-      {{ github_runner_cluster_native_voter_problems | join('; ') }}. A native server is restarted, started for the first time beside a
-      cluster, or promoted from an agent only while every other voter is Ready, so that the cluster keeps its quorum and a learner is only
-      added beside a healthy membership. Bring the other voters back and run again. Nothing was changed.
-  when:
-    - github_runner_cluster_native_voters is not skipped
-    - github_runner_cluster_native_voter_problems | length > 0
+- name: Note whether this turn takes a node or an etcd member from a running cluster
+  # A restart stops this server's member, and a promotion empties the node and adds a member; both only matter while the cluster lists another voter. A start or first start brings a member or a new cluster and takes nothing away.
+  ansible.builtin.set_fact:
+    github_runner_cluster_native_takes_node: >-
+      {{ github_runner_cluster_native_turn in ['restart', 'promote']
+         and (github_runner_cluster_native_voters | exadev.github_runner.cluster_native_other_voters(github_runner_cluster_effective_node_name) | length > 0) }}
+    github_runner_cluster_lease_claimed: false
 
-- name: Refuse to restart this server while another server's k3s has only just started
-  # Only a restart takes this server's etcd member away; a promotion adds a learner and a start or first start brings a member back. Ready, checked above, lags a restart, so a server that is restarting over and over can pass it.
-  ansible.builtin.include_tasks: servers_settled.yml
+- name: Take the fleet-regrade Lease and check again while holding it
+  ansible.builtin.include_tasks: native/turn_lease.yml
   vars:
-    github_runner_cluster_settled_action: >-
-      restarting {{ github_runner_cluster_native_server_service }} on {{ inventory_hostname }}
-  when: github_runner_cluster_native_turn == 'restart'
+    github_runner_cluster_lease_action: "going ahead with the {{ github_runner_cluster_native_turn }} of {{ github_runner_cluster_native_server_service }} on {{ inventory_hostname }}"
+    github_runner_cluster_lease_guard_tasks: native/turn_guard.yml
+  when: github_runner_cluster_native_takes_node | bool
 
 - name: Report what a real run would do to this server
   ansible.builtin.debug:
@@ -76,7 +53,9 @@
     - github_runner_cluster_native_turn | length > 0
   block:
     - name: Empty the node before it stops running the agent
-      ansible.builtin.include_tasks: native/drain.yml
+      ansible.builtin.include_tasks: native/turn_drain.yml
+      vars:
+        github_runner_cluster_lease_guard_tasks: native/turn_guard.yml
       when: github_runner_cluster_native_turn == 'promote'
 
     - name: Read the time on the host, before the server is started or restarted
@@ -167,3 +146,9 @@
         argv: "{{ github_runner_cluster_native_api_argv + ['uncordon', github_runner_cluster_effective_node_name] }}"
       changed_when: true
       when: github_runner_cluster_native_turn == 'promote'
+
+- name: Give the fleet-regrade Lease back, now this server's turn is done
+  ansible.builtin.include_tasks: lease_release.yml
+  vars:
+    github_runner_cluster_lease_holder: "{{ github_runner_cluster_server_lease_holder }}"
+  when: github_runner_cluster_lease_claimed | bool

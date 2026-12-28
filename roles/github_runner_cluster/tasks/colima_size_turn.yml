@@ -39,41 +39,14 @@
   vars:
     github_runner_cluster_native_api_self: "{{ github_runner_cluster_docker_role == 'server' }}"
 
-- name: Read the fleet-regrade Lease
-  # A read that fails is recorded rather than failing here, so the refusal below says why. Bounded by github_runner_cluster_cluster_read_timeout, as the API call's --request-timeout.
-  become: "{{ github_runner_cluster_native_api_become }}"
-  ansible.builtin.command:
-    argv: >-
-      {{ github_runner_cluster_native_api_argv + ['get', 'lease', github_runner_cluster_regrade_lease_name, '--namespace', github_runner_cluster_regrade_lease_namespace,
-         '--output', 'json', '--request-timeout=' ~ github_runner_cluster_cluster_read_timeout ~ 's'] }}
-  environment: "{{ github_runner_cluster_native_api_environment }}"
-  delegate_to: "{{ github_runner_cluster_native_api_host }}"
-  register: github_runner_cluster_colima_size_lease
-  changed_when: false
-  failed_when: false
-  check_mode: false
+- name: Take the fleet-regrade Lease
+  # Refusing while another holds it, and given back in the always section below. Under --check only read.
+  ansible.builtin.include_tasks: lease_claim.yml
+  vars:
+    github_runner_cluster_lease_action: "{{ github_runner_cluster_colima_size_action }}"
+    github_runner_cluster_lease_holder: "{{ github_runner_cluster_colima_resize_lease_holder }}"
+    github_runner_cluster_lease_seconds: "{{ github_runner_cluster_colima_resize_lease_seconds }}"
   when: github_runner_cluster_colima_size_live | bool
-
-- name: Work out whether the resize may take the Lease
-  ansible.builtin.set_fact:
-    github_runner_cluster_colima_size_claim: >-
-      {{ github_runner_cluster_colima_size_lease
-         | exadev.github_runner.cluster_lease_claim(github_runner_cluster_colima_resize_lease_holder, now().timestamp(),
-                                                    github_runner_cluster_colima_resize_lease_seconds, github_runner_cluster_regrade_lease_name,
-                                                    github_runner_cluster_regrade_lease_namespace) }}
-  when: github_runner_cluster_colima_size_live | bool
-
-- name: Refuse while another step holds the Lease, or when it cannot be read
-  ansible.builtin.fail:
-    msg: >-
-      Not {{ github_runner_cluster_colima_size_action }}:
-      {{ ('the fleet-regrade Lease is held by ' ~ github_runner_cluster_colima_size_claim.holder ~ ', which is taking a node away now')
-         if github_runner_cluster_colima_size_claim.state == 'held'
-         else ('the fleet-regrade Lease cannot be read (' ~ github_runner_cluster_colima_size_claim.problem ~ ')') }}.
-      Only one node is taken away at a time. Nothing was changed; run again once the Lease is free.
-  when:
-    - github_runner_cluster_colima_size_live | bool
-    - github_runner_cluster_colima_size_claim.verb | length == 0
 
 - name: Report the resize a real run would make
   ansible.builtin.debug:
@@ -89,20 +62,6 @@
 - name: Resize the VM
   when: not ansible_check_mode
   block:
-    - name: Take the fleet-regrade Lease
-      # The write fails if the Lease changed, or was created, since it was read, so two steps can never both take it. The Lease is piped to `kubectl create -f -` or `replace -f -`, and docker exec passes its standard input on only with --interactive; a native server's `k3s kubectl` reads it directly.
-      become: "{{ github_runner_cluster_native_api_become }}"
-      ansible.builtin.command:
-        argv: >-
-          {{ ((github_runner_cluster_native_api_argv[:2] + ['--interactive'] + github_runner_cluster_native_api_argv[2:])
-              if github_runner_cluster_native_api_argv[0] == 'docker' else github_runner_cluster_native_api_argv)
-             + [github_runner_cluster_colima_size_claim.verb, '-f', '-'] }}
-        stdin: "{{ github_runner_cluster_colima_size_claim.manifest | to_json }}"
-      environment: "{{ github_runner_cluster_native_api_environment }}"
-      delegate_to: "{{ github_runner_cluster_native_api_host }}"
-      changed_when: true
-      when: github_runner_cluster_colima_size_live | bool
-
     - name: Empty the node
       ansible.builtin.include_tasks: native/drain.yml
       vars:
@@ -205,34 +164,9 @@
         state: absent
       when: github_runner_cluster_runtime_held.rc | default(1) == 0
 
-    - name: Read the Lease again, to give it back
-      become: "{{ github_runner_cluster_native_api_become }}"
-      ansible.builtin.command:
-        argv: >-
-          {{ github_runner_cluster_native_api_argv + ['get', 'lease', github_runner_cluster_regrade_lease_name, '--namespace', github_runner_cluster_regrade_lease_namespace,
-             '--output', 'json', '--request-timeout=' ~ github_runner_cluster_cluster_read_timeout ~ 's'] }}
-      environment: "{{ github_runner_cluster_native_api_environment }}"
-      delegate_to: "{{ github_runner_cluster_native_api_host }}"
-      register: github_runner_cluster_colima_size_lease_held
-      changed_when: false
-      failed_when: false
-      when: github_runner_cluster_colima_size_live | bool
-
     - name: Give the Lease back, if this resize still holds it
       # A Lease that cannot be given back now (this server's API did not come back) expires on its own after github_runner_cluster_colima_resize_lease_seconds.
+      ansible.builtin.include_tasks: lease_release.yml
       vars:
-        github_runner_cluster_colima_size_release: >-
-          {{ github_runner_cluster_colima_size_lease_held | exadev.github_runner.cluster_lease_release(github_runner_cluster_colima_resize_lease_holder) }}
-      become: "{{ github_runner_cluster_native_api_become }}"
-      ansible.builtin.command:
-        argv: >-
-          {{ ((github_runner_cluster_native_api_argv[:2] + ['--interactive'] + github_runner_cluster_native_api_argv[2:])
-              if github_runner_cluster_native_api_argv[0] == 'docker' else github_runner_cluster_native_api_argv)
-             + [github_runner_cluster_colima_size_release.verb, '-f', '-'] }}
-        stdin: "{{ github_runner_cluster_colima_size_release.manifest | to_json }}"
-      environment: "{{ github_runner_cluster_native_api_environment }}"
-      delegate_to: "{{ github_runner_cluster_native_api_host }}"
-      changed_when: true
-      when:
-        - github_runner_cluster_colima_size_live | bool
-        - github_runner_cluster_colima_size_release.verb | length > 0
+        github_runner_cluster_lease_holder: "{{ github_runner_cluster_colima_resize_lease_holder }}"
+      when: github_runner_cluster_colima_size_live | bool

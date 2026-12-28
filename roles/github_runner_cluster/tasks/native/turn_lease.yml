@@ -1,0 +1,23 @@
+---
+# Takes the fleet-regrade Lease for a native server's turn or demotion that takes a node or an etcd member away, and runs the step's guards again while holding it (github_runner_cluster_lease_guard_tasks), since another run may have taken a server away between their first reads and the claim. A guard that refuses has touched nothing, so the Lease is given back. Takes github_runner_cluster_lease_action, as tasks/lease_claim.yml does.
+
+- name: Take the fleet-regrade Lease
+  ansible.builtin.include_tasks: lease_claim.yml
+  vars:
+    github_runner_cluster_lease_holder: "{{ github_runner_cluster_server_lease_holder }}"
+    github_runner_cluster_lease_seconds: "{{ github_runner_cluster_server_lease_seconds }}"
+
+- name: Check again, while holding the Lease, and give it back if that refuses
+  when: not ansible_check_mode
+  block:
+    - name: Run the step's guards again
+      ansible.builtin.include_tasks: "{{ github_runner_cluster_lease_guard_tasks }}"
+  rescue:
+    - name: Give the Lease back, since nothing was touched
+      ansible.builtin.include_tasks: lease_release.yml
+      vars:
+        github_runner_cluster_lease_holder: "{{ github_runner_cluster_server_lease_holder }}"
+
+    - name: Fail with the refusal
+      ansible.builtin.fail:
+        msg: "{{ ansible_failed_result.msg }}"
