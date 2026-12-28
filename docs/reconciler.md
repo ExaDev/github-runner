@@ -28,7 +28,7 @@ Set these in the variables of the inventory host that installs ARC (the host `ar
 | `github_runner_arc_reconciler_check_mode` | `true` | Run with `--check`, reporting only. |
 | `github_runner_arc_reconciler_schedule` | `*/5 * * * *` | How often a pass looks for a new commit. |
 | `github_runner_arc_reconciler_resync_seconds` | `3600` | How long an applied commit stands before it is applied again. |
-| `github_runner_arc_reconciler_deadline_seconds` | `3600` | How long one pass may run before it is stopped. |
+| `github_runner_arc_reconciler_deadline_seconds` | `6600` | How long one pass may run before it is stopped; long enough to upgrade every scale set, and below the lock's expiry. |
 | `github_runner_arc_reconciler_op_secret` | `github-runner-reconciler-op` | The Secret holding the 1Password token. |
 | `github_runner_arc_reconciler_git_secret` | `github-runner-reconciler-git` | The Secret holding the deploy key. |
 | `github_runner_arc_reconciler_status_configmap` | `reconciler-status` | Where each attempt is recorded. |
@@ -90,7 +90,7 @@ A run the reconciler started sets `github_runner_arc_reconciler_running`, and th
 
 ## One run at a time
 
-Every run of the ARC role that changes the cluster holds the deploy lock, a Lease (`github_runner_arc_deploy_lock_namespace`/`github_runner_arc_deploy_lock_name`, default `kube-system/github-runner-arc-deploy`), from before its first change until it ends, whether an operator or the reconciler started it. The hosts of one run that install ARC share it. A run that finds the lock held by another fails before changing anything and names the holder; a reconciler pass that fails this way is simply tried again on its next schedule. Check-mode runs take no lock. `concurrencyPolicy: Forbid` also keeps two passes of the CronJob apart, and `activeDeadlineSeconds` (`github_runner_arc_reconciler_deadline_seconds`) stops a pass that hangs. A run that dies holding the lock blocks others until it expires after `github_runner_arc_deploy_lock_seconds` (default 7200, which must exceed the reconciler's deadline); `kubectl -n kube-system delete lease github-runner-arc-deploy` frees it sooner once that run is known to be dead.
+Every run of the ARC role that changes the cluster holds the deploy lock, a Lease (`github_runner_arc_deploy_lock_namespace`/`github_runner_arc_deploy_lock_name`, default `kube-system/github-runner-arc-deploy`), from before its first change until it ends, whether an operator or the reconciler started it. The hosts of one run that install ARC share it. A run that finds the lock held by another fails before changing anything and names the holder; a reconciler pass that fails this way is simply tried again on its next schedule. Check-mode runs take no lock. `concurrencyPolicy: Forbid` also keeps two passes of the CronJob apart, and `activeDeadlineSeconds` (`github_runner_arc_reconciler_deadline_seconds`) stops a pass that hangs; the stopped pass ends its playbook, records the failure and gives the lock back. A run that dies holding the lock blocks others until it expires after `github_runner_arc_deploy_lock_seconds` (default 7200, which must exceed the reconciler's deadline); `kubectl -n kube-system delete lease github-runner-arc-deploy` frees it sooner once that run is known to be dead.
 
 ## When it is broken
 

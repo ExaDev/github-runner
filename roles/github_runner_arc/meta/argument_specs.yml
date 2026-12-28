@@ -563,7 +563,7 @@ argument_specs:
         description: The ConfigMap each pass records its commit, mode and result in.
       github_runner_arc_reconciler_deadline_seconds:
         type: int
-        default: 3600
+        default: 6600
         description: How long one pass may run before it is stopped.
       github_runner_arc_reconciler_running:
         type: bool
