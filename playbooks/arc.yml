@@ -24,7 +24,9 @@
       ansible.builtin.include_role:
         name: exadev.github_runner.github_runner_secrets_onepassword
       vars:
-        github_runner_secrets_onepassword_consumers: [arc]
+        # A reconciler pass that publishes the host half's desired state (docs/desired-state.md) needs the nodes' secrets too.
+        github_runner_secrets_onepassword_consumers: >-
+          {{ ['arc', 'cluster'] if github_runner_arc_host_state_enabled | default(false) | bool and github_runner_arc_reconciler_running | default(false) | bool else ['arc'] }}
       when: github_runner_secrets_source | default('none') == 'onepassword'
 
     - name: Install ARC

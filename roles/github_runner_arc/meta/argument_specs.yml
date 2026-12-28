@@ -501,6 +501,14 @@ argument_specs:
         type: int
         default: 7200
         description: How long the deploy lock lasts before another run may take it over; it must exceed the longest run, and the reconciler's deadline when the reconciler is enabled.
+      github_runner_arc_host_state_enabled:
+        type: bool
+        default: false
+        description: Publish each cluster host's desired state and secrets as a Secret only that host's ServiceAccount may get, on each pass of the in-cluster reconciler, which must be enabled. false removes what was published. See docs/desired-state.md.
+      github_runner_arc_host_state_namespace:
+        type: str
+        default: github-runner-hosts
+        description: The namespace the host state Secrets and their ServiceAccounts are kept in, holding nothing else.
       github_runner_arc_reconciler_enabled:
         type: bool
         default: false
