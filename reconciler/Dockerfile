@@ -44,7 +44,8 @@ RUN set -eu; \
 ENV PATH="/opt/ansible/bin:${PATH}"
 
 COPY scripts/reconcile.sh /app/reconcile.sh
-RUN chmod +x /app/reconcile.sh
+COPY roles/github_runner_arc/files/deploy-lock.sh /app/deploy-lock.sh
+RUN chmod +x /app/reconcile.sh /app/deploy-lock.sh
 
 # ssh refuses to run for a uid without a passwd entry, so the user a pass runs as has one.
 RUN adduser -D -H -u 65532 -h /tmp reconciler

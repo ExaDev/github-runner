@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import tempfile
 import textwrap
@@ -57,7 +58,12 @@ STAND_INS = {
           if [ "$previous" = -e ] && [ "${arg#@}" != "$arg" ]; then cp "${arg#@}" "$STATE/extra-vars.json"; fi
           previous="$arg"
         done
+        if [ "${FAKE_PLAYBOOK_HANGS:-false}" = true ]; then touch "$STATE/hanging"; sleep 60; touch "$STATE/outlived"; fi
         exit "${FAKE_PLAYBOOK_STATUS:-0}"
+    """,
+    "deploy-lock": """
+        #!/usr/bin/env bash
+        printf '%s\\n' "$*" >> "$STATE/deploy-lock.log"
     """,
 }
 
@@ -92,10 +98,26 @@ class Pass:
             "RECONCILE_NAMESPACE": "github-runner-platform",
             "RECONCILE_STATUS_CONFIGMAP": "reconciler-status",
             "RECONCILE_GIT_KEY_DIR": str(work / "no-key"),
+            "RECONCILE_LOCK_NAMESPACE": "kube-system",
+            "RECONCILE_LOCK_NAME": "deploy",
+            "RECONCILE_LOCK_SCRIPT": str(bin_dir / "deploy-lock"),
         }
 
     def run(self, **overrides: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(["bash", str(SCRIPT)], env={**self.env, **overrides}, capture_output=True, text=True, check=False)
+
+    def stop_while_applying(self, **overrides: str) -> int:
+        """Start a pass whose playbook hangs, stop it as the kubelet does at the Job's deadline, and return its exit status."""
+        process = subprocess.Popen(["bash", str(SCRIPT)], env={**self.env, "FAKE_PLAYBOOK_HANGS": "true", **overrides}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            for _ in range(600):
+                if (self.state / "hanging").exists():
+                    break
+                time.sleep(0.05)
+            process.send_signal(signal.SIGTERM)
+            return process.wait(timeout=120)
+        finally:
+            process.kill()
 
     def log(self, name: str) -> list[str]:
         path = self.state / f"{name}.log"
@@ -125,6 +147,17 @@ class ReconcileTest(unittest.TestCase):
         self.assertEqual((status["commit"], status["result"], status["check_mode"]), (COMMIT, "succeeded", False))
         self.assertEqual((status["playbook"], status["limit"]), ("arc.yml", "arc-host"))
         self.assertLessEqual(status["started"], status["finished"])
+
+    def test_a_stopped_pass_ends_the_playbook_records_the_failure_and_gives_back_its_lock(self) -> None:
+        self.assertNotEqual(self.world.stop_while_applying(), 0)
+        self.assertEqual(self.world.status()["result"], "failed")
+        run = json.loads((self.world.state / "extra-vars.json").read_text())["github_runner_arc_deploy_lock_run"]
+        self.assertEqual(self.world.log("deploy-lock"), [f"release kube-system deploy {run} arc-host"])
+        self.assertFalse((self.world.state / "outlived").exists())
+
+    def test_a_stopped_check_pass_releases_no_lock(self) -> None:
+        self.world.stop_while_applying(RECONCILE_CHECK_MODE="true")
+        self.assertEqual(self.world.log("deploy-lock"), [])
 
     def test_it_clones_only_the_configured_branch(self) -> None:
         self.world.run()
