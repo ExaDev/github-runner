@@ -14,6 +14,8 @@
     github_runner_cluster_lease_seconds: "{{ github_runner_cluster_server_lease_seconds }}"
 
 - name: Check again, while holding the Lease, and give it back if that refuses
+  # Not under --check, where no Lease is held and the first check has already reported the recreate.
+  when: not ansible_check_mode
   block:
     - name: Check again that recreating this server takes no quorum away
       ansible.builtin.include_tasks: server_recreate_check.yml

@@ -626,8 +626,9 @@ class ServerTurnLeaseTest(RoleTestCase):
                 elif case == "unchanged":
                     self.container("node1-k3s", config_hash=HASH_NEW)
                 result = self.turn(servers=servers, check=case == "check mode", github_runner_cluster_server_ready_timeout=10)
-                if case != "single server":
-                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                if case != "check mode":
+                    self.assertIn("module up node1 profiles=server check=False", self.calls())
                 self.assertEqual([call for call in self.calls() if call.startswith("lease ")], [])
 
 

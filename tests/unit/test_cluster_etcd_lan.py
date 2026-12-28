@@ -280,6 +280,7 @@ class TurnTest(unittest.TestCase):
         rescue_includes = [task.get("ansible.builtin.include_tasks") for task in move["rescue"][2]["block"]]
         self.assertEqual(rescue_includes, ["etcd_lan_update_back.yml", "server_compose_up.yml", "server_ready.yml"])
         self.assertEqual(move["rescue"][2]["when"], "github_runner_cluster_etcd_lan_updated | default(false) | bool")
+        self.assertEqual(move["rescue"][-2]["ansible.builtin.include_tasks"], "lease_release.yml", "a failed move that left the server as it was gives the Lease back")
         self.assertIn("ansible.builtin.fail", move["rescue"][-1])
 
     def test_the_decision_comes_before_anything_changes_on_the_host(self) -> None:
