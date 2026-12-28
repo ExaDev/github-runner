@@ -64,6 +64,10 @@ argument_specs:
       github_runner_macos_tart_runner_max_load_per_core:
         type: float
         default: 3.0
+      github_runner_macos_tart_runner_admission:
+        type: str
+        default: load
+        choices: [load, idle_cpu]
       github_runner_macos_tart_runner_cpu:
         type: int
         default: 4
@@ -175,6 +179,9 @@ argument_specs:
             type: int
           max_load_per_core:
             type: float
+          admission:
+            type: str
+            choices: [load, idle_cpu]
           cpu:
             type: int
           memory_mb:

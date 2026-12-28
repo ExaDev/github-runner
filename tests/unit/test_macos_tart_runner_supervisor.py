@@ -219,6 +219,26 @@ class SupervisorTest(unittest.TestCase):
             self.assertTrue(self.supervisor.cycle())
             usage.assert_called_with(self.dir)
 
+    def test_idle_cpu_admission_replaces_the_load_limit(self) -> None:
+        self.supervisor.settings = dataclasses.replace(self.settings, admission="idle_cpu", cpu=4, memory_mb=8192, max_load_per_core=3.0)
+        roomy = supervisor.HostSample(min_idle_percent=50, available_bytes=8 * 2**30, pressure_level=1, swapouts=0)
+        refused = [dataclasses.replace(roomy, min_idle_percent=25), dataclasses.replace(roomy, available_bytes=2**30), dataclasses.replace(roomy, pressure_level=2), dataclasses.replace(roomy, swapouts=1)]
+        with (
+            mock.patch.object(os, "cpu_count", return_value=12),
+            mock.patch.object(os, "getloadavg", return_value=(900, 0, 0)),
+            mock.patch.object(supervisor, "sample_host", side_effect=[*refused, roomy]),
+        ):
+            for _ in refused:
+                self.assertFalse(self.supervisor.cycle())
+            self.assertEqual(self.calls(), [])
+            self.assertTrue(self.supervisor.cycle())
+
+    def test_host_sample_parsers_read_macos_output(self) -> None:
+        top = "CPU usage: 9.0% user, 1.0% sys, 90.0% idle\nProcesses: 1\nCPU usage: 60.0% user, 11.5% sys, 28.5% idle\n"
+        self.assertEqual(supervisor.parse_idle_percents(top), [28.5])
+        stats = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 3.\nPages active: 9.\nPages inactive: 2.\nPages speculative: 1.\n\"Translation faults\": 7.\nSwapouts: 5.\n"
+        self.assertEqual(supervisor.parse_vm_stat(stats), (6 * 16384, 5))
+
     def test_the_runner_configuration_reaches_the_guest_only_through_standard_input(self) -> None:
         self.supervisor.cycle()
         self.assertEqual((self.dir / "stdin.txt").read_text(), JIT_CONFIG + "\n")
