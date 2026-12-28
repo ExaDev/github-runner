@@ -1,3 +1,12 @@
+## [3.32.1](https://github.com/ExaDev/github-runner/compare/v3.32.0...v3.32.1) (2026-12-28)
+
+### Bug Fixes
+
+* **cluster:** bound the watchdog's forced stop of a Colima VM ([e98d426](https://github.com/ExaDev/github-runner/commit/e98d4269c74cfa32722db9c1de6de5e33bdeda6d))
+* **cluster:** probe a silent Colima guest without entering the host mount ([0224263](https://github.com/ExaDev/github-runner/commit/02242630dd12230e7ab4b56e1909c5880c0e0a69))
+* **cluster:** report a Colima VM whose mount of the home no longer reads ([ba02cc0](https://github.com/ExaDev/github-runner/commit/ba02cc07f6b33f7cc06dccc395c49433715e016e))
+* **reconciler:** give back the deploy lock when a pass is stopped ([a4e1cef](https://github.com/ExaDev/github-runner/commit/a4e1cef91381b7f4d6bfb7ac28aac34c9554cd69))
+
 ## [3.32.0](https://github.com/ExaDev/github-runner/compare/v3.31.0...v3.32.0) (2026-12-27)
 
 ### Features
