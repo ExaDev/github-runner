@@ -166,6 +166,19 @@ class DesiredStateTest(Published):
             self.assertNotIn("stringData", call["definition"])
 
 
+class EvaluationTest(Published):
+    def test_a_setting_built_from_the_controller_pods_facts_stops_the_publish(self) -> None:
+        completed, calls = run(inventory({"controller": {"github_runner_cluster_dir": "{{ ansible_facts.env.HOME }}/runner"}, "agent-a": {}}))
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("controller: github_runner_cluster_dir cannot be evaluated", completed.stdout)
+        self.assertEqual([call for call in calls if call["module"] == "k8s"], [])
+
+    def test_a_nested_setting_of_a_host_outside_the_play_is_resolved(self) -> None:
+        hosts = {"controller": {}, "server-b": {}, "server-c": {}, "agent-a": {"github_runner_cluster_compose_files": ["{{ example_file }}"]}}
+        held, _ = self.publish(inventory(hosts, example_file="extra.yml"))
+        self.assertEqual(json.loads(held["agent-a"]["state.json"])["variables"]["github_runner_cluster_compose_files"], ["extra.yml"])
+
+
 class RoleControllerTest(Published):
     CONTROLLER = {"github_runner_cluster_role_controller": True, "github_runner_cluster_max_servers": 5}
     HOSTS = {"controller": {"github_runner_cluster_voter_eligible": True}, "server-b": {}, "server-c": {}, "standby": {"github_runner_cluster_node_role": "agent", "github_runner_cluster_voter_eligible": True}, "server-d": {"github_runner_cluster_node_role": "agent", "github_runner_cluster_voter_eligible": True}, "agent-a": {"github_runner_cluster_node_role": "agent"}}
@@ -209,6 +222,17 @@ class HeadscaleTest(Published):
         self.assertEqual(set(held["agent-a"]), {"state.json", "k3s-token", "mesh-join-key"})
         self.assertEqual(held["agent-a"]["mesh-join-key"], "sentinel-headscale-join")
         self.assertEqual(json.loads(held["spare"]["state.json"])["headscale"]["part"], "standby")
+        self.assertEqual(json.loads(held["agent-a"]["state.json"])["cluster"]["headscale"], {"url": "https://headscale.example.com", "server": "headscale", "standby": "spare"})
+
+    def test_a_standby_whose_keys_are_not_supplied_stops_the_publish(self) -> None:
+        # The standby has no server of its own to take these from, and the controller cannot read the server's copies.
+        for variable in ("github_runner_cluster_headscale_api_key", "github_runner_cluster_headscale_noise_private_key"):
+            with self.subTest(variable=variable):
+                tree = inventory(outside={"headscale": {}, "spare": {}}, github_runner_cluster_mesh="headscale_hosted", github_runner_cluster_headscale_host="headscale", github_runner_cluster_headscale_standby_host="spare", **{variable: ""})
+                completed, calls = run(tree)
+                self.assertNotEqual(completed.returncode, 0)
+                self.assertIn(variable, completed.stdout)
+                self.assertEqual([call for call in calls if call["module"] == "k8s"], [])
 
     def test_a_join_key_only_the_headscale_host_holds_stops_the_publish(self) -> None:
         tree = inventory(github_runner_cluster_mesh="headscale_hosted", github_runner_cluster_headscale_join_key="")

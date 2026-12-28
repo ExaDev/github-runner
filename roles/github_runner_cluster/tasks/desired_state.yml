@@ -34,6 +34,7 @@
             'max_servers': github_runner_cluster_max_servers | int,
             'voters': github_runner_cluster_voters,
             'role_controller': github_runner_cluster_role_controller | bool,
+            'headscale_url': github_runner_cluster_headscale_url,
             'headscale_host': github_runner_cluster_headscale_host,
             'headscale_standby': github_runner_cluster_headscale_standby_host},
            {'k3s_token': github_runner_cluster_k3s_token | default(''),

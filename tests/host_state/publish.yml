@@ -2,7 +2,8 @@
 - name: Publish the host half's desired state
   hosts: controller
   connection: local
-  gather_facts: false
+  # As arc.yml does, so the pod's facts are there to be kept out.
+  gather_facts: true
   tasks:
     - name: Include the role's own publishing tasks
       ansible.builtin.include_role:
