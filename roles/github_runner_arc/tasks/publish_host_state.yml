@@ -27,6 +27,10 @@
         - github_runner_cluster_role_controller | default(false) | bool
         - github_runner_arc_host_state_actuator.resources | length == 0 or 'token' not in github_runner_arc_host_state_actuator.resources[0].data | default({})
 
+    # The play gathers the controller pod's facts, which a setting of this host would otherwise be evaluated with; every other host has none, so clearing them makes such a setting fail alike on all of them. Facts set by tasks, the secrets among them, are kept.
+    - name: "Host state: clear the controller's gathered facts"
+      ansible.builtin.meta: clear_facts
+
     - name: "Host state: compose each host's state"
       ansible.builtin.include_role:
         name: exadev.github_runner.github_runner_cluster
@@ -38,6 +42,9 @@
               'token': github_runner_arc_host_state_actuator.resources[0].data.token,
               'ca': github_runner_arc_host_state_actuator.resources[0].data['ca.crt']}
              if github_runner_cluster_role_controller | default(false) | bool else none }}
+
+    - name: "Host state: gather the controller's facts again"
+      ansible.builtin.setup:
 
     - name: "Host state: create its namespace"
       kubernetes.core.k8s:
