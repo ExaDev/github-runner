@@ -41,6 +41,13 @@ class WedgedRuntimeTest(RoleFixture):
         self.assertEqual(self.stops(), ["colima colima stop --profile default", "colima colima stop --profile default --force"])
         self.assertEqual(len(self.starts()), 1)
 
+    def test_a_forced_stop_that_hangs_is_ended_and_nothing_is_started(self) -> None:
+        self.listed_running()
+        self.state("clean-stop-fails", "forced-stop-hangs")
+        result = self.run_role(**{**self.FAST, "github_runner_cluster_runtime_clean_stop_timeout": 5})
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.starts(), [])
+
     def test_only_the_hosts_own_profile_is_stopped_while_another_listed_profile_runs(self) -> None:
         self.listed_running()
         self.run_role(**self.FAST)
