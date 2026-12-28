@@ -14,10 +14,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+import yaml
 from cluster_stand_ins import (
     HASH_NEW,
     HASH_OLD,
     ROOT,
+    ROLE,
     RoleTestCase,
     flatten,
     has_compose,
@@ -550,7 +552,7 @@ class ServerTurnLeaseTest(RoleTestCase):
         found = []
         for call in self.calls():
             if call.startswith("lease "):
-                found.append(call)
+                found.append(re.sub(r"/[a-z0-9]{20}$", "/<run>", call))
             elif "kubectl get nodes" in call:
                 found.append("check")
             elif call.startswith("module up"):
@@ -563,7 +565,7 @@ class ServerTurnLeaseTest(RoleTestCase):
         self.drifted()
         result = self.turn()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.steps(), ["check", "lease server-turn/node1", "check", "up", "wait", "lease released"])
+        self.assertEqual(self.steps(), ["check", "lease server-turn/node1/<run>", "check", "up", "wait", "lease released"])
 
     def test_a_server_is_not_recreated_while_another_step_or_a_voter_swap_holds_the_lease(self) -> None:
         for holder in ("node2", "fleet-role", "colima-resize/node3"):
@@ -591,14 +593,23 @@ class ServerTurnLeaseTest(RoleTestCase):
         self.write("never-ready-node1", text="")
         result = self.turn(github_runner_cluster_server_ready_timeout=10)
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(self.holder(), "server-turn/node1")
+        self.assertRegex(self.holder(), r"^server-turn/node1/[a-z0-9]{20}$")
 
-    def test_a_rerun_takes_back_the_lease_its_own_node_left(self) -> None:
+    def test_another_run_against_the_same_node_is_refused_and_told_how_the_lease_ends(self) -> None:
+        # A run of its own, such as one beside a host agent or the one after a run that was stopped: it must not take the Lease for its own and give it back while the holder still has the server down.
         self.drifted()
-        self.held_by("server-turn/node1")
+        self.write("never-ready-node1", text="")
+        self.assertNotEqual(self.turn(github_runner_cluster_server_ready_timeout=10).returncode, 0)
+        first = self.holder()
+        self.drifted()
+        before = len(self.calls())
         result = self.turn()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.holder(), "")
+        self.assertNotEqual(result.returncode, 0)
+        text = " ".join(result.stdout.split())
+        self.assertIn(f"the fleet-regrade Lease is held by {first}", text)
+        self.assertIn("kubectl --namespace kube-system delete lease fleet-regrade", text)
+        self.assertEqual([call for call in self.calls()[before:] if call.startswith(("module up", "lease "))], [])
+        self.assertEqual(self.holder(), first)
 
     def test_each_servers_turn_gives_the_lease_back_before_the_next_takes_it(self) -> None:
         self.drifted("node1", "node2", "node3")
@@ -606,7 +617,7 @@ class ServerTurnLeaseTest(RoleTestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         writes = [call for call in self.calls() if call.startswith("lease ")]
         self.assertEqual(writes[1::2], ["lease released"] * 3)
-        self.assertCountEqual(writes[0::2], [f"lease server-turn/node{n}" for n in (1, 2, 3)])
+        self.assertCountEqual([re.sub(r"/[a-z0-9]{20}$", "", call) for call in writes[0::2]], [f"lease server-turn/node{n}" for n in (1, 2, 3)])
 
     def test_no_lease_is_taken_when_no_member_is_taken_away(self) -> None:
         # A first start, a single server, a bootstrap server nothing has joined, an unchanged configuration and a dry run.
@@ -689,6 +700,16 @@ class TaskStructureTest(unittest.TestCase):
                 self.assertIn("servers_settled.yml", [task.get("ansible.builtin.include_tasks") for task in flatten(role_tasks(name))])
         (refusal,) = [task for task in role_tasks("servers_settled.yml") if "ansible.builtin.fail" in task and "cluster_unsettled_servers" in str(task)]
         self.assertIn("Nothing was changed.", refusal["ansible.builtin.fail"]["msg"])
+
+    def test_each_run_holds_the_lease_as_its_own_from_one_value_drawn_once(self) -> None:
+        # Two runs against one node must never read each other's Lease as their own, and one run's claim and release must name the same holder.
+        defaults = yaml.safe_load((ROLE / "defaults" / "main.yml").read_text())
+        for name in ("github_runner_cluster_server_lease_holder", "github_runner_cluster_colima_resize_lease_holder"):
+            with self.subTest(name=name):
+                self.assertTrue(defaults[name].endswith("/{{ github_runner_cluster_lease_run }}"), defaults[name])
+        first = role_tasks("lease_claim.yml")[0]
+        self.assertIn("github_runner_cluster_lease_run", first["ansible.builtin.set_fact"])
+        self.assertEqual(first["when"], "github_runner_cluster_lease_run is not defined")
 
     def test_every_wait_for_a_restarted_server_records_the_start_it_waited_for(self) -> None:
         self.assertIn("github_runner_cluster_settled_start", flatten(role_tasks("server_ready.yml"))[-1].get("ansible.builtin.set_fact", {}))
