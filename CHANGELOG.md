@@ -1,3 +1,13 @@
+## [4.16.0](https://github.com/ExaDev/github-runner/compare/v4.15.0...v4.16.0) (2026-12-28)
+
+### Features
+
+* **tart-runner:** admit VMs by idle CPU and memory where asked ([7b02728](https://github.com/ExaDev/github-runner/commit/7b0272868e8714ef7f26a6d82db87021cb151934))
+
+### Tests
+
+* **tart-runner:** give the Linux guest tests a valid admission ([882a18c](https://github.com/ExaDev/github-runner/commit/882a18c549e9468cce6e77dae0772d272bb641db))
+
 ## [4.15.0](https://github.com/ExaDev/github-runner/compare/v4.14.0...v4.15.0) (2026-12-27)
 
 ### Features
