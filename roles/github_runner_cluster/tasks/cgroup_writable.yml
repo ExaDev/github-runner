@@ -18,6 +18,9 @@
         kind: Node
         name: "{{ github_runner_cluster_effective_node_name }}"
       register: github_runner_cluster_cgroup_node
+      until: github_runner_cluster_cgroup_node is not failed or github_runner_cluster_cgroup_node is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_cluster_api_retries }}"
+      delay: "{{ github_runner_cluster_api_delay }}"
 
     - name: Fail if the node's containerd ignores cgroup_writable
       # containerd reads cgroup_writable from 2.1 and ignores it before, so the label would promise a runtime the node lacks.
@@ -30,6 +33,10 @@
       kubernetes.core.k8s:
         kubeconfig: "{{ github_runner_cluster_kubeconfig_path }}"
         definition: "{{ lookup('ansible.builtin.template', 'native/runtimeclass.yaml.j2') | from_yaml }}"
+      register: github_runner_cluster_cgroup_runtimeclass
+      until: github_runner_cluster_cgroup_runtimeclass is not failed or github_runner_cluster_cgroup_runtimeclass is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_cluster_api_retries }}"
+      delay: "{{ github_runner_cluster_api_delay }}"
 
     - name: Label the node as having the runtime
       kubernetes.core.k8s:
@@ -40,6 +47,17 @@
         definition:
           metadata:
             labels: "{{ {github_runner_cluster_native_cgroup_writable_label: 'true'} }}"
+      register: github_runner_cluster_cgroup_labelled
+      until: github_runner_cluster_cgroup_labelled is not failed or github_runner_cluster_cgroup_labelled is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_cluster_api_retries }}"
+      delay: "{{ github_runner_cluster_api_delay }}"
+
+    - name: Record that the writable-cgroup runtime is on
+      # Read at the top of this file, to know the node label is this role's to remove. The node gets its template from the node-files volume (tasks/node_files.yml).
+      ansible.builtin.copy:
+        src: native/containerd-config-v3.toml.tmpl
+        dest: "{{ github_runner_cluster_dir }}/containerd-config-v3.toml.tmpl"
+        mode: "0644"
 
 - name: Withdraw the writable-cgroup runtime
   when:
@@ -58,6 +76,10 @@
         definition:
           metadata:
             labels: "{{ {github_runner_cluster_native_cgroup_writable_label: none} }}"
+      register: github_runner_cluster_cgroup_unlabelled
+      until: github_runner_cluster_cgroup_unlabelled is not failed or github_runner_cluster_cgroup_unlabelled is not exadev.github_runner.k8s_api_transient
+      retries: "{{ github_runner_cluster_api_retries }}"
+      delay: "{{ github_runner_cluster_api_delay }}"
 
     - name: Remove the containerd template
       ansible.builtin.file:

@@ -10,6 +10,7 @@
                            'put', 'containerd-config-v3.toml.tmpl', '0644']) | map('quote') | join(' ') }}
     executable: bash
   environment: "{{ github_runner_cluster_docker_cli_environment | combine({'NODE_VOLUME_VALUE': lookup('ansible.builtin.file', 'native/containerd-config-v3.toml.tmpl')}) }}"
+  when: github_runner_cluster_cgroup_writable | bool
   register: github_runner_cluster_containerd_template_written
   changed_when: github_runner_cluster_containerd_template_written.stdout | trim | length > 0
   check_mode: false
