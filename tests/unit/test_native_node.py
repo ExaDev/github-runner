@@ -496,6 +496,12 @@ class NativeRoleTest(NativeRoleHarness):
     def test_a_cpu_reservation_that_is_not_millicores_is_refused(self) -> None:
         self.assertNotEqual(self.run_role(host_vars={"github_runner_cluster_native_kube_reserved_cpu": "2"}).returncode, 0)
 
+    def test_a_host_s_system_reserved_memory_is_passed_to_a_native_agent_s_kubelet(self) -> None:
+        both = {"github_runner_cluster_native_kube_reserved_cpu": "2000m", "github_runner_cluster_k3s_system_reserved_memory": "2Gi"}
+        self.assertEqual(self.run_role(host_vars=both).returncode, 0)
+        config = yaml.safe_load(self.file("github_runner_cluster_native_config_dir", "agent.yaml").read_text())
+        self.assertEqual(config["kubelet-arg"], ["kube-reserved=cpu=2000m", "system-reserved=memory=2Gi"])
+
     def test_node_taints_are_written_as_k3s_node_taints(self) -> None:
         taints = ["github-runner.example.com/excluded=true:NoExecute", "dedicated=ci:NoSchedule"]
         self.assertEqual(self.run_role(host_vars={"github_runner_cluster_node_taints": taints}).returncode, 0)
