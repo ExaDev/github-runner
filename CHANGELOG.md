@@ -1,3 +1,9 @@
+## [3.33.1](https://github.com/ExaDev/github-runner/compare/v3.33.0...v3.33.1) (2026-12-29)
+
+### Bug Fixes
+
+* **reconciler:** stop upgrading unchanged releases on every pass ([5c6dc1f](https://github.com/ExaDev/github-runner/commit/5c6dc1f92b3df3511dabef43f9482da9e02d0754)), closes [ExaDev/github-runner#434](https://github.com/ExaDev/github-runner/issues/434)
+
 ## [3.33.0](https://github.com/ExaDev/github-runner/compare/v3.32.1...v3.33.0) (2026-12-28)
 
 ### Features
