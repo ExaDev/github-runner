@@ -163,7 +163,16 @@
     - {src: docker-compose.etcd-lan.yml, mode: "0644"}
     - {src: docker-compose.network-policy.yml, mode: "0644"}
     - {src: docker-compose.host-network.yml, mode: "0644"}
+    - {src: docker-compose.cgroup-writable.yml, mode: "0644"}
     - {src: k3s/Dockerfile, mode: "0644"}
+
+- name: Place the containerd template that adds the writable-cgroup runtime
+  # The same template a native node gets (tasks/native/cgroup_writable_config.yml).
+  ansible.builtin.copy:
+    src: native/containerd-config-v3.toml.tmpl
+    dest: "{{ github_runner_cluster_dir }}/containerd-config-v3.toml.tmpl"
+    mode: "0644"
+  when: github_runner_cluster_cgroup_writable | bool
 
 - name: Work out which Compose files a Compose command can name
   # Right after the files are placed and before any Compose command: under --check the placement above writes nothing.
@@ -311,3 +320,7 @@
 - name: Spread the cluster's DNS over several nodes, off the etcd voters where it can
   ansible.builtin.include_tasks: cluster_dns.yml
   when: github_runner_cluster_wait_for_nodes | bool
+
+- name: Offer the writable-cgroup runtime on this node, or withdraw it
+  # Last, once the node has been started with or without the template.
+  ansible.builtin.include_tasks: cgroup_writable.yml

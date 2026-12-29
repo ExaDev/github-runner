@@ -246,6 +246,7 @@ github_runner_cluster_compose_file_list: >-
      + (['docker-compose.fleet-role.yml'] if github_runner_cluster_publishes_node_labels | bool else [])
      + (['docker-compose.etcd-lan.yml'] if github_runner_cluster_etcd_lan_address | trim | length > 0 else [])
      + (['docker-compose.network-policy.yml'] if github_runner_cluster_network_policy_enforced | bool else [])
+     + (['docker-compose.cgroup-writable.yml'] if github_runner_cluster_cgroup_writable | bool else [])
      + github_runner_cluster_compose_files
      + (['docker-compose.host-network.yml'] if github_runner_cluster_network_mode == 'host' else []) }}
 # Derived, never set directly: the Compose files this role writes into github_runner_cluster_dir itself, by the name the list above gives them. A user's own entry in github_runner_cluster_compose_files is not among them, and a missing one of those is an error in a check run as in a real one.
@@ -257,6 +258,7 @@ github_runner_cluster_compose_files_written:
   - docker-compose.fleet-role.yml
   - docker-compose.etcd-lan.yml
   - docker-compose.network-policy.yml
+  - docker-compose.cgroup-writable.yml
   - docker-compose.host-network.yml
   - docker-compose.mesh.yml
 # Derived, never set directly: the Compose files a Compose command run now can name. Every file in the list above in a real run, since the run has written the ones it owns before any Compose command; under --check, which writes nothing, tasks/compose_files_in_use.yml leaves out the ones this role would write and the host does not have yet. Compose refuses a command that names a file that is not there, and a check run that fails on one fails the README's promise that --check runs before every deploy.
@@ -511,6 +513,8 @@ github_runner_cluster_native_restart_marker: "{{ github_runner_cluster_native_da
 github_runner_cluster_native_runner_wait_timeout: "{{ github_runner_cluster_native_ready_timeout }}"
 # Derived, never set directly: what tasks/native/drain.yml says was not done when it cannot empty the node, in words that follow "Not". A role switch's by default; another caller of drain.yml passes its own.
 github_runner_cluster_native_drain_for: "switching {{ inventory_hostname }} from {{ github_runner_cluster_native_current_role }} to {{ github_runner_cluster_native_role }}"
+# Containerised mode only (a native node has github_runner_cluster_native_cgroup_writable). true adds the same runc-cgroup-writable runtime to the node's containerd, with its RuntimeClass and node label. A change recreates the node's container.
+github_runner_cluster_cgroup_writable: false
 # Native mode only. true adds to this node's containerd a second runc runtime, runc-cgroup-writable, whose containers get their own cgroup mounted writable (containerd's cgroup_writable, 2.1 and later, cgroup v2), and applies the RuntimeClass of that name and the node label it schedules by. A pod with hostUsers: false that is not privileged can then manage cgroups under its own, as a Docker daemon in it must, without privileged: true (see the role README). The role places k3s's containerd template config-v3.toml.tmpl, which keeps k3s's generated configuration, restarts the node's k3s only when that file changes, and removes the label and the file when this is turned off again. It never replaces a template it did not write.
 github_runner_cluster_native_cgroup_writable: false
 # Native mode only. The CPU the kubelet keeps out of the node's allocatable (--kubelet-arg=kube-reserved=cpu=<this>), in whole millicores such as 2000m, so that the scheduler places fewer pods on a host that also does other work. Empty, the default, reserves nothing. A change restarts the node's k3s (pods keep running), and lowers what github_runner_arc's measured sizing counts on the node.
