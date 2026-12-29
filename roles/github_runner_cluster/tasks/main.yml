@@ -170,14 +170,6 @@
     - {src: docker-compose.cgroup-writable.yml, mode: "0644"}
     - {src: k3s/Dockerfile, mode: "0644"}
 
-- name: Record that the writable-cgroup runtime is on
-  # tasks/cgroup_writable.yml reads this copy to know the node label is this role's to remove. The node gets its template from the node-files volume (tasks/node_files.yml).
-  ansible.builtin.copy:
-    src: native/containerd-config-v3.toml.tmpl
-    dest: "{{ github_runner_cluster_dir }}/containerd-config-v3.toml.tmpl"
-    mode: "0644"
-  when: github_runner_cluster_cgroup_writable | bool
-
 - name: Work out which Compose files a Compose command can name
   # Right after the files are placed and before any Compose command: under --check the placement above writes nothing.
   ansible.builtin.include_tasks: compose_files_in_use.yml
