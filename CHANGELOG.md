@@ -1,3 +1,17 @@
+## [4.18.1](https://github.com/ExaDev/github-runner/compare/v4.18.0...v4.18.1) (2026-12-29)
+
+### Bug Fixes
+
+* **cluster:** hold a server turn's and a resize's Lease per run ([a984b17](https://github.com/ExaDev/github-runner/commit/a984b17a6a2e7909312f78d2bbee81f936dbc191)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** hold the fleet-regrade Lease while a server is taken away ([7353cc8](https://github.com/ExaDev/github-runner/commit/7353cc80cf8379d333b9505ad36b07add073f7b3)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** keep a server turn's Lease only while the server is not as it was ([34bb867](https://github.com/ExaDev/github-runner/commit/34bb86747de61514c14b2f02152cf251a34840f7)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** say how the Lease ends when a server's resize cannot give it back ([e77e886](https://github.com/ExaDev/github-runner/commit/e77e8863870ce3cf44944e1c1e655170bbca427f)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+
+### Tests
+
+* **cluster:** expect a rerun after a stopped demotion to be refused until the Lease is gone ([33c8a9e](https://github.com/ExaDev/github-runner/commit/33c8a9ef4be6dc393860eaa9db49483ee2a7dd2e)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** expect the second Compose read made under the Lease ([4452f2d](https://github.com/ExaDev/github-runner/commit/4452f2d49e171aca10c6fe34dcf2ade3b5c9537e)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+
 ## [4.18.0](https://github.com/ExaDev/github-runner/compare/v4.17.0...v4.18.0) (2026-12-29)
 
 ### Features
