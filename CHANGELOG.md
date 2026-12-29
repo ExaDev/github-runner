@@ -1,3 +1,18 @@
+## [3.35.0](https://github.com/ExaDev/github-runner/compare/v3.34.0...v3.35.0) (2026-12-29)
+
+### Features
+
+* **cluster:** offer the writable-cgroup runtime on containerised nodes ([3ed0f0c](https://github.com/ExaDev/github-runner/commit/3ed0f0cd9a03bbf3c400854da099a08f6743019b))
+
+### Bug Fixes
+
+* **cluster:** give a node its containerd template through the node-files volume ([e6c5bc0](https://github.com/ExaDev/github-runner/commit/e6c5bc09a76854a38e675ff2fb8375d014c45190))
+* **cluster:** retry the writable-cgroup API calls and write its template only when on ([0cf11de](https://github.com/ExaDev/github-runner/commit/0cf11de73c6e4caa9052652a7a05b0d69769f097))
+
+### Tests
+
+* **cluster:** declare the writable-cgroup default as one both node modes read ([2f2f532](https://github.com/ExaDev/github-runner/commit/2f2f5325b8adb2e7344317cc7e8d1f0dd3d0a9f5))
+
 ## [3.34.0](https://github.com/ExaDev/github-runner/compare/v3.33.1...v3.34.0) (2026-12-29)
 
 ### Features
