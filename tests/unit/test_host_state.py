@@ -73,7 +73,8 @@ def run(tree: dict[str, Any], info: dict[str, list[dict[str, Any]]] | None = Non
         for module in ("k8s", "k8s_info"):
             (modules / f"{module}.py").write_text(STUB_MODULE.replace("MODULE", repr(module)))
         hosts_file = Path(work) / "inventory.yml"
-        hosts_file.write_text(yaml.safe_dump(tree))
+        # Unsorted, since inventory order decides which hosts are servers.
+        hosts_file.write_text(yaml.safe_dump(tree, sort_keys=False))
         log = Path(work) / "calls.jsonl"
         extra = Path(work) / "extra.json"
         extra.write_text(json.dumps({"github_runner_arc_host_state_enabled": enabled, "github_runner_arc_reconciler_running": running, "github_runner_arc_kubeconfig_path": ""}))
