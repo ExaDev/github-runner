@@ -393,7 +393,8 @@
           rules:
             - apiGroups: [""]
               resources: ["pods/status"]
-              verbs: ["patch"]
+              # kubectl patch reads the subresource before it patches it.
+              verbs: ["get", "patch"]
       loop: "{{ github_runner_arc_fleet.profiles }}"
       loop_control:
         label: "{{ item.label }}"
