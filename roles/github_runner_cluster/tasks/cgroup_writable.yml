@@ -1,0 +1,65 @@
+---
+# A containerised node's RuntimeClass and node label for the writable-cgroup runtime (github_runner_cluster_cgroup_writable). The template file in github_runner_cluster_dir records that an earlier run turned it on, so turning it off removes the label.
+
+- name: Read whether an earlier run placed the writable-cgroup template
+  ansible.builtin.stat:
+    path: "{{ github_runner_cluster_dir }}/containerd-config-v3.toml.tmpl"
+  register: github_runner_cluster_cgroup_template
+
+- name: Apply the RuntimeClass and label the node
+  when: github_runner_cluster_cgroup_writable | bool
+  block:
+    - name: Wait for the cluster's API before the writable-cgroup runtime
+      ansible.builtin.include_tasks: wait_for_api.yml
+
+    - name: Read the node
+      kubernetes.core.k8s_info:
+        kubeconfig: "{{ github_runner_cluster_kubeconfig_path }}"
+        kind: Node
+        name: "{{ github_runner_cluster_effective_node_name }}"
+      register: github_runner_cluster_cgroup_node
+
+    - name: Fail if the node's containerd ignores cgroup_writable
+      # containerd reads cgroup_writable from 2.1 and ignores it before, so the label would promise a runtime the node lacks.
+      ansible.builtin.assert:
+        that: github_runner_cluster_cgroup_node.resources[0].status.nodeInfo.containerRuntimeVersion | regex_search('[0-9]+[.][0-9]+') is version('2.1', '>=')
+        fail_msg: github_runner_cluster_cgroup_writable needs containerd 2.1 or later. The node was not labelled.
+      when: not ansible_check_mode
+
+    - name: Apply the RuntimeClass
+      kubernetes.core.k8s:
+        kubeconfig: "{{ github_runner_cluster_kubeconfig_path }}"
+        definition: "{{ lookup('ansible.builtin.template', 'native/runtimeclass.yaml.j2') | from_yaml }}"
+
+    - name: Label the node as having the runtime
+      kubernetes.core.k8s:
+        kubeconfig: "{{ github_runner_cluster_kubeconfig_path }}"
+        state: patched
+        kind: Node
+        name: "{{ github_runner_cluster_effective_node_name }}"
+        definition:
+          metadata:
+            labels: "{{ {github_runner_cluster_native_cgroup_writable_label: 'true'} }}"
+
+- name: Withdraw the writable-cgroup runtime
+  when:
+    - not github_runner_cluster_cgroup_writable | bool
+    - github_runner_cluster_cgroup_template.stat.exists
+  block:
+    - name: Wait for the cluster's API before removing the label
+      ansible.builtin.include_tasks: wait_for_api.yml
+
+    - name: Remove the node label
+      kubernetes.core.k8s:
+        kubeconfig: "{{ github_runner_cluster_kubeconfig_path }}"
+        state: patched
+        kind: Node
+        name: "{{ github_runner_cluster_effective_node_name }}"
+        definition:
+          metadata:
+            labels: "{{ {github_runner_cluster_native_cgroup_writable_label: none} }}"
+
+    - name: Remove the containerd template
+      ansible.builtin.file:
+        path: "{{ github_runner_cluster_dir }}/containerd-config-v3.toml.tmpl"
+        state: absent
