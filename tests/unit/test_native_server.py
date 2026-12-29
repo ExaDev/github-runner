@@ -266,9 +266,14 @@ class NativeServerTest(NativeRoleHarness):
         self.assertNotEqual(result.returncode, 0)
         self.assertTrue((self.state / "active-k3s").exists())
         self.assertTrue(self.wal.exists())
-        # The role file already names the agent, so the server is not started again by Restart=always or a reboot; a rerun finishes the demotion.
+        # The role file already names the agent, so the server is not started again by Restart=always or a reboot; a rerun finishes the demotion, once the Lease the stopped run kept is gone.
         self.assertEqual(self.role_file(), "agent")
         (self.state / "member-stays").unlink()
+        refused = self.run_three(laptop={"github_runner_cluster_node_role": "agent"})
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("the fleet-regrade Lease is held by server-turn/laptop/", refused.stdout)
+        self.assertTrue((self.state / "active-k3s").exists())
+        (self.state / "fleet-regrade-lease").unlink()
         result = self.run_three(laptop={"github_runner_cluster_node_role": "agent"})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse((self.state / "active-k3s").exists())
