@@ -8,3 +8,11 @@
   until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
   retries: "{{ github_runner_arc_api_retries }}"
   delay: "{{ github_runner_arc_api_delay }}"
+
+- name: "Platform: create the priority class of the runner pods room is held for"
+  kubernetes.core.k8s:
+    definition: "{{ lookup('ansible.builtin.template', 'holds-room-priority-class.yaml.j2') | from_yaml }}"
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"

@@ -1,0 +1,9 @@
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: github-runner-holds-room
+# Equal to the highest class a runner pod otherwise carries: kube-scheduler counts a nominated pod only against pods of equal or lower priority (scripts/hold-room.jq).
+value: 1000
+preemptionPolicy: Never
+globalDefault: false
+description: "Large runner pods that room is held for while they wait; they never preempt."
