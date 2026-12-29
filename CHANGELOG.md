@@ -1,3 +1,17 @@
+## [3.36.0](https://github.com/ExaDev/github-runner/compare/v3.35.0...v3.36.0) (2026-12-29)
+
+### Features
+
+* **autoscaler:** hold room for large runner pods that are waiting ([4f69331](https://github.com/ExaDev/github-runner/commit/4f693310879f812542cc5170320c23166a942013))
+
+### Bug Fixes
+
+* **autoscaler:** compile the ceiling program and nominate a pod that requests no memory ([c073e41](https://github.com/ExaDev/github-runner/commit/c073e41c533abeed90006e90eff5319c6d85af7e))
+
+### Tests
+
+* **arc:** count the held-room priority class as cluster-scoped ([aafaa75](https://github.com/ExaDev/github-runner/commit/aafaa75e5ec14a315498daf2512aaa3705805fa8))
+
 ## [3.35.0](https://github.com/ExaDev/github-runner/compare/v3.34.0...v3.35.0) (2026-12-29)
 
 ### Features
