@@ -383,6 +383,7 @@
       delay: "{{ github_runner_arc_api_delay }}"
 
     # One call for every profile's Role and RoleBinding, so a pass costs no more calls for more scale sets. Check mode leaves out those whose namespace the run would create, and reports them.
+    # get as well as patch, since kubectl patch reads the subresource before it patches it.
     - name: "Platform: autoscaler RBAC - nominate runner pods"
       kubernetes.core.k8s:
         definition: "{{ github_runner_arc_nominators | from_json | exadev.github_runner.arc_in_namespaces(github_runner_arc_pending_namespaces) }}"
@@ -391,7 +392,7 @@
         github_runner_arc_nominators: &nominators >-
           [{% for profile in github_runner_arc_fleet.profiles %}
           {{ {'apiVersion': 'rbac.authorization.k8s.io/v1', 'kind': 'Role', 'metadata': {'name': 'github-runner-autoscaler-pod-nominator', 'namespace': profile.namespace},
-              'rules': [{'apiGroups': [''], 'resources': ['pods/status'], 'verbs': ['patch']}]} | to_json }},
+              'rules': [{'apiGroups': [''], 'resources': ['pods/status'], 'verbs': ['get', 'patch']}]} | to_json }},
           {{ {'apiVersion': 'rbac.authorization.k8s.io/v1', 'kind': 'RoleBinding', 'metadata': {'name': 'github-runner-autoscaler-pod-nominator', 'namespace': profile.namespace},
               'subjects': [{'kind': 'ServiceAccount', 'name': 'autoscaler', 'namespace': github_runner_arc_platform_namespace}],
               'roleRef': {'kind': 'Role', 'name': 'github-runner-autoscaler-pod-nominator', 'apiGroup': 'rbac.authorization.k8s.io'}} | to_json }}{{ '' if loop.last else ',' }}
