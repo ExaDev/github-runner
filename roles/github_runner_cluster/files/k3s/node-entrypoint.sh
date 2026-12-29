@@ -84,6 +84,27 @@ set_kube_reserved_flags
 # Sets regrade_flags to the arguments that put this server at the level the regrade service (docker-compose.yml, files/regrade) last recorded for it, and records the level k3s is about to start at. A server that has never been stepped down has no record and starts at full. Only etcd-only changes k3s's arguments: it turns off the API server, controller manager, scheduler and agent, so the node keeps its etcd member, and its vote, and little else. full and control-plane run the same k3s and differ in the cordon and taint the regrade service puts on the Node.
 #
 # The regrade service writes regrade_level_file, on the k3s data volume, before it restarts the container, so the level survives the container being recreated and the host restarting; a level is left only by stepping up. regrade_started_file is on the container's tmpfs, so it exists only while this container runs and says what its k3s started at, which the regrade service reads as the level the node is at: k3s hides its arguments from /proc, so they cannot be read back. The paths are the regrade service's too (fleet-regrade-docker.sh); the environment variables replace them only in tests.
+# k3s renders its containerd configuration from this template when it is there. The role puts the collection's copy beside this script (tasks/node_files.yml); K3S_CGROUP_WRITABLE (docker-compose.cgroup-writable.yml) has it placed, and without that a copy left by an earlier start, known by its first line, is removed. A template that is not the collection's is never replaced or removed.
+containerd_template=${CONTAINERD_TEMPLATE:-/var/lib/rancher/k3s/agent/etc/containerd/config-v3.toml.tmpl}
+containerd_template_source=${CONTAINERD_TEMPLATE_SOURCE:-/usr/local/share/github-runner-node/containerd-config-v3.toml.tmpl}
+set_containerd_template() {
+  template_is_ours=false
+  if [ -e "$containerd_template" ] && [ -e "$containerd_template_source" ] && [ "$(head -n 1 "$containerd_template")" = "$(head -n 1 "$containerd_template_source")" ]; then
+    template_is_ours=true
+  fi
+  if [ "${K3S_CGROUP_WRITABLE:-}" != true ]; then
+    if [ "$template_is_ours" = true ]; then rm -f "$containerd_template"; fi
+    return 0
+  fi
+  if [ -e "$containerd_template" ] && [ "$template_is_ours" = false ]; then
+    echo "github-runner-node: $containerd_template is not this collection's, so it is left as it is" >&2
+    exit 1
+  fi
+  mkdir -p "$(dirname "$containerd_template")"
+  cp "$containerd_template_source" "$containerd_template"
+}
+set_containerd_template
+
 regrade_level_file=${REGRADE_LEVEL_FILE:-/var/lib/rancher/k3s/regrade-level}
 regrade_started_file=${REGRADE_STARTED_FILE:-/run/regrade-level}
 # Empty unless set_regrade_flags says otherwise, which only the plain server start below calls: a bootstrap server that supervises k3s for an in-cluster Headscale server is never regraded, since etcd-only would stop the kubelet that runs it (the role refuses that combination).

@@ -1,8 +1,8 @@
-# Merged after docker-compose.yml by the github_runner_cluster role when github_runner_cluster_cgroup_writable is true: k3s renders its containerd configuration from this template, which adds the runc-cgroup-writable runtime. Its own file, so a host that does not use the setting keeps the Compose configuration it has and its container is not recreated by an upgrade.
+# Merged after docker-compose.yml by the github_runner_cluster role when github_runner_cluster_cgroup_writable is true: node-entrypoint.sh then gives k3s the containerd template that adds the runc-cgroup-writable runtime. Its own file, so a host that does not use the setting keeps the Compose configuration it has and its container is not recreated by an upgrade.
 services:
   k3s:
-    volumes:
-      - ./containerd-config-v3.toml.tmpl:/var/lib/rancher/k3s/agent/etc/containerd/config-v3.toml.tmpl:ro
+    environment:
+      - K3S_CGROUP_WRITABLE=true
   k3s-agent:
-    volumes:
-      - ./containerd-config-v3.toml.tmpl:/var/lib/rancher/k3s/agent/etc/containerd/config-v3.toml.tmpl:ro
+    environment:
+      - K3S_CGROUP_WRITABLE=true
