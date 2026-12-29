@@ -1,3 +1,10 @@
+## [3.34.0](https://github.com/ExaDev/github-runner/compare/v3.33.1...v3.34.0) (2026-12-29)
+
+### Features
+
+* **fleet-alert:** announce a scheduled job that has not succeeded in time ([c89338c](https://github.com/ExaDev/github-runner/commit/c89338c102e7d9f51b7d1026fe19d6d601eed165))
+* **heartbeat:** publish the last success of watched CronJobs ([f934db3](https://github.com/ExaDev/github-runner/commit/f934db366d1c0f269b1b28985c5c0d61b1e28ed0))
+
 ## [3.33.1](https://github.com/ExaDev/github-runner/compare/v3.33.0...v3.33.1) (2026-12-29)
 
 ### Bug Fixes
