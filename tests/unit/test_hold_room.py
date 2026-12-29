@@ -86,6 +86,10 @@ class HoldRoomTest(unittest.TestCase):
     def test_a_waiting_pod_of_no_holding_class_is_left_alone(self) -> None:
         self.assertEqual(self.nominations([pod("small", "1", "3Gi")], [node("a")]), {})
 
+    def test_a_pod_that_requests_no_memory_is_placed_by_its_cpu(self) -> None:
+        waiting = pod("big", "3500m", "0", holder=True)
+        self.assertEqual(self.nominations([pod("s1", "7", "3Gi", on="a"), pod("s2", "2", "3Gi", on="b"), waiting], [node("a"), node("b")]), {"big": "b"})
+
 
 if __name__ == "__main__":
     unittest.main()
