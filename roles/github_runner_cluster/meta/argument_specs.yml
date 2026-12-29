@@ -31,7 +31,7 @@ argument_specs:
       github_runner_cluster_k3s_system_reserved_memory:
         type: str
         default: ""
-        description: The memory, a Kubernetes quantity in Ki, Mi or Gi, a server's kubelet keeps out of allocatable for what else shares its machine or VM outside Kubernetes (system-reserved memory), set per host from those workloads' measured peak. Empty, the default, passes none.
+        description: The memory, a Kubernetes quantity in Ki, Mi or Gi, a server's or a native agent's kubelet keeps out of allocatable for what else shares its machine or VM outside Kubernetes (system-reserved memory), set per host from those workloads' measured peak. Empty, the default, passes none.
       github_runner_cluster_native_start:
         type: bool
         default: true

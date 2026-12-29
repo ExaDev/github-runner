@@ -11,9 +11,14 @@ node-taint:
   - {{ taint | to_json }}
 {% endfor %}
 {% endif %}
-{% if github_runner_cluster_native_kube_reserved_cpu | string | length > 0 %}
+{% if (github_runner_cluster_native_kube_reserved_cpu ~ github_runner_cluster_k3s_system_reserved_memory) | length > 0 %}
 kubelet-arg:
+{% if github_runner_cluster_native_kube_reserved_cpu | string | length > 0 %}
   - {{ ('kube-reserved=cpu=' ~ github_runner_cluster_native_kube_reserved_cpu) | to_json }}
+{% endif %}
+{% if github_runner_cluster_k3s_system_reserved_memory | length > 0 %}
+  - {{ ('system-reserved=memory=' ~ github_runner_cluster_k3s_system_reserved_memory) | to_json }}
+{% endif %}
 {% endif %}
 {% if github_runner_cluster_node_labels | length > 0 %}
 node-label:
