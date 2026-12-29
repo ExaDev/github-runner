@@ -13,30 +13,13 @@ include "autoscaler-pack";
 # Which nodes are Ready, shared with the autoscaler's memory check (scripts/autoscaler-node.jq).
 include "autoscaler-node";
 
-# Whether one of $tolerations matches $taint, by the rules of core/v1 Toleration: an empty key with operator Exists matches every taint; otherwise the keys are equal, an empty effect matches any effect, and operator Equal (the default) also needs equal values while Exists ignores them.
-def tolerates($tolerations; $taint):
-  any($tolerations[];
-    (.key // "") as $key | (.operator // "Equal") as $operator
-    | if $key == "" and $operator == "Exists" then true
-      elif $key != $taint.key then false
-      elif (.effect // "") != "" and .effect != $taint.effect then false
-      else $operator == "Exists" or (.value // "") == ($taint.value // "") end);
-
-# Why a node cannot take a runner pod of the template $spec now, or "" when it can.
-def unplaceable($spec):
-  (.metadata.labels // {}) as $labels
-  | if any(($spec.nodeSelector // {}) | to_entries[]; $labels[.key] != (.value | tostring)) then "does not carry the runner pods' nodeSelector"
-    elif is_ready | not then "is not Ready"
-    elif .spec.unschedulable == true then "is cordoned"
-    else [.spec.taints[]? | select(.effect == "NoSchedule" or .effect == "NoExecute") | select(tolerates($spec.tolerations // []; .) | not) | "has the taint \(.key):\(.effect)"] | first // ""
-    end;
-
 def allocatable($node; $resource):
   $node.status.allocatable[$resource] // error("node \($node.metadata.name) reports no allocatable \($resource)");
 
 [$templates[] | {cpu: pod_request("cpu"), memory: pod_request("memory")}] as $sets
 | if any($sets[]; .cpu <= 0 or .memory <= 0) then error("the runner pod requests no cpu or no memory, so how many fit on a node cannot be worked out") else . end
-| [.items[] | select(.spec.nodeName != null and (.metadata.namespace as $namespace | $pooled | index($namespace) | not))] as $others
+| # A pod nominated to a node holds its room there as a placed one does (scripts/hold-room.jq), so it counts as on that node.
+| [.items[] | .spec.nodeName //= .status.nominatedNodeName | select(.spec.nodeName != null and (.metadata.namespace as $namespace | $pooled | index($namespace) | not))] as $others
 | [$nodes[0].items[] as $node
    | [$templates[] as $spec | $node | unplaceable($spec)] as $reasons
    | [$reasons | to_entries[] | select(.value == "") | .key] as $usable

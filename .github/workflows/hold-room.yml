@@ -1,0 +1,31 @@
+name: hold-room
+
+# Runs tests/hold_room/run.sh: that kube-scheduler holds a nominated large runner pod's room against smaller ones.
+on:
+  pull_request:
+    paths:
+      - scripts/hold-room.sh
+      - scripts/hold-room.jq
+      - scripts/autoscaler-node.jq
+      - scripts/autoscaler-pack.jq
+      - scripts/autoscaler-quantity.jq
+      - tests/hold_room/**
+      - .github/workflows/hold-room.yml
+  workflow_dispatch:
+
+concurrency:
+  group: hold-room-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  hold-room:
+    name: Held room in kind
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run the test
+        run: tests/hold_room/run.sh
