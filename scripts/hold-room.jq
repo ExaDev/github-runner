@@ -58,7 +58,7 @@ def unschedulable: any(.status.conditions[]?; .type == "PodScheduled" and .statu
        | select($all.cpu - $fixed.cpu - $taken.cpu >= $want.cpu and $all.memory - $fixed.memory - $taken.memory >= $want.memory)
        | {node: $node,
           # The share of the request free now: the node nearest to taking the pod.
-          free: ([($all.cpu - $now.cpu - $taken.cpu) / $want.cpu, ($all.memory - $now.memory - $taken.memory) / $want.memory, 1] | min),
+          free: ([(if $want.cpu > 0 then ($all.cpu - $now.cpu - $taken.cpu) / $want.cpu else empty end), (if $want.memory > 0 then ($all.memory - $now.memory - $taken.memory) / $want.memory else empty end), 1] | min),
           preference: preference($pod.spec)}
      ] as $feasible
     # A nomination that can still be met stays, so that the room drained for it is not given up for a node that looks freer for one poll.
