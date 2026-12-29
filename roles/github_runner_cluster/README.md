@@ -144,6 +144,8 @@ A node on Wi-Fi drops off the network whenever the radio does, and it then flaps
 
 The pod must set `runtimeClassName: runc-cgroup-writable` and `hostUsers: false`, and must not be `privileged`: with `privileged: true` the runtime changes nothing. What the daemon needs instead (added capabilities, `seccompProfile` and `appArmorProfile` `Unconfined`, `procMount: Unmasked`) is the pod's to declare and verify; this role grants none of it.
 
+`github_runner_cluster_cgroup_writable: true` (default `false`) gives a containerised node the same runtime: the role mounts the same containerd template into the node's container, applies the RuntimeClass and labels the node. Changing it recreates the node's container. Whether a user namespace works inside a given containerised node depends on that host's kernel and storage, so try a pod of the class on the node before moving work to it.
+
 To apply it to one node, set the variable in that host's `host_vars` and run the playbook with `--limit <host>`, first with `--check`. The role restarts that node's k3s (pods keep running) only when the template changes, and needs a server of the inventory to apply the class and the label. Setting it back to `false` removes the label and the template and restarts again; the RuntimeClass stays, and matches no node without the label.
 
 ### Tests
@@ -650,6 +652,7 @@ The role controller holds the regrade Lease (`kube-system/fleet-regrade`, the Le
 - `github_runner_cluster_server_ready_timeout` (default 600): the most seconds, about, the role waits for a recreated server's node to report Ready before the next server's turn (see [Node passwords and recreating servers](#node-passwords-and-recreating-servers)).
 - `github_runner_cluster_server_stability_window` (default 900): how many seconds every other server's k3s must have run before the role takes a server's etcd member away (see [Node passwords and recreating servers](#node-passwords-and-recreating-servers)). 900 because a voter that had been restarting all day once took the cluster's quorum down by restarting again 12 minutes 37 seconds after its last start, while another voter's recreate was rejoining.
 - `github_runner_cluster_native_kube_reserved_cpu` (default empty) is the CPU, in millicores such as `2000m`, a native node's kubelet keeps out of its allocatable, which caps how many pods the scheduler places on a host that also does other work.
+- `github_runner_cluster_cgroup_writable` (default `false`): the `runc-cgroup-writable` runtime on a containerised node (see above).
 - `github_runner_cluster_native_cgroup_writable` (default `false`), with the derived `github_runner_cluster_native_cgroup_writable_handler`, `github_runner_cluster_native_cgroup_writable_label`, `github_runner_cluster_native_containerd_dir` and `github_runner_cluster_native_cgroup_controllers_file`: see [Writable cgroups](#writable-cgroups-for-a-docker-daemon-without-privileges).
 - `github_runner_cluster_k3s_prerequisites` and `github_runner_cluster_containerd_apparmor_stacking_fix` (both default `false`): the two host preparation steps (see [Host preparation](#host-preparation)). Per host, in its `host_vars`.
 - `github_runner_cluster_node_mode` (default `compose`): how this host runs its k3s node, `compose` or `native` (see [Native nodes](#native-nodes)). Per host, in its `host_vars`.
