@@ -355,6 +355,8 @@ class DefaultsTest(unittest.TestCase):
         }
         # Declared because both modes read them (tasks/servers_settled.yml guards the Docker and the native paths alike).
         shared = {"github_runner_cluster_server_stability_window"}
+        # Declared because both modes offer the writable-cgroup runtime.
+        shared.add("github_runner_cluster_cgroup_writable")
         # The Compose servers' CPU for k3s, declared so the main entry point checks their types; test_cluster_k3s_cpu.py checks their defaults.
         compose = {"github_runner_cluster_k3s_cpu_weight", "github_runner_cluster_k3s_kube_reserved_cpu"}
         # Declared because they tune how a Colima node's storage is bounded by its host's free space (tasks/colima_storage.yml).
