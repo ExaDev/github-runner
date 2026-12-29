@@ -18,7 +18,7 @@ def allocatable($node; $resource):
 
 [$templates[] | {cpu: pod_request("cpu"), memory: pod_request("memory")}] as $sets
 | if any($sets[]; .cpu <= 0 or .memory <= 0) then error("the runner pod requests no cpu or no memory, so how many fit on a node cannot be worked out") else . end
-| # A pod nominated to a node holds its room there as a placed one does (scripts/hold-room.jq), so it counts as on that node.
+# A pod nominated to a node holds its room there as a placed one does (scripts/hold-room.jq), so it counts as on that node.
 | [.items[] | .spec.nodeName //= .status.nominatedNodeName | select(.spec.nodeName != null and (.metadata.namespace as $namespace | $pooled | index($namespace) | not))] as $others
 | [$nodes[0].items[] as $node
    | [$templates[] as $spec | $node | unplaceable($spec)] as $reasons
