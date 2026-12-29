@@ -1,3 +1,21 @@
+## [4.18.0](https://github.com/ExaDev/github-runner/compare/v4.17.0...v4.18.0) (2026-12-29)
+
+### Features
+
+* **arc:** publish each host's desired state and secrets from the reconciler ([5cda0f2](https://github.com/ExaDev/github-runner/commit/5cda0f232960133c07c7869ad6b1e3e351766e0f)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+
+### Bug Fixes
+
+* **arc:** keep the controller pod facts out of host state and require the standby keys ([dc28c8d](https://github.com/ExaDev/github-runner/commit/dc28c8d0e611ef5ce5b9b781f9b5a8d796fb53b2))
+
+### Performance Improvements
+
+* **arc:** remove switched-off features in one call per scale set ([74d706a](https://github.com/ExaDev/github-runner/commit/74d706a433b149b10b06bdc4e08a46bf66bd4042)), closes [ExaDev/github-runner#434](https://github.com/ExaDev/github-runner/issues/434)
+
+### Tests
+
+* **arc:** keep the host state test inventory in its written order ([6937aa2](https://github.com/ExaDev/github-runner/commit/6937aa2a3a3c95aa5b03ccdf86576a1302eceea3))
+
 ## [4.17.0](https://github.com/ExaDev/github-runner/compare/v4.16.3...v4.17.0) (2026-12-29)
 
 ### Features
