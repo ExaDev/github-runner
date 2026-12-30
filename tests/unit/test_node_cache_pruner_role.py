@@ -194,10 +194,9 @@ class CapabilityStoreNamespacesTest(unittest.TestCase):
         store_roles = sorted(call["definition"]["metadata"]["namespace"] for call in calls if (call.get("definition") or {}).get("metadata", {}).get("name") == STORE_ROLE and call["definition"]["kind"] == "Role")
         self.assertEqual(store_roles, ["arc-a"])
 
-    def test_the_install_asks_about_each_namespace_that_could_hold_a_store_role_by_name(self) -> None:
+    def test_the_install_reads_the_namespaces_with_one_list_however_many_profiles_there_are(self) -> None:
         calls = install(["arc-a/main", "arc-b/builders"], with_store=["arc-a/main"], existing=[access("Role", "arc-gone", "old")])
-        asked = sorted(call["name"] for call in calls if call["module"] == "k8s_info" and call["kind"] == "Namespace")
-        self.assertEqual(asked, ["arc-a", "arc-b", "arc-gone"])
+        self.assertEqual([call["name"] for call in calls if call["module"] == "k8s_info" and call["kind"] == "Namespace"], [None])
 
     def test_the_install_reads_the_pruners_roles_before_it_decides(self) -> None:
         calls = install(["arc-a/main", "arc-b/builders"], with_store=["arc-a/main"], existing=[access("Role", "arc-gone", "old"), access("RoleBinding", "arc-gone", "old")])
@@ -320,7 +319,10 @@ def install_with_output(fleet_targets: list[str], with_cache: list[str] | None =
         env = {**os.environ, "ANSIBLE_COLLECTIONS_PATH": os.pathsep.join([str(Path(work) / "stubs"), str(ROOT / "playbooks" / "collections")]), "ANSIBLE_LOCALHOST_WARNING": "false", "ANSIBLE_INVENTORY_UNPARSED_WARNING": "false", "ANSIBLE_HOME": str(Path(work) / "home"), "STUB_LOG": str(log), "STUB_INFO": json.dumps({kind: [item for item in existing or [] if item["kind"] == kind] for kind in ("Role", "RoleBinding", "ClusterRole", "ClusterRoleBinding", "Namespace")})}
         completed = subprocess.run([os.environ.get("ANSIBLE_PLAYBOOK", "ansible-playbook"), str(INSTALL), "-e", f"@{extra}"], env=env, cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL, check=False)
         assert completed.returncode == 0, completed.stdout + completed.stderr
-        return ([json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []), completed.stdout
+        recorded = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        # One call applies a list of objects; each object is read as a call of its own, in the list's order.
+        calls = [{**call, "definition": definition} for call in recorded for definition in (call["definition"] if isinstance(call.get("definition"), list) else [call.get("definition")])]
+        return calls, completed.stdout
 
 
 def install(fleet_targets: list[str], with_cache: list[str] | None = None, existing: list[dict[str, Any]] | None = None, **role_vars: Any) -> list[dict[str, Any]]:
