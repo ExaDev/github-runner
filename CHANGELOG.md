@@ -1,3 +1,35 @@
+## [3.38.0](https://github.com/ExaDev/github-runner/compare/v3.37.1...v3.38.0) (2026-12-30)
+
+### Features
+
+* **arc:** grant hosts that apply their state the access an apply needs ([4273c58](https://github.com/ExaDev/github-runner/commit/4273c5843e06ec2282da40975233a9fc2aab3a3f)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** let the host agent apply its files under the regrade Lease ([8965fc1](https://github.com/ExaDev/github-runner/commit/8965fc13ad80bf94694b25a446c6dfc96ff0f873)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** let the host agent evaluate and write the node's .env ([6b2b02b](https://github.com/ExaDev/github-runner/commit/6b2b02b22757388f35fcb96fc8c16dea01c1a6c1)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** let the host agent recreate its node's container, one host at a time ([170dd47](https://github.com/ExaDev/github-runner/commit/170dd47510020734eb4041b77208a3ce40ef0908)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** let the host agent take up a newer release from GitHub ([219e153](https://github.com/ExaDev/github-runner/commit/219e153f415da3b5fce37db19e597c86980c6a42)), closes [ExaDev/github-runner#465](https://github.com/ExaDev/github-runner/issues/465)
+
+### Bug Fixes
+
+* **cluster:** evaluate .env on 3.x, which has no inventory kubelet figures ([f2c4fda](https://github.com/ExaDev/github-runner/commit/f2c4fda292f037f879f810a2865b9c71c6e623f7)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** keep a host agent update within its major version ([d6d1379](https://github.com/ExaDev/github-runner/commit/d6d1379867600c412f71a5b121951ffc1c6b2e95)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** keep a node's image age in the .env the agent writes ([f59d030](https://github.com/ExaDev/github-runner/commit/f59d030952bb5f57607891a2c5d60992450f6849)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** keep the role and ARC task rules with the host agent steps ([1b4c227](https://github.com/ExaDev/github-runner/commit/1b4c227302f668c0def5156dc235ea34149c06f0)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** recheck before a recreate and free a node left cordoned ([aeb7785](https://github.com/ExaDev/github-runner/commit/aeb7785ae3f4688f88087afb268029bd0e49cba6)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** say why a command on the node failed ([7a38339](https://github.com/ExaDev/github-runner/commit/7a38339e0f466885e8ecef45f13e322d22667b37)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** stop the host agent for a site.yml run ([4d106a6](https://github.com/ExaDev/github-runner/commit/4d106a6a3517f03c797d2470fc5ac7c955ab8015)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** wait out an API that is not up yet in the access check ([250d72a](https://github.com/ExaDev/github-runner/commit/250d72a4bb488a5b4873e2f22ebb30edaeb4a46f)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** work out the Compose files a command can name after .env ([036d9f8](https://github.com/ExaDev/github-runner/commit/036d9f83c54a827abfac1473df3800a62c3dd872)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+
+### Tests
+
+* **cluster:** check the host agent's access on a real k3s ([1bdcdc0](https://github.com/ExaDev/github-runner/commit/1bdcdc025d1aaaf58e9518ef3050531acc45cde2)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** check the lease protocol on the agent's own Python ([9f6f8aa](https://github.com/ExaDev/github-runner/commit/9f6f8aa01326fd1c2e22d5ccff6d5639e3784f26)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** give the parity playbook a host to lint against ([4ebf3e4](https://github.com/ExaDev/github-runner/commit/4ebf3e430600da31f94e259834839abe66811c81)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** hold the agent's .env to the one site.yml writes ([75c26f9](https://github.com/ExaDev/github-runner/commit/75c26f9741ef2749aebe214901a7f0106df82583)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** list the host agent apply switch among the declared defaults ([e48dff2](https://github.com/ExaDev/github-runner/commit/e48dff26fecf01dc9240ab021b92033809385d1f)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** list the Leases when the heartbeat read is checked ([c911053](https://github.com/ExaDev/github-runner/commit/c911053ec0c1c6945367c01148950c1d225a11e8)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** wait for the node Lease as the agent does ([d29e913](https://github.com/ExaDev/github-runner/commit/d29e91359315cb74fb9b298babf83ef48a25f9e4)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+
 ## [3.37.1](https://github.com/ExaDev/github-runner/compare/v3.37.0...v3.37.1) (2026-12-30)
 
 ### Bug Fixes
