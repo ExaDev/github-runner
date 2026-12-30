@@ -562,7 +562,8 @@ class NodeShell:
     def _docker(self, *arguments: str) -> str:
         done = subprocess.run(["docker", *arguments], env=_environment(self.configuration), cwd="/", stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=REQUEST_TIMEOUT_SECONDS * 2, check=False, **_as_user(self.configuration))
         if done.returncode != 0:
-            raise OSError(f"docker {arguments[0]} failed")
+            # kubectl's last line names what the API refused; it holds no credential and no Secret.
+            raise OSError(f"docker {arguments[0]} failed: {(done.stderr.strip().splitlines() or ['no message'])[-1][:300]}")
         return done.stdout.strip()
 
     def _kubectl(self, *arguments: str) -> str:
