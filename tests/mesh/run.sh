@@ -1261,6 +1261,17 @@ scenario_native_server() {
   native_unit_is k3s-agent active || fail "${native_host} does not run k3s-agent"
   native_unit_is k3s inactive || fail "${native_host} runs k3s as an agent"
   [ "$(native_exec cat /var/lib/rancher/k3s/fleet-role)" = agent ] || fail "the role file does not name the agent"
+
+  log "Restarting the agent node as the host agent does, with the node's own credential"
+  docker cp "${repo_root}/roles/github_runner_cluster/files/host_agent/agent.py" "${native_host}:/root/host-agent.py"
+  docker cp "${repo_root}/tests/mesh/native/agent_restart.py" "${native_host}:/root/agent-restart.py"
+  local agent_started
+  agent_started=$(native_exec systemctl show k3s-agent --property ActiveEnterTimestampMonotonic)
+  native_exec python3 -I /root/agent-restart.py /root/host-agent.py "$native_host" || fail "the host agent's restart of the native node did not complete"
+  [ "$(native_exec systemctl show k3s-agent --property ActiveEnterTimestampMonotonic)" != "$agent_started" ] || fail "k3s-agent was not restarted"
+  [ -z "$(kubectl_on 1 get node "$native_host" -o 'jsonpath={.spec.unschedulable}')" ] || fail "${native_host} was left cordoned"
+  wait_for "${native_host} to be Ready after the host agent's restart" 300 native_node_ready
+
   [ "$(kubectl_on 1 get nodes -l node-role.kubernetes.io/etcd=true --no-headers | wc -l | tr -d ' ')" = 3 ] || fail "expected three etcd nodes before the promotion"
   local password
   password=$(native_exec sha256sum /etc/rancher/node/password | cut -d' ' -f1)
