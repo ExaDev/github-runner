@@ -382,53 +382,33 @@
       retries: "{{ github_runner_arc_api_retries }}"
       delay: "{{ github_runner_arc_api_delay }}"
 
+    # One call for every profile's Role and RoleBinding, so a pass costs no more calls for more scale sets. Check mode leaves out those whose namespace the run would create, and reports them.
     - name: "Platform: autoscaler RBAC - nominate runner pods"
       kubernetes.core.k8s:
-        definition:
-          apiVersion: rbac.authorization.k8s.io/v1
-          kind: Role
-          metadata:
-            name: github-runner-autoscaler-pod-nominator
-            namespace: "{{ item.namespace }}"
-          rules:
-            - apiGroups: [""]
-              resources: ["pods/status"]
-              verbs: ["patch"]
-      loop: "{{ github_runner_arc_fleet.profiles }}"
-      loop_control:
-        label: "{{ item.label }}"
+        definition: "{{ github_runner_arc_nominators | from_json | exadev.github_runner.arc_in_namespaces(github_runner_arc_pending_namespaces) }}"
+      when: github_runner_arc_nominators | from_json | exadev.github_runner.arc_in_namespaces(github_runner_arc_pending_namespaces) | length > 0
+      vars:
+        github_runner_arc_nominators: &nominators >-
+          [{% for profile in github_runner_arc_fleet.profiles %}
+          {{ {'apiVersion': 'rbac.authorization.k8s.io/v1', 'kind': 'Role', 'metadata': {'name': 'github-runner-autoscaler-pod-nominator', 'namespace': profile.namespace},
+              'rules': [{'apiGroups': [''], 'resources': ['pods/status'], 'verbs': ['patch']}]} | to_json }},
+          {{ {'apiVersion': 'rbac.authorization.k8s.io/v1', 'kind': 'RoleBinding', 'metadata': {'name': 'github-runner-autoscaler-pod-nominator', 'namespace': profile.namespace},
+              'subjects': [{'kind': 'ServiceAccount', 'name': 'autoscaler', 'namespace': github_runner_arc_platform_namespace}],
+              'roleRef': {'kind': 'Role', 'name': 'github-runner-autoscaler-pod-nominator', 'apiGroup': 'rbac.authorization.k8s.io'}} | to_json }}{{ '' if loop.last else ',' }}
+          {% endfor %}]
       register: github_runner_arc_api_call
-      changed_when: github_runner_arc_api_call is changed or github_runner_arc_api_call is exadev.github_runner.k8s_namespace_pending(github_runner_arc_created_namespaces, ansible_check_mode)
-      failed_when: github_runner_arc_api_call is failed and github_runner_arc_api_call is not exadev.github_runner.k8s_namespace_pending(github_runner_arc_created_namespaces, ansible_check_mode)
       until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
       retries: "{{ github_runner_arc_api_retries }}"
       delay: "{{ github_runner_arc_api_delay }}"
 
-    - name: "Platform: autoscaler RBAC - bind pod-nominator"
-      kubernetes.core.k8s:
-        definition:
-          apiVersion: rbac.authorization.k8s.io/v1
-          kind: RoleBinding
-          metadata:
-            name: github-runner-autoscaler-pod-nominator
-            namespace: "{{ item.namespace }}"
-          subjects:
-            - kind: ServiceAccount
-              name: autoscaler
-              namespace: "{{ github_runner_arc_platform_namespace }}"
-          roleRef:
-            kind: Role
-            name: github-runner-autoscaler-pod-nominator
-            apiGroup: rbac.authorization.k8s.io
-      loop: "{{ github_runner_arc_fleet.profiles }}"
-      loop_control:
-        label: "{{ item.label }}"
-      register: github_runner_arc_api_call
-      changed_when: github_runner_arc_api_call is changed or github_runner_arc_api_call is exadev.github_runner.k8s_namespace_pending(github_runner_arc_created_namespaces, ansible_check_mode)
-      failed_when: github_runner_arc_api_call is failed and github_runner_arc_api_call is not exadev.github_runner.k8s_namespace_pending(github_runner_arc_created_namespaces, ansible_check_mode)
-      until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
-      retries: "{{ github_runner_arc_api_retries }}"
-      delay: "{{ github_runner_arc_api_delay }}"
+    - name: "Platform: report what check mode cannot dry run, its namespace not existing yet"
+      ansible.builtin.debug:
+        msg: "{{ github_runner_arc_unchecked | map(attribute='kind') | zip(github_runner_arc_unchecked | map(attribute='metadata.namespace'), github_runner_arc_unchecked | map(attribute='metadata.name')) | map('join', '/') | list }}"
+      changed_when: true
+      when: ansible_check_mode and github_runner_arc_unchecked | length > 0
+      vars:
+        github_runner_arc_nominators: *nominators
+        github_runner_arc_unchecked: "{{ github_runner_arc_nominators | from_json | selectattr('metadata.namespace', 'in', github_runner_arc_pending_namespaces) | list }}"
 
     # autoscaler: read/patch the shared status ConfigMap, scoped by resourceNames.
     - name: "Platform: autoscaler RBAC - manage the status ConfigMap"
