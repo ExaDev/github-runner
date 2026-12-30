@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import ast
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from collections.abc import Mapping
@@ -12,7 +15,7 @@ from unittest import mock
 
 import yaml
 
-from test_host_agent import DEFAULTS, ROOT, TASKS, TOKEN, Evaluation, agent, b64, configuration, state
+from test_host_agent import AGENT, DEFAULTS, ROOT, TASKS, TOKEN, Evaluation, agent, b64, configuration, state
 
 SETTING = "github_runner_cluster_host_agent_apply"
 ETCD_LABEL = "node-role.kubernetes.io/etcd"
@@ -86,6 +89,7 @@ class ApplyTest(unittest.TestCase):
     def setUp(self) -> None:
         self.directory = Path(tempfile.mkdtemp())
         self.api = FakeApi()
+        self.waits: list[float] = []
         self.settings = configuration(self.directory, apply=True, collections_path=str(ROOT / "playbooks" / "collections"), lease_name="fleet-regrade", lease_namespace="kube-system")
         self.play = Play(self.api)
 
@@ -94,7 +98,7 @@ class ApplyTest(unittest.TestCase):
         cluster = agent.Cluster(document, self.settings, CREDENTIAL, send=self.api)
         records = [change()] if records is None else records
         check = agent.summarise(document, records, returncode=0)
-        outcome: dict[str, Any] = agent.apply(document, check, records, self.directory, cluster, self.play)
+        outcome: dict[str, Any] = agent.apply(document, check, records, self.directory, cluster, self.play, wait=self.waits.append)
         return outcome
 
     def marker(self) -> Path:
@@ -164,6 +168,36 @@ class ApplyTest(unittest.TestCase):
         self.assertTrue(self.marker().exists())
         self.assertNotEqual(self.api.holder, "")
 
+    def test_a_health_check_that_fails_once_after_the_apply_is_read_again(self) -> None:
+        def fail_once() -> None:
+            self.api.unhealthy_etcd.add("server-b.example.ts.net")
+
+        self.play = Play(self.api, after=fail_once)
+        cluster_check = self.api.unhealthy_etcd
+        with mock.patch.object(agent.time, "sleep", side_effect=AssertionError("apply waits through its argument")):
+            document = enabled_state()
+            cluster = agent.Cluster(document, self.settings, CREDENTIAL, send=self.api)
+            outcome = agent.apply(document, agent.summarise(document, [change()], returncode=0), [change()], self.directory, cluster, self.play, wait=lambda _: cluster_check.clear())
+        self.assertEqual(outcome["state"], "applied", outcome)
+
+    def test_the_wait_after_an_apply_ends_well_inside_the_lease(self) -> None:
+        self.play = Play(self.api, after=lambda: self.api.unhealthy_etcd.add("server-b.example.ts.net"))
+        self.assertEqual(self.apply()["state"], "failed")
+        self.assertTrue(self.waits)
+        self.assertLess(agent.RUN_TIMEOUT_SECONDS + sum(self.waits), agent.LEASE_SECONDS)
+
+    def test_a_server_asks_its_own_etcd_over_loopback(self) -> None:
+        self.apply()
+        etcd = {url for _, url in self.api.requests if url.endswith("/readyz/etcd")}
+        self.assertEqual(etcd, {"https://127.0.0.1:6443/readyz/etcd", "https://server-b.example.ts.net:6443/readyz/etcd"})
+
+    def test_a_terminated_apply_gives_the_lease_back_and_is_not_retried(self) -> None:
+        self.play = Play(self.api, raises=agent.Terminated())
+        with self.assertRaises(agent.Terminated):
+            self.apply()
+        self.assertEqual(self.api.holder, "")
+        self.assertTrue(self.marker().exists())
+
     def test_an_apply_that_never_returned_is_not_retried(self) -> None:
         for error in (TimeoutError("timed out"), KeyboardInterrupt()):
             with self.subTest(type(error).__name__):
@@ -209,6 +243,55 @@ class ApplyTest(unittest.TestCase):
         failed = {"task": "t", "file": "docker_role.yml", "changed": False, "failed": True, "delegate_to": None}
         self.assertEqual(self.apply(records=[change(), failed])["state"], "refused")
         self.assertEqual(self.api.requests, [])
+
+
+class SystemPythonTest(unittest.TestCase):
+    """The agent runs on the host's own Python, which on macOS is older than the one the tests run on and has no Ansible."""
+
+    def test_no_union_is_evaluated_at_run_time(self) -> None:
+        tree = ast.parse(AGENT.read_text())
+        annotations: set[int] = set()
+        for item in ast.walk(tree):
+            for name in ("annotation", "returns"):
+                hint = getattr(item, name, None)
+                if hint is not None:
+                    annotations.update(id(part) for part in ast.walk(hint))
+        types = {"bool", "bytes", "dict", "float", "int", "list", "set", "str", "tuple", "Any", "Path"}
+
+        def names_a_type(part: ast.expr) -> bool:
+            part = part.value if isinstance(part, ast.Subscript) else part
+            return (isinstance(part, ast.Constant) and part.value is None) or (isinstance(part, ast.Name) and part.id in types)
+
+        unions = [item.lineno for item in ast.walk(tree) if isinstance(item, ast.BinOp) and isinstance(item.op, ast.BitOr) and id(item) not in annotations and (names_a_type(item.left) or names_a_type(item.right))]
+        self.assertEqual(unions, [])
+
+    def test_the_lease_protocol_loads_without_ansible(self) -> None:
+        script = """
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("a", sys.argv[1]); agent = importlib.util.module_from_spec(spec); spec.loader.exec_module(agent)
+assert importlib.util.find_spec("ansible") is None
+guard = agent._guard({"collections_path": sys.argv[2]})
+absent = {"rc": 1, "stderr": "Error from server (NotFound)"}
+assert guard.cluster_lease_claim(absent, "me", 0, 1, "n", "ns")["verb"] == "create"
+assert guard.cluster_lease_release(absent, "me")["verb"] == ""
+"""
+        interpreters = [[sys.executable, "-I", "-S"], *([["/usr/bin/python3", "-I", "-S"]] if Path("/usr/bin/python3").exists() else [])]
+        for interpreter in interpreters:
+            with self.subTest(interpreter[0]):
+                done = subprocess.run([*interpreter, "-c", script, str(AGENT), str(ROOT / "playbooks" / "collections")], capture_output=True, text=True, check=False)
+                self.assertEqual(done.returncode, 0, done.stderr)
+
+
+class OperatorRunTest(unittest.TestCase):
+    def test_the_installed_agent_is_stopped_before_a_run_writes_what_it_writes(self) -> None:
+        main = yaml.safe_load((TASKS / "main.yml").read_text())
+        included = [task.get("ansible.builtin.include_tasks") for task in main]
+        stop = included.index("host_agent_stop.yml")
+        for later in ("fleet_role_move.yml", "project_files.yml", "node_files.yml"):
+            self.assertLess(stop, included.index(later))
+        tasks = yaml.safe_load((TASKS / "host_agent_stop.yml").read_text())
+        self.assertIn("not ansible_check_mode", str(tasks))
+        self.assertIn("bootout", str(tasks))
 
 
 class CommandTest(unittest.TestCase):
