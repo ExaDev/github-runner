@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
@@ -195,6 +196,9 @@ class AgentTest(unittest.TestCase):
         hostile = configuration(Path("/nowhere"), check=False, extra_arguments=["--diff"])
         self.assertEqual(agent.ansible_command(hostile, Path("/tmp/i"), Path("/tmp/e")), command)
 
+    def test_modules_run_with_the_agent_s_own_interpreter_and_never_one_found_on_the_path(self) -> None:
+        self.assertEqual(agent.inventory(state())["github_runner_cluster"]["hosts"]["server-a"]["ansible_python_interpreter"], "{{ ansible_playbook_python }}")
+
     def test_the_inventory_holds_this_host_alone(self) -> None:
         inventory = agent.inventory(state())
         self.assertEqual(list(inventory["github_runner_cluster"]["hosts"]), ["server-a"])
@@ -320,6 +324,205 @@ class PerHostPathTest(unittest.TestCase):
         parts = set(included(TASKS / "main.yml", roles=True))
         self.assertEqual(sorted(parts - evaluated - central), [], "a new part of the role: add it to host_part.yml or to agent.NOT_EVALUATED_FILES")
         self.assertEqual(sorted(evaluated & central), [])
+
+
+def root_controlled_above(work: Path) -> Any:
+    """An lstat that reports everything above work as root's and writable by nobody else, and work and below as they are, with the test's own uid standing for root."""
+
+    def lstat(path: str) -> os.stat_result:
+        real = os.lstat(path)
+        if Path(path) == work or work in Path(path).parents:
+            return real
+        fields = list(real)
+        fields[0] = real.st_mode & ~0o022
+        fields[4] = os.getuid()
+        return os.stat_result(fields)
+
+    return lstat
+
+
+class TrustTest(unittest.TestCase):
+    """What root runs, and every directory it is reached through, must be root's alone to change."""
+
+    def setUp(self) -> None:
+        self.work = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.work)
+        self.work.chmod(0o755)
+        self.agent_dir = self.directory("agent")
+        self.interpreter = self.file("agent/python/bin/python3")
+        self.library = self.file("agent/python/lib/os.py", 0o644)
+
+    def directory(self, name: str, mode: int = 0o755) -> Path:
+        path = self.work / name
+        for part in [*reversed(path.parents), path]:
+            if self.work in part.parents and not part.exists():
+                part.mkdir()
+                part.chmod(0o755)
+        path.chmod(mode)
+        return path
+
+    def file(self, name: str, mode: int = 0o755) -> Path:
+        path = self.directory(str(Path(name).parent)) / Path(name).name
+        path.write_text("x")
+        path.chmod(mode)
+        return path
+
+    def link(self, name: str, target: Path | str) -> Path:
+        path = self.directory(str(Path(name).parent)) / Path(name).name
+        path.symlink_to(target)
+        return path
+
+    def problems(self, trees: list[Path] | None = None, paths: list[Path] | None = None, owner: int | None = None) -> list[str]:
+        found = agent.untrusted(trees=[str(tree) for tree in (trees if trees is not None else [self.agent_dir])], paths=[str(path) for path in paths or []], owner=os.getuid() if owner is None else owner, lstat=root_controlled_above(self.work))
+        assert isinstance(found, list)
+        return found
+
+    def assert_refused(self, named: Path, reason: str, **options: Any) -> None:
+        found = self.problems(**options)
+        self.assertTrue(any(str(named) in problem and reason in problem for problem in found), found)
+
+    def test_a_tree_only_root_can_change_is_accepted(self) -> None:
+        self.link("agent/venv/bin/python", self.interpreter)
+        self.link("agent/venv/lib64", "lib")
+        self.directory("agent/venv/lib")
+        self.assertEqual(self.problems(paths=[self.interpreter]), [])
+
+    def test_a_file_another_user_owns_is_refused(self) -> None:
+        self.assert_refused(self.work, "owned by uid", owner=os.getuid() + 1)
+
+    def test_a_group_or_world_writable_file_is_refused_anywhere_in_the_tree(self) -> None:
+        for mode in (0o664, 0o646):
+            with self.subTest(oct(mode)):
+                self.library.chmod(mode)
+                self.assert_refused(self.library, "writable")
+
+    def test_a_writable_ancestor_is_refused_even_when_sticky(self) -> None:
+        self.work.chmod(0o1777)
+        self.assert_refused(self.work, "writable")
+
+    def test_a_link_to_an_untrusted_target_is_refused(self) -> None:
+        # A virtualenv whose base interpreter a tool manager owns.
+        base = self.file("tools/python3")
+        base.chmod(0o775)
+        self.link("agent/venv/bin/python", base)
+        self.assert_refused(base, "writable")
+
+    def test_a_trusted_target_reached_through_a_writable_directory_is_refused(self) -> None:
+        shims = self.directory("shims", 0o777)
+        (shims / "python3").symlink_to(self.interpreter)
+        self.link("agent/venv/bin/python", shims / "python3")
+        self.assert_refused(shims, "writable")
+
+    def test_a_link_out_of_the_tree_to_a_directory_is_followed(self) -> None:
+        outside = self.directory("outside")
+        writable = self.file("outside/module.py", 0o666)
+        self.link("agent/site-packages", outside)
+        self.assert_refused(writable, "writable")
+
+    def test_a_named_path_that_is_missing_is_refused(self) -> None:
+        self.assert_refused(self.work / "absent", "missing", paths=[self.work / "absent"])
+
+    def test_a_dangling_link_is_as_safe_as_where_it_would_be_created(self) -> None:
+        self.link("agent/dangling", self.agent_dir / "python" / "absent")
+        self.assertEqual(self.problems(), [])
+        open_dir = self.directory("open", 0o777)
+        self.link("agent/elsewhere", open_dir / "absent")
+        self.assert_refused(open_dir, "writable")
+
+    def test_a_link_loop_is_refused(self) -> None:
+        self.link("agent/loop", self.agent_dir / "loop")
+        self.assert_refused(self.agent_dir / "loop", "too many links")
+
+
+class RefusalTest(unittest.TestCase):
+    """Both entry points, run as processes from a directory the current user owns, which root's check must refuse."""
+
+    def setUp(self) -> None:
+        if os.getuid() == 0:
+            self.skipTest("needs a directory root does not own")
+        self.work = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.work)
+        shutil.copy(AGENT, self.work / "agent.py")
+
+    def test_the_service_refuses_before_it_reads_anything(self) -> None:
+        # Neither a configuration nor a credential exists, so getting as far as reading one would fail differently.
+        done = subprocess.run([sys.executable, "-I", str(self.work / "agent.py")], capture_output=True, text=True, check=False)
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn("Refusing to run", done.stderr)
+        self.assertIn("owned by uid", done.stderr)
+        self.assertEqual([path.name for path in self.work.iterdir()], ["agent.py"])
+
+    def test_the_provisioning_check_fails(self) -> None:
+        done = subprocess.run([sys.executable, "-I", str(AGENT), "check-trust", "--tree", str(self.work)], capture_output=True, text=True, check=False)
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn(str(self.work), done.stderr)
+
+    def test_the_provisioning_check_passes_what_only_root_can_change(self) -> None:
+        done = subprocess.run([sys.executable, "-I", str(AGENT), "check-trust", "--path", "/"], capture_output=True, text=True, check=False)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+
+
+class RootWorkTest(unittest.TestCase):
+    """What root does in a directory it hands to the role's user."""
+
+    def test_the_directory_is_handed_over_after_its_files_so_none_can_be_swapped_for_a_link(self) -> None:
+        with tempfile.TemporaryDirectory() as work, mock.patch.object(agent.os, "chown") as chown:
+            files = [Path(work) / "inventory.json", Path(work) / "extra.json"]
+            agent.hand_over(Path(work), files, 501, 20)
+            self.assertEqual([call.args[0] for call in chown.call_args_list], [*files, Path(work)])
+            self.assertEqual({call.kwargs["follow_symlinks"] for call in chown.call_args_list}, {False})
+
+    def test_the_records_are_not_read_through_a_link(self) -> None:
+        with tempfile.TemporaryDirectory() as work:
+            secret = Path(work) / "credential.json"
+            secret.write_text("[]")
+            (Path(work) / "records.json").symlink_to(secret)
+            with self.assertRaises(OSError):
+                agent.read_records(Path(work) / "records.json")
+
+
+class InterpreterTest(unittest.TestCase):
+    PINS: dict[str, Any] = yaml.safe_load((ROOT / "roles" / "github_runner_standalone_python" / "defaults" / "main.yml").read_text())
+
+    def setUp(self) -> None:
+        self.tasks = list(flatten(yaml.safe_load((TASKS / "host_agent_install.yml").read_text())))
+        self.names = [task["name"] for task in self.tasks]
+
+    def test_every_supported_platform_has_a_checksum(self) -> None:
+        pins = self.PINS["github_runner_standalone_python_platform_sha256"]
+        self.assertEqual(set(pins), {"aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"})
+        for triple, checksum in pins.items():
+            self.assertRegex(checksum, r"^[0-9a-f]{64}$", triple)
+        text = (TASKS / "host_agent_install.yml").read_text()
+        for triple in pins:
+            self.assertIn(triple, text)
+
+    def test_the_download_is_checked(self) -> None:
+        [download] = [task for task in self.tasks if "ansible.builtin.get_url" in task]
+        self.assertTrue(download["ansible.builtin.get_url"]["checksum"].startswith("sha256:"))
+        self.assertIs(download["become"], True)
+
+    def test_no_user_s_interpreter_is_offered(self) -> None:
+        self.assertNotIn("github_runner_cluster_host_agent_python", DEFAULTS)
+        self.assertNotIn("github_runner_cluster_host_agent_venv_python", DEFAULTS)
+        for template in ("host-agent.service.j2", "host-agent-launchd.plist.j2"):
+            self.assertIn("github_runner_cluster_host_agent_interpreter", (ROLE / "templates" / template).read_text(), template)
+
+    def test_the_virtualenv_is_replaced_when_its_interpreter_is(self) -> None:
+        [facts] = [task["ansible.builtin.set_fact"] for task in self.tasks if "github_runner_cluster_host_agent_venv" in task.get("ansible.builtin.set_fact", {})]
+        self.assertIn("python_version", facts["github_runner_cluster_host_agent_venv"])
+        self.assertIn("python_release", facts["github_runner_cluster_host_agent_venv"])
+
+    def test_nothing_runs_from_the_directory_as_root_nor_is_trusted_before_it_is_checked(self) -> None:
+        checks = [index for index, task in enumerate(self.tasks) if "check-trust" in str(task.get("ansible.builtin.script", ""))]
+        self.assertEqual(len(checks), 2, "before the interpreter runs pip, and after")
+        for index in checks:
+            self.assertNotIn("failed_when", self.tasks[index])
+            self.assertNotIn("ignore_errors", self.tasks[index])
+        first, last = checks
+        self.assertLess(first, self.names.index("Make the agent's virtualenv and install ansible-core in it"))
+        for name in ("Write the agent's credential, root's alone to read", "Write the launchd daemon", "Write the systemd service and timer"):
+            self.assertLess(last, self.names.index(name))
 
 
 class InstallTest(unittest.TestCase):

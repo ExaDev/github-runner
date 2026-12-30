@@ -5,11 +5,22 @@ The third step of applying the host half from inside the fleet ([#403](https://g
 ## Turning it on
 
 1. Set `github_runner_arc_host_state_enabled: true` and let a reconciler pass publish the state.
-2. Set `github_runner_cluster_host_agent: true` and run `site.yml` on the host. The run has a server's API create a token Secret `host-agent-<node name>-token` for the host's ServiceAccount, and places the agent, a copy of this release's cluster role, an `ansible-core` virtualenv (installed from PyPI) and the unit. The virtualenv needs a Python that the control node's `ansible-core` release supports: set `github_runner_cluster_host_agent_venv_python` where the Python Ansible runs on the host is older.
+2. Set `github_runner_cluster_host_agent: true` and run `site.yml` on the host. The run has a server's API create a token Secret `host-agent-<node name>-token` for the host's ServiceAccount, and places a Python of its own, the agent, a copy of this release's cluster role, an `ansible-core` virtualenv (installed from PyPI) and the unit.
 
 Setting it back to `false` and running again stops the unit and removes its directory, credential included. The token Secret goes with the ServiceAccount, when the host leaves the inventory or publishing is turned off; to revoke it sooner, delete the Secret.
 
 Files are in `/Library/github-runner-host-agent` on macOS and `/usr/local/lib/github-runner-host-agent` on Linux. `credential.json` is root's alone (mode 0600).
+
+## What root runs
+
+The unit runs as root, so no user may be able to change anything it runs. No interpreter on the host is used, a Homebrew, mise or system Python included: the role downloads the CPython [python-build-standalone](https://github.com/astral-sh/python-build-standalone) release that the [`github_runner_standalone_python`](../roles/github_runner_standalone_python/README.md) role pins, checks its SHA-256, and unpacks it into the agent's directory. macOS and Linux on arm64 and x86-64 are pinned; other platforms fail the run. The download needs the host to reach GitHub and PyPI. `ansible-core` is pinned to the release running the play; its dependencies are resolved by pip and not pinned by checksum.
+
+One check, made by the role and again by the agent, refuses any file or directory in the agent's directory, its interpreter, and every directory they or the unit are reached through, following links, that is not owned by root or that its group or others may write. A sticky directory such as `/tmp` is refused too.
+
+- **The role** fails before pip runs as root, and again before it writes the credential or the unit.
+- **The agent** exits with status 1 before it reads its configuration or credential. It writes no `status.json` then, so an older one stays; the reason is on standard error, in the journal on Linux (`journalctl -u github-runner-host-agent`) and `/Library/Logs/github-runner-host-agent.log` on macOS.
+
+The check reads owners and permission bits, not access control lists. Where an ancestor is group-writable, as `/usr/local` is on some Debian-derived systems, set `github_runner_cluster_host_agent_dir` to a path under directories only root can write.
 
 ## What a run does
 

@@ -585,9 +585,6 @@ github_runner_cluster_host_agent_dir: "{{ '/Library/github-runner-host-agent' if
 github_runner_cluster_host_agent_unit_dir: "{{ '/Library/LaunchDaemons' if ansible_facts['system'] == 'Darwin' else '/etc/systemd/system' }}"
 github_runner_cluster_host_agent_service: github-runner-host-agent
 github_runner_cluster_host_agent_interval_seconds: 3600
-# The Python the unit runs the agent with, as root: the system's own, which only root can write.
-github_runner_cluster_host_agent_python: /usr/bin/python3
-# The Python the agent's ansible-core virtualenv is made from, empty for the one Ansible runs this host's modules with, and the ansible-core it holds: the release running this play. That release's control-node Python requirement applies to this Python.
-github_runner_cluster_host_agent_venv_python: ""
+# The agent's Python is never a user's: the role installs the python-build-standalone release the github_runner_standalone_python role pins into the agent's directory (tasks/host_agent_install.yml). The ansible-core installed in a virtualenv of it is the release running this play.
 github_runner_cluster_host_agent_ansible_core_version: "{{ ansible_version.full }}"
 github_runner_cluster_host_agent_annotation: github-runner.exadev.com/host-agent

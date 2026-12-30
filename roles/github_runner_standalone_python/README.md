@@ -9,8 +9,9 @@ Every task is `ansible.builtin.raw`, a plain shell command over SSH, because no 
 ## Variables
 
 - `github_runner_standalone_python_install_dir`: required. An absolute path on storage that survives a reboot (on Unraid, under `/mnt/user/appdata`). The role fails if it exists, is not empty and holds no `bin/python3`, so it never replaces anything but its own install.
-- `github_runner_standalone_python_release`, `github_runner_standalone_python_version`, `github_runner_standalone_python_sha256`: the pinned build. Change all three together; the checksum comes from the release's `SHA256SUMS`.
-- `github_runner_standalone_python_archive`, `github_runner_standalone_python_url`: derived from the three above. Only the x86-64 Linux build is pinned, and the role fails on any other platform.
+- `github_runner_standalone_python_release`, `github_runner_standalone_python_version`, `github_runner_standalone_python_sha256`: the pinned build. Change them together with `github_runner_standalone_python_platform_sha256`; the checksums come from the release's `SHA256SUMS`.
+- `github_runner_standalone_python_archive`, `github_runner_standalone_python_url`: derived from the three above. This role installs only the x86-64 Linux build and fails on any other platform.
+- `github_runner_standalone_python_platform_sha256`: the same release's checksum for each platform; the cluster role's [host agent](../../docs/host-agent.md) installs from these.
 
 Set `ansible_python_interpreter` to `<install dir>/bin/python3` in the host's `host_vars`. Ansible reads that before a play starts, so the role cannot set it in time; it fails with that instruction when the variable is missing.
 
