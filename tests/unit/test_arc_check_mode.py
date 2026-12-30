@@ -8,11 +8,13 @@ import os
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 from typing import Any
 
 import yaml
+from test_deploy_lock import KUBECTL
 
 ROOT = Path(__file__).resolve().parents[2]
 ROLE = ROOT / "roles" / "github_runner_arc"
@@ -99,7 +101,7 @@ class CallbackModule(CallbackBase):
                 log.write(json.dumps(result._result["msg"]) + "\\n")
         if task.action in ("k8s", "kubernetes.core.k8s") and "results" not in result._result and not result._result.get("skipped"):
             with open(os.environ["STUB_RESULTS"], "a") as log:
-                log.write(json.dumps({"task": task.get_name(), "changed": bool(result._result.get("changed")), "failed": failed}) + "\\n")
+                log.write(json.dumps({"task": task.get_name(), "state": task.args.get("state", "present"), "changed": bool(result._result.get("changed")), "failed": failed}) + "\\n")
 
     def v2_playbook_on_task_start(self, task, is_conditional):
         if os.environ.get("STUB_TASKS"):
@@ -161,8 +163,12 @@ def run_role(namespaces: list[str], check: bool = True, playbook: Path = RUN, ou
         (work / "callbacks").mkdir()
         (work / "callbacks" / "record_k8s.py").write_text(CALLBACK)
         (work / "bin").mkdir()
-        for tool, output in (("kubectl", "ok"), ("helm", "v4.1.0")):
-            (work / "bin" / tool).write_text(f"#!/bin/sh\necho {output}\n")
+        # A real run takes the deploy lock, so kubectl keeps its Lease as test_deploy_lock.py's stand-in does; every other call answers ok.
+        (work / "state").mkdir()
+        (work / "bin" / "lease-kubectl").write_text(f"#!{sys.executable}\n" + textwrap.dedent(KUBECTL).lstrip().removeprefix("#!/usr/bin/env python3\n"))
+        (work / "bin" / "kubectl").write_text('#!/bin/sh\ncase "$1 $2" in "get lease"|"create -f"|"replace -f") exec "$(dirname "$0")/lease-kubectl" "$@" ;; esac\necho ok\n')
+        (work / "bin" / "helm").write_text("#!/bin/sh\necho v4.1.0\n")
+        for tool in ("lease-kubectl", "kubectl", "helm"):
             (work / "bin" / tool).chmod(0o755)
         extra = work / "extra.json"
         # The role installs its Kubernetes client into a virtualenv unless the host already runs that virtualenv's Python, so this run names the interpreter running these tests as that one.
@@ -178,6 +184,7 @@ def run_role(namespaces: list[str], check: bool = True, playbook: Path = RUN, ou
             "ANSIBLE_INVENTORY_UNPARSED_WARNING": "false",
             "ANSIBLE_HOME": str(work / "home"),
             "STUB_LOG": str(calls),
+            "STATE": str(work / "state"),
             "STUB_RESULTS": str(results),
             "STUB_OUTAGE": outage,
             "STUB_OUTAGE_AFTER": str(outage_after),
@@ -212,7 +219,8 @@ class EmptyClusterTest(unittest.TestCase):
 
     def test_every_object_it_would_create_is_reported_as_changed(self) -> None:
         self.assertEqual([result for result in self.results if result["failed"]], [])
-        self.assertEqual([result for result in self.results if not result["changed"]], [], self.completed.stdout)
+        # A removal or a patch of what is not there changes nothing.
+        self.assertEqual([result for result in self.results if result["state"] not in ("absent", "patched") and not result["changed"]], [], self.completed.stdout)
 
     def test_it_dry_runs_or_reports_every_object_a_real_run_applies(self) -> None:
         real, applied, _ = run_role([], check=False)
