@@ -1,3 +1,9 @@
+## [4.25.0](https://github.com/ExaDev/github-runner/compare/v4.24.1...v4.25.0) (2026-12-30)
+
+### Features
+
+* **cluster:** let the host agent report on a native agent node ([853794a](https://github.com/ExaDev/github-runner/commit/853794ab5cf9c3fa4246ab123146d49358603822)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+
 ## [4.24.1](https://github.com/ExaDev/github-runner/compare/v4.24.0...v4.24.1) (2026-12-30)
 
 ### Bug Fixes
