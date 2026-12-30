@@ -1,5 +1,5 @@
 ---
-# Installs the registry cache (templates/registry-cache.yaml.j2) when github_runner_arc_registry_cache_enabled is on, and otherwise removes everything an earlier run installed for it, so turning it off converges to an install that never had it. The runner pods' side (the hosts.toml and BuildKit configuration they mount, and the dind container written out to mount them) is rendered per profile by render_scale_set_values.yml and install_scale_set_profile.yml. Included from main.yml on a host that installs scale sets, before them, so the cache is there when their pods first pull.
+# Installs the registry cache (templates/registry-cache.yaml.j2) when github_runner_arc_registry_cache_enabled is on, and otherwise removes everything an earlier run installed for it, so turning it off converges to an install that never had it. The runner pods' side (the hosts.toml and BuildKit configuration they mount, and the dind container written out to mount them) is rendered per profile by render_scale_set_values.yml and install_scale_sets.yml. Included from main.yml on a host that installs scale sets, before them, so the cache is there when their pods first pull.
 
 - name: "Registry cache: describe its resources"
   ansible.builtin.include_tasks: render_registry_cache.yml
