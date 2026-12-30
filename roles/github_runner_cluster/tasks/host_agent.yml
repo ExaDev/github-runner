@@ -1,5 +1,5 @@
 ---
-# Installs the report-only host agent (files/host_agent, docs/host-agent.md) on a Docker host while github_runner_cluster_host_agent is true, and removes it otherwise. An operator's run only: it delivers the host's credential, a token of the ServiceAccount the reconciler published for this host, which it sets up through a server's API (this host's own on a server), so unlike the agent it reaches another host. Under --check nothing is changed.
+# Installs the host agent (files/host_agent, docs/host-agent.md) on a Docker host while github_runner_cluster_host_agent is true, and removes it otherwise. An operator's run only: it delivers the host's credential, a token of the ServiceAccount the reconciler published for this host, which it sets up through a server's API (this host's own on a server), so unlike the agent it reaches another host. Under --check nothing is changed.
 
 - name: Install the host agent
   ansible.builtin.include_tasks: host_agent_install.yml
