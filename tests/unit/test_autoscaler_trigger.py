@@ -18,12 +18,12 @@ def task(file: str, prefix: str) -> dict[str, Any]:
 
 class AutoscalerTriggerTest(unittest.TestCase):
     def test_a_changed_release_is_noted_for_its_scope_straight_after_the_upgrade(self) -> None:
-        names = [item["name"] for item in yaml.safe_load((TASKS / "install_scale_set_profile.yml").read_text())]
-        upgrade = next(index for index, name in enumerate(names) if name.startswith("Install/upgrade the scale-set release"))
-        note = task("install_scale_set_profile.yml", "Note that this run changed a release")
+        names = [item["name"] for item in yaml.safe_load((TASKS / "install_scale_sets.yml").read_text())]
+        upgrade = next(index for index, name in enumerate(names) if name.startswith("Install/upgrade the scale-set releases"))
+        note = task("install_scale_sets.yml", "Note whether this run changed a release")
         # Straight after, before another task reuses the registered result.
         self.assertEqual(names.index(note["name"]), upgrade + 1)
-        self.assertIn("if github_runner_arc_api_call is changed else []", note["ansible.builtin.set_fact"]["github_runner_arc_upgraded_scopes"])
+        self.assertIn("if github_runner_arc_api_call.results | selectattr('changed') | list | length > 0 else []", note["ansible.builtin.set_fact"]["github_runner_arc_upgraded_scopes"])
         self.assertIn("org | exadev.github_runner.arc_scope", note["ansible.builtin.set_fact"]["github_runner_arc_upgraded_scopes"])
 
     def test_the_pass_runs_only_for_a_scope_with_a_changed_release(self) -> None:

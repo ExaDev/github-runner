@@ -1,4 +1,4 @@
-"""Tests for how the github_runner_arc role installs the runner reaper: the manifests templates/runner-reaper.yaml.j2 renders (through tests/runner_reaper/render.yml, with ansible-playbook), and the toggle in tasks/install_runner_reaper.yml that installs them or removes them."""
+"""Tests for how the github_runner_arc role installs the runner reaper: the manifests templates/runner-reaper.yaml.j2 renders (through tests/runner_reaper/render.yml, with ansible-playbook), and that the reaper is off by default."""
 
 from __future__ import annotations
 
@@ -95,13 +95,7 @@ class ManifestTest(unittest.TestCase):
 
 
 class ToggleTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.tasks = yaml.safe_load((ROLE / "tasks" / "install_runner_reaper.yml").read_text())
-
-    def task(self, prefix: str) -> dict[str, Any]:
-        [task] = [task for task in self.tasks if task["name"].startswith(prefix)]
-        return task
+    """The role's install and removal of these manifests are tested in test_arc_scale_sets.py."""
 
     def test_it_is_off_by_default(self) -> None:
         defaults = yaml.safe_load((ROLE / "defaults" / "main.yml").read_text())
@@ -109,25 +103,6 @@ class ToggleTest(unittest.TestCase):
         specs = yaml.safe_load((ROLE / "meta" / "argument_specs.yml").read_text())
         options = specs["argument_specs"]["main"]["options"]
         self.assertIs(options["github_runner_arc_runner_reaper_enabled"]["default"], False)
-
-    def test_on_installs_every_manifest(self) -> None:
-        install = self.task("Install the runner reaper")
-        self.assertEqual(install["when"], "github_runner_arc_runner_reaper_enabled | bool")
-        self.assertEqual(install["loop"], "{{ github_runner_arc_runner_reaper_resources }}")
-        self.assertEqual(install["kubernetes.core.k8s"], {"definition": "{{ item }}"})
-
-    def test_off_removes_every_manifest_cronjob_first(self) -> None:
-        remove = self.task("Remove any runner reaper")
-        self.assertEqual(remove["when"], "not (github_runner_arc_runner_reaper_enabled | bool)")
-        self.assertEqual(remove["kubernetes.core.k8s"]["state"], "absent")
-        # One module call for them all: a call costs seconds, and this runs for every scale set on every pass.
-        self.assertNotIn("loop", remove)
-        self.assertEqual(remove["kubernetes.core.k8s"]["definition"], "{{ github_runner_arc_runner_reaper_resources | reverse | list }}")
-        self.assertEqual(list(render())[-1], "CronJob")
-
-    def test_each_profile_includes_it(self) -> None:
-        profile_tasks = yaml.safe_load((ROLE / "tasks" / "install_scale_set_profile.yml").read_text())
-        self.assertIn("install_runner_reaper.yml", [task.get("ansible.builtin.include_tasks") for task in profile_tasks])
 
 
 if __name__ == "__main__":

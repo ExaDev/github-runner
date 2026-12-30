@@ -1,4 +1,4 @@
-"""Tests for how the github_runner_arc role removes a scale set whose profile has left the inventory: the marker tasks/install_scale_set_profile.yml puts on every scale set's namespace, where tasks/main.yml runs the removal, and tasks/remove_departed_scale_sets.yml run (through tests/departed_scale_sets/remove.yml, with ansible-playbook) against stand-ins for kubernetes.core and the helm client that record every call. The decisions themselves are tested in test_arc_filters.py."""
+"""Tests for how the github_runner_arc role removes a scale set whose profile has left the inventory: the marker tasks/install_scale_sets.yml puts on every scale set's namespace (tested in test_arc_scale_sets.py), where tasks/main.yml runs the removal, and tasks/remove_departed_scale_sets.yml run (through tests/departed_scale_sets/remove.yml, with ansible-playbook) against stand-ins for kubernetes.core and the helm client that record every call. The decisions themselves are tested in test_arc_filters.py."""
 
 from __future__ import annotations
 
@@ -199,15 +199,7 @@ class RemovalTasksTest(unittest.TestCase):
 
 
 class MarkerTest(unittest.TestCase):
-    """The marker the install puts on a scale set's namespace, and where the removal runs."""
-
-    def test_every_scale_set_namespace_is_marked_with_its_release_on_every_install(self) -> None:
-        tasks = yaml.safe_load((ROLE / "tasks" / "install_scale_set_profile.yml").read_text())
-        [create] = [task for task in tasks if isinstance((task.get("kubernetes.core.k8s") or {}).get("definition"), dict) and task["kubernetes.core.k8s"]["definition"].get("kind") == "Namespace"]
-        self.assertNotIn("when", create)
-        metadata = create["kubernetes.core.k8s"]["definition"]["metadata"]
-        self.assertEqual(metadata["labels"], "{{ github_runner_arc_scale_set_namespace_labels }}")
-        self.assertEqual(metadata["annotations"], "{{ {github_runner_arc_scale_set_release_annotation: profile.release} }}")
+    """The marker's labels and where the removal runs."""
 
     def test_the_marker_names_the_role_as_manager_and_the_protected_namespaces_include_the_roles_own(self) -> None:
         self.assertEqual(LABELS["app.kubernetes.io/managed-by"], "exadev.github_runner")

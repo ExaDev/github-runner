@@ -111,6 +111,17 @@
         - name: Create the priority class the platform's own pods run under
           ansible.builtin.include_tasks: install_priority_class.yml
 
+        # Check mode creates no namespace and kubernetes.core runs it as a server-side dry run, which refuses an object in a namespace that does not exist and ends the whole call there, so a call over several objects leaves those out and reports them as to be created (vars/main.yml's github_runner_arc_pending_namespaces).
+        - name: Read the namespaces the cluster has, to dry run the objects whose namespace exists
+          kubernetes.core.k8s_info:
+            api_version: v1
+            kind: Namespace
+          when: ansible_check_mode
+          register: github_runner_arc_existing_namespaces
+          until: github_runner_arc_existing_namespaces is not failed or github_runner_arc_existing_namespaces is not exadev.github_runner.k8s_api_transient
+          retries: "{{ github_runner_arc_api_retries }}"
+          delay: "{{ github_runner_arc_api_delay }}"
+
         - name: Wait for the cluster's API before install_node_recovery
           ansible.builtin.include_tasks: wait_for_api.yml
 

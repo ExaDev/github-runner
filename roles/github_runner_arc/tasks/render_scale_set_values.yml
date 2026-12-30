@@ -1,28 +1,17 @@
 ---
-# Renders one scale-set profile's Helm values on the control node, with `profile` (the expanded profile from plugins/filter/arc.py) and `org` (its org entry) set by the includer: the profile's values file (or the role's default template), the role's own overlay merged over it, then the profile's capabilities added (plugins/filter/arc.py's arc_capability_pod) with the Node preload beside them in the job-started ConfigMap (arc_node_preload), then, with the registry cache on, its Docker daemon pointed at the cache (arc_registry_cache_pod), then, with the profile's capability store on, the dind sidecar's copy of the runner's externals moved into the store (arc_capability_store_externals), with the profile's work_volume_medium set, the runner's work volume put on that medium (arc_work_volume), github_runner_arc_runner_env added to the runner container's env (arc_runner_env), and last the scope's label and the anti-affinity term that keeps its runner pods apart (arc_runner_spread). Sets github_runner_arc_scale_set_values, the release's values, github_runner_arc_job_started_data, the job-started ConfigMap's data (empty when the profile needs none), github_runner_arc_registry_cache_wired, whether the profile's pods use the registry cache, github_runner_arc_registry_cache_data, the data of the registry cache ConfigMap they then mount, and github_runner_arc_scale_set_configmaps, every ConfigMap the pods may mount as {name, data}, which install_scale_set_profile.yml creates when its data is non-empty and removes otherwise. Included by install_scale_set_profile.yml, and by tests/capabilities/render.yml so the tests render exactly what the role installs.
+# Renders the Helm values and ConfigMaps of each profile in github_runner_arc_render_profiles (expanded profiles from plugins/filter/arc.py's arc_profiles) on the control node, in one task however many there are: the profile's values file (or the role's default template) with the role's overlay merged over it, then everything plugins/filter/arc.py's arc_render_scale_set adds. Sets github_runner_arc_rendered, keyed by profile label, each entry holding errors, values (the release's values), job_started, registry_cache_wired, registry_cache_data and configmaps (every ConfigMap the runner pods may mount as {name, data}, which install_scale_sets.yml creates when its data is non-empty and removes otherwise). The values file and templates see `profile` and `org`, the profile's own org entry. Included by install_scale_sets.yml, and by tests/capabilities/render.yml so the tests render exactly what the role installs.
 
-- name: Set the capability store settings for {{ profile.label }}
+- name: Render the Helm values of each scale set
   ansible.builtin.set_fact:
-    # The store's root on the node, its mount path in the pod and the image that publishes its entries. The filters below are given these, or none for a profile that copies into each pod, inside their own expressions: a fact set to none comes back as the string "None" on some ansible-core releases (2.16 among them).
-    github_runner_arc_capability_store_settings:
-      host_path: "{{ github_runner_arc_capability_store_host_path }}"
-      path: "{{ github_runner_arc_capability_store_path }}"
-      image: "{{ github_runner_arc_capability_store_image }}"
-
-- name: Render the Helm values for {{ profile.label }}
-  ansible.builtin.set_fact:
-    # Helm merges nested mappings the same way as combine, so merging the overlay here is the same as passing the two as separate values files. The capabilities are added after the merge, since they append to lists (init containers, volumes, the runner's env and mounts) that a values-file merge would replace.
-    github_runner_arc_capability_render: >-
+    github_runner_arc_rendered: >-
       {{
-        ((lookup('ansible.builtin.template', github_runner_arc_values_source) | from_yaml | default({}, true))
-         | combine(lookup('ansible.builtin.template', 'scale-set-overlay.yaml.j2') | from_yaml, recursive=true))
-        | exadev.github_runner.arc_capability_pod(
-            profile.capabilities, github_runner_arc_capabilities, github_runner_arc_tool_cache_path, github_runner_arc_sysroot_path,
-            github_runner_arc_node_cache_path, github_runner_arc_node_cache_host_path | exadev.github_runner.arc_node_cache_dir(profile.namespace, profile.release),
-            github_runner_arc_runner_uid, github_runner_arc_runner_gid,
-            github_runner_arc_job_started_hooks_dir, github_runner_arc_job_started_configmap,
-            github_runner_arc_capability_store_settings if profile.capability_store else none)
+        github_runner_arc_rendered | default({})
+        | combine({profile.label: github_runner_arc_base_values | exadev.github_runner.arc_render_scale_set(profile, github_runner_arc_render_settings)})
       }}
+  loop: "{{ github_runner_arc_render_profiles }}"
+  loop_control:
+    loop_var: profile
+    label: "{{ profile.label }}"
   vars:
     github_runner_arc_values_source: >-
       {{
@@ -30,127 +19,48 @@
         else profile.values_file if profile.values_file is abs
         else github_runner_arc_values_dir ~ '/' ~ profile.values_file
       }}
-
-- name: Fail when the values cannot carry the capabilities of {{ profile.label }}
-  ansible.builtin.fail:
-    msg: "{{ github_runner_arc_capability_render.errors | map('regex_replace', '^', profile.label ~ ': ') | list }}"
-  when: github_runner_arc_capability_render.errors | length > 0
-
-# The preload goes into the capabilities' job-started ConfigMap, and into the volume that mounts it when they have one, so a profile gets one ConfigMap and one mount whatever it carries. It is rendered only while github_runner_arc_runner_env names its path, the only thing that loads it.
-- name: Add the Node preload to the job-started hook data for {{ profile.label }}
-  ansible.builtin.set_fact:
-    github_runner_arc_node_preload_render: >-
+    # Helm merges nested mappings the same way as combine, so merging the overlay here is the same as passing the two as separate values files.
+    github_runner_arc_base_values: >-
       {{
-        github_runner_arc_capability_render['values'] | exadev.github_runner.arc_node_preload(
-          github_runner_arc_capability_render.hooks | combine({'job-started.sh': lookup('ansible.builtin.file', 'job-started.sh')})
-          if github_runner_arc_capability_render.hooks | length > 0 else {},
+        (lookup('ansible.builtin.template', github_runner_arc_values_source) | from_yaml | default({}, true))
+        | combine(lookup('ansible.builtin.template', 'scale-set-overlay.yaml.j2') | from_yaml, recursive=true)
+      }}
+    github_runner_arc_render_settings:
+      capabilities: "{{ github_runner_arc_capabilities }}"
+      tool_cache_path: "{{ github_runner_arc_tool_cache_path }}"
+      sysroot_path: "{{ github_runner_arc_sysroot_path }}"
+      node_cache_path: "{{ github_runner_arc_node_cache_path }}"
+      node_cache_host_path: "{{ github_runner_arc_node_cache_host_path }}"
+      runner_uid: "{{ github_runner_arc_runner_uid }}"
+      runner_gid: "{{ github_runner_arc_runner_gid }}"
+      hooks_dir: "{{ github_runner_arc_job_started_hooks_dir }}"
+      hooks_configmap: "{{ github_runner_arc_job_started_configmap }}"
+      job_started_script: "{{ lookup('ansible.builtin.file', 'job-started.sh') }}"
+      # The preload is rendered only while github_runner_arc_runner_env names its path, the only thing that loads it. Empty rather than none, which some ansible-core releases (2.16 among them) hand a filter as the string "None".
+      preload: >-
+        {{
           lookup('ansible.builtin.template', 'node-autoselection.cjs.j2')
-          if github_runner_arc_runner_env.values() | select('search', github_runner_arc_node_preload_path | regex_escape) | list | length > 0 else none,
-          github_runner_arc_job_started_hooks_dir, github_runner_arc_job_started_configmap, github_runner_arc_node_preload_file)
-      }}
+          if github_runner_arc_runner_env.values() | select('search', github_runner_arc_node_preload_path | regex_escape) | list | length > 0 else ''
+        }}
+      preload_file: "{{ github_runner_arc_node_preload_file }}"
+      # The store's root on the node, its mount path in the pod and the image that publishes its entries; a profile without a capability store ignores them.
+      store:
+        host_path: "{{ github_runner_arc_capability_store_host_path }}"
+        path: "{{ github_runner_arc_capability_store_path }}"
+        image: "{{ github_runner_arc_capability_store_image }}"
+      registry_cache: "{{ github_runner_arc_registry_cache if github_runner_arc_registry_cache_enabled | bool else {} }}"
+      registry_cache_configmap: "{{ github_runner_arc_registry_cache_configmap }}"
+      buildx_config_dir: "{{ github_runner_arc_registry_cache_buildx_config_dir }}"
+      runner_image: "{{ org.image if github_runner_arc_registry_cache_enabled | bool else '' }}"
+      runner_env: "{{ github_runner_arc_runner_env }}"
+      runner_spread: "{{ github_runner_arc_runner_spread }}"
+      scope_label: "{{ github_runner_arc_runner_scope_label }}"
+      namespace_labels: "{{ github_runner_arc_scale_set_namespace_labels }}"
+    org: "{{ dict(github_runner_arc_orgs | map('exadev.github_runner.arc_scope') | zip(github_runner_arc_orgs)).get(profile.scope) }}"
 
-- name: Fail when the values cannot carry the Node preload for {{ profile.label }}
+- name: Fail when a scale set's values cannot carry what the role adds
   ansible.builtin.fail:
-    msg: "{{ github_runner_arc_node_preload_render.errors | map('regex_replace', '^', profile.label ~ ': ') | list }}"
-  when: github_runner_arc_node_preload_render.errors | length > 0
-
-- name: Keep the rendered values and job-started hook data for {{ profile.label }}
-  ansible.builtin.set_fact:
-    github_runner_arc_scale_set_values: "{{ github_runner_arc_node_preload_render['values'] }}"
-    # The dispatcher the runner runs comes from the role's own file, beside the profile's tool paths and hook scripts; the Node preload sits beside them.
-    github_runner_arc_job_started_data: "{{ github_runner_arc_node_preload_render.data }}"
-
-# Last, so a dind container the chart's dind mode would have built is written out after the capabilities' init containers are added, and is put ahead of them as the chart puts it. With the cache off the values are left exactly as rendered above.
-- name: Point the Docker daemon at the registry cache for {{ profile.label }}
-  ansible.builtin.set_fact:
-    github_runner_arc_registry_cache_render: >-
-      {{
-        github_runner_arc_scale_set_values | exadev.github_runner.arc_registry_cache_pod(
-          github_runner_arc_registry_cache, org.image, github_runner_arc_registry_cache_configmap, github_runner_arc_registry_cache_buildx_config_dir)
-        if github_runner_arc_registry_cache_enabled | bool else {'errors': [], 'values': github_runner_arc_scale_set_values, 'wired': false}
-      }}
-
-- name: Fail when the values cannot carry the registry cache for {{ profile.label }}
-  ansible.builtin.fail:
-    msg: "{{ github_runner_arc_registry_cache_render.errors | map('regex_replace', '^', profile.label ~ ': ') | list }}"
-  when: github_runner_arc_registry_cache_render.errors | length > 0
-
-- name: Keep the values with the registry cache for {{ profile.label }}
-  ansible.builtin.set_fact:
-    github_runner_arc_scale_set_values: "{{ github_runner_arc_registry_cache_render['values'] }}"
-    github_runner_arc_registry_cache_wired: "{{ github_runner_arc_registry_cache_render.wired }}"
-    # The registry cache ConfigMap's data for the profile's namespace; empty when its pods do not use the cache, and the ConfigMap is then removed.
-    github_runner_arc_registry_cache_data: "{{ (github_runner_arc_registry_cache | exadev.github_runner.arc_registry_cache_configmap) if github_runner_arc_registry_cache_render.wired else {} }}"
-
-# After the registry cache, which may write the dind containers out with their externals copy; values that leave the dind sidecar to the chart have no copy here to move.
-- name: Move the dind sidecar's externals copy into the capability store for {{ profile.label }}
-  ansible.builtin.set_fact:
-    github_runner_arc_capability_store_render: >-
-      {{
-        github_runner_arc_scale_set_values | exadev.github_runner.arc_capability_store_externals(
-          github_runner_arc_capability_store_settings if profile.capability_store else none, github_runner_arc_runner_uid, github_runner_arc_runner_gid)
-      }}
-
-- name: Fail when the values cannot keep the externals copy in the capability store for {{ profile.label }}
-  ansible.builtin.fail:
-    msg: "{{ github_runner_arc_capability_store_render.errors | map('regex_replace', '^', profile.label ~ ': ') | list }}"
-  when: github_runner_arc_capability_store_render.errors | length > 0
-
-- name: Keep the values with the externals copy in the capability store for {{ profile.label }}
-  ansible.builtin.set_fact:
-    github_runner_arc_scale_set_values: "{{ github_runner_arc_capability_store_render['values'] }}"
-
-# Last of all, after the registry cache, whose dind wiring adds a work volume of its own, so that whichever work volume the pod ends up with is the one put on the profile's medium. A profile without work_volume_medium keeps the values exactly as rendered above.
-- name: Put the work volume on its medium for {{ profile.label }}
-  ansible.builtin.set_fact:
-    github_runner_arc_work_volume_render: "{{ github_runner_arc_scale_set_values | exadev.github_runner.arc_work_volume(profile.work_volume_medium, profile.work_volume_size_limit) }}"
-
-- name: Fail when the values cannot carry the work volume's medium for {{ profile.label }}
-  ansible.builtin.fail:
-    msg: "{{ github_runner_arc_work_volume_render.errors | map('regex_replace', '^', profile.label ~ ': ') | list }}"
-  when: github_runner_arc_work_volume_render.errors | length > 0
-
-- name: Keep the values with the work volume on its medium for {{ profile.label }}
-  ansible.builtin.set_fact:
-    github_runner_arc_scale_set_values: "{{ github_runner_arc_work_volume_render['values'] }}"
-
-# After everything else, so a variable the capabilities, the registry cache or the dind wiring already put on the runner container, like one the values file sets, keeps its value and is not set twice: arc_runner_env skips every name the runner container already carries.
-- name: Add the role's runner environment for {{ profile.label }}
-  ansible.builtin.set_fact:
-    github_runner_arc_runner_env_render: "{{ github_runner_arc_scale_set_values | exadev.github_runner.arc_runner_env(github_runner_arc_runner_env) }}"
-
-- name: Fail when the values cannot carry the role's runner environment for {{ profile.label }}
-  ansible.builtin.fail:
-    msg: "{{ github_runner_arc_runner_env_render.errors | map('regex_replace', '^', profile.label ~ ': ') | list }}"
-  when: github_runner_arc_runner_env_render.errors | length > 0
-
-- name: Keep the values with the role's runner environment for {{ profile.label }}
-  ansible.builtin.set_fact:
-    github_runner_arc_scale_set_values: "{{ github_runner_arc_runner_env_render['values'] }}"
-
-# The scope's label and the anti-affinity term that keeps the scope's runner pods apart on the nodes, across all of its scale sets (plugins/filter/arc.py's arc_runner_spread). Added to whatever affinity the values file and the placement set, so it may come after them in any order; last, beside the other additions. With github_runner_arc_runner_spread none the values are left exactly as rendered above.
-- name: Keep a scope's runner pods apart on the nodes for {{ profile.label }}
-  ansible.builtin.set_fact:
-    github_runner_arc_runner_spread_render: >-
-      {{
-        github_runner_arc_scale_set_values | exadev.github_runner.arc_runner_spread(
-          profile.scope, github_runner_arc_runner_spread, github_runner_arc_runner_scope_label, github_runner_arc_scale_set_namespace_labels)
-      }}
-
-- name: Fail when the values cannot keep the runner pods apart for {{ profile.label }}
-  ansible.builtin.fail:
-    msg: "{{ github_runner_arc_runner_spread_render.errors | map('regex_replace', '^', profile.label ~ ': ') | list }}"
-  when: github_runner_arc_runner_spread_render.errors | length > 0
-
-- name: Keep the values with the runner pods kept apart for {{ profile.label }}
-  ansible.builtin.set_fact:
-    github_runner_arc_scale_set_values: "{{ github_runner_arc_runner_spread_render['values'] }}"
-
-# The ConfigMaps the profile's runner pods mount, each with the data install_scale_set_profile.yml gives it in the profile's namespace: present when the data is non-empty, removed otherwise. One list, so the role's install and the tests that start pods from these values create exactly the same ConfigMaps.
-- name: Keep the ConfigMaps the runner pods mount for {{ profile.label }}
-  ansible.builtin.set_fact:
-    github_runner_arc_scale_set_configmaps:
-      - name: "{{ github_runner_arc_job_started_configmap }}"
-        data: "{{ github_runner_arc_job_started_data }}"
-      - name: "{{ github_runner_arc_registry_cache_configmap }}"
-        data: "{{ github_runner_arc_registry_cache_data }}"
+    msg: "{{ github_runner_arc_render_errors }}"
+  when: github_runner_arc_render_errors | length > 0
+  vars:
+    github_runner_arc_render_errors: "{{ github_runner_arc_render_profiles | map(attribute='label') | map('extract', github_runner_arc_rendered) | map(attribute='errors') | flatten }}"

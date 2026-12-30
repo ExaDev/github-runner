@@ -52,13 +52,11 @@
   retries: "{{ github_runner_arc_api_retries }}"
   delay: "{{ github_runner_arc_api_delay }}"
 
-# The API server refuses to create a Role in a Terminating namespace, and a profile that has left the fleet leaves its namespace to be deleted while its pruner Role is still listed above, so the capability store's Roles are not made there (see arc_capability_store_namespaces). Only the namespaces that could hold one are asked about, by name, so the credential needs get on Namespaces, which applying them below needs as well, and not list.
+# The API server refuses to create a Role in a Terminating namespace, and a profile that has left the fleet leaves its namespace to be deleted while its pruner Role is still listed above, so the capability store's Roles are not made there (see arc_capability_store_namespaces). One list, however many profiles there are; the removal of departed scale sets lists Namespaces too.
 - name: "Node cache: find the namespaces being deleted"
   kubernetes.core.k8s_info:
     api_version: v1
     kind: Namespace
-    name: "{{ item }}"
-  loop: "{{ ((github_runner_arc_fleet.profiles | map(attribute='namespace') | list) + (github_runner_arc_node_cache_pruner_access.results | map(attribute='resources') | flatten | map(attribute='metadata.namespace') | list)) | unique | sort }}"
   register: github_runner_arc_terminating_lookup
   until: github_runner_arc_terminating_lookup is not failed or github_runner_arc_terminating_lookup is not exadev.github_runner.k8s_api_transient
   retries: "{{ github_runner_arc_api_retries }}"
@@ -66,7 +64,7 @@
 
 - name: "Node cache: note the namespaces being deleted"
   ansible.builtin.set_fact:
-    github_runner_arc_terminating_namespaces: "{{ github_runner_arc_terminating_lookup.results | map(attribute='resources') | flatten | exadev.github_runner.arc_terminating_namespaces }}"
+    github_runner_arc_terminating_namespaces: "{{ github_runner_arc_terminating_lookup.resources | exadev.github_runner.arc_terminating_namespaces }}"
 
 - name: "Node cache: decide what the pruner needs"
   ansible.builtin.include_tasks: decide_node_cache_pruner.yml
@@ -86,12 +84,10 @@
 
     - name: "Node cache: the namespaces its RBAC lives in"
       kubernetes.core.k8s:
-        definition:
-          apiVersion: v1
-          kind: Namespace
-          metadata:
-            name: "{{ item }}"
-      loop: "{{ ([github_runner_arc_platform_namespace] + (github_runner_arc_fleet.profiles | map(attribute='namespace') | list)) | unique }}"
+        definition: >-
+          [{% for namespace in ([github_runner_arc_platform_namespace] + (github_runner_arc_fleet.profiles | map(attribute='namespace') | list)) | unique %}{{
+            {'apiVersion': 'v1', 'kind': 'Namespace', 'metadata': {'name': namespace}} | to_json
+          }}{{ ',' if not loop.last }}{% endfor %}]
       register: github_runner_arc_api_call
       until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
       retries: "{{ github_runner_arc_api_retries }}"
@@ -101,18 +97,23 @@
       ansible.builtin.set_fact:
         github_runner_arc_node_cache_pruner_resources: "{{ lookup('ansible.builtin.template', 'node-cache-pruner.yaml.j2') | from_yaml_all | list }}"
 
+    # One call for every manifest, however many profiles there are: it applies them in order, and a retry after a restart of the API server applies them all again, which changes nothing on those that landed.
     - name: "Node cache: install/upgrade the pruner"
       kubernetes.core.k8s:
-        definition: "{{ item }}"
-      loop: "{{ github_runner_arc_node_cache_pruner_resources }}"
-      loop_control:
-        label: "{{ item.kind }}/{{ item.metadata.name }}"
+        definition: "{{ github_runner_arc_node_cache_pruner_resources | exadev.github_runner.arc_in_namespaces(github_runner_arc_pending_namespaces) }}"
+      when: github_runner_arc_node_cache_pruner_resources | exadev.github_runner.arc_in_namespaces(github_runner_arc_pending_namespaces) | length > 0
       register: github_runner_arc_api_call
-      changed_when: github_runner_arc_api_call is changed or github_runner_arc_api_call is exadev.github_runner.k8s_namespace_pending(github_runner_arc_created_namespaces, ansible_check_mode)
-      failed_when: github_runner_arc_api_call is failed and github_runner_arc_api_call is not exadev.github_runner.k8s_namespace_pending(github_runner_arc_created_namespaces, ansible_check_mode)
       until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
       retries: "{{ github_runner_arc_api_retries }}"
       delay: "{{ github_runner_arc_api_delay }}"
+
+    - name: "Node cache: report what check mode cannot dry run, its namespace not existing yet"
+      ansible.builtin.debug:
+        msg: "{{ github_runner_arc_unchecked | map(attribute='kind') | zip(github_runner_arc_unchecked | map(attribute='metadata.name')) | map('join', '/') | list }}"
+      changed_when: true
+      when: ansible_check_mode and github_runner_arc_unchecked | length > 0
+      vars:
+        github_runner_arc_unchecked: "{{ github_runner_arc_node_cache_pruner_resources | selectattr('metadata.namespace', 'defined') | selectattr('metadata.namespace', 'in', github_runner_arc_pending_namespaces) | list }}"
 
 # The DaemonSet goes before the account and permissions it runs with.
 - name: "Node cache: remove the pruner when it is not wanted"
