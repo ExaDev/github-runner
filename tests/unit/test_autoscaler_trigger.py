@@ -23,7 +23,7 @@ class AutoscalerTriggerTest(unittest.TestCase):
         note = task("install_scale_set_profile.yml", "Note that this run changed a release")
         # Straight after, before another task reuses the registered result.
         self.assertEqual(names.index(note["name"]), upgrade + 1)
-        self.assertEqual(note["when"], "github_runner_arc_api_call is changed")
+        self.assertIn("if github_runner_arc_api_call is changed else []", note["ansible.builtin.set_fact"]["github_runner_arc_upgraded_scopes"])
         self.assertIn("org | exadev.github_runner.arc_scope", note["ansible.builtin.set_fact"]["github_runner_arc_upgraded_scopes"])
 
     def test_the_pass_runs_only_for_a_scope_with_a_changed_release(self) -> None:
