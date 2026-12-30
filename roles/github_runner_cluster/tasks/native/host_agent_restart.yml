@@ -1,0 +1,25 @@
+---
+# Restarts a native agent onto the files the host agent has just written (tasks/host_part_native.yml), as tasks/native/service.yml does in a run of the role. The agent decides when (files/host_agent/agent.py).
+
+- name: Reload systemd
+  ansible.builtin.command:
+    argv: [systemctl, daemon-reload]
+  changed_when: true
+
+- name: Restart the role actuator's watcher onto its changed files
+  # A run of the role restarts it only where that run changed them, so this one has to.
+  ansible.builtin.command:
+    argv: [systemctl, try-restart, "{{ github_runner_cluster_role_actuator_service }}"]
+  changed_when: true
+  when: github_runner_cluster_role_actuator_scripts is changed or github_runner_cluster_role_actuator_settings is changed
+
+- name: Restart the agent unit
+  # Pods keep running across it: the unit's KillMode=process leaves their containerd shims alone.
+  ansible.builtin.command:
+    argv: [systemctl, restart, "{{ github_runner_cluster_native_agent_service }}"]
+  changed_when: true
+
+- name: Clear the agent's waiting restart, since it has started on its files
+  ansible.builtin.file:
+    path: "{{ github_runner_cluster_native_restart_marker }}-{{ github_runner_cluster_native_agent_service }}"
+    state: absent

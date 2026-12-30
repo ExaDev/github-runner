@@ -1,0 +1,18 @@
+---
+# Fetches the pinned k3s binary beside the agent's install, before the node is cordoned, so that a download that fails touches nothing.
+
+- name: Work out which k3s release asset this host's architecture takes
+  ansible.builtin.set_fact:
+    github_runner_cluster_native_asset: "{{ ansible_facts['architecture'] | exadev.github_runner.cluster_native_k3s_asset }}"
+  when: github_runner_cluster_native_asset is not defined
+
+- name: Create the directory the binary is fetched into
+  ansible.builtin.file:
+    path: "{{ github_runner_cluster_host_native_staging }}"
+    state: directory
+    mode: "0755"
+
+- name: Download the pinned k3s binary there
+  ansible.builtin.include_tasks: native/k3s_binary.yml
+  vars:
+    github_runner_cluster_native_bin_dir: "{{ github_runner_cluster_host_native_staging }}"
