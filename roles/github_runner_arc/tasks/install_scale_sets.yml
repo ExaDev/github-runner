@@ -112,7 +112,7 @@
   retries: "{{ github_runner_arc_api_retries }}"
   delay: "{{ github_runner_arc_api_delay }}"
 
-- name: Report what check mode cannot dry run for {{ org | exadev.github_runner.arc_scope }}, its namespace not existing yet
+- name: Report what check mode cannot dry run, its namespace not existing yet, for {{ org | exadev.github_runner.arc_scope }}
   ansible.builtin.debug:
     msg: "{{ github_runner_arc_unchecked | map(attribute='kind') | zip(github_runner_arc_unchecked | map(attribute='metadata.namespace'), github_runner_arc_unchecked | map(attribute='metadata.name')) | map('join', '/') | list }}"
   changed_when: true
@@ -175,7 +175,7 @@
   retries: "{{ github_runner_arc_api_retries }}"
   delay: "{{ github_runner_arc_api_delay }}"
 
-- name: Delete stale listeners of {{ org | exadev.github_runner.arc_scope }} so the controller recreates them
+- name: Delete stale listeners, so the controller recreates them, of {{ org | exadev.github_runner.arc_scope }}
   kubernetes.core.k8s:
     state: absent
     definition: "{{ github_runner_arc_stale }}"
