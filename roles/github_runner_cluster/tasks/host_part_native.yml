@@ -1,0 +1,98 @@
+---
+# The per-host part of a native agent node that the host agent evaluates (docs/host-agent.md): the pinned k3s binary and the files its unit reads, through the role's own native task files, against an inventory of this host alone, as root. No task here may reach another host. agent.py's NATIVE_NOT_EVALUATED_FILES lists the parts of tasks/native/main.yml that are not here.
+
+- name: Refuse to run outside check mode
+  ansible.builtin.assert:
+    that: ansible_check_mode
+    fail_msg: A native node is reported on and not applied to yet. Nothing was changed.
+    quiet: true
+
+- name: Take what the controller worked out from the published state
+  ansible.builtin.include_tasks: host_state_facts.yml
+
+- name: Read the role file and the agent unit
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ github_runner_cluster_native_role_file }}"
+    - "{{ github_runner_cluster_native_unit_dir }}/{{ github_runner_cluster_native_agent_service }}.service"
+  register: github_runner_cluster_host_native_paths
+
+- name: Read the role the host's role file names
+  ansible.builtin.slurp:
+    src: "{{ github_runner_cluster_native_role_file }}"
+  register: github_runner_cluster_host_native_recorded
+  when: github_runner_cluster_host_native_paths.results[0].stat.exists
+
+- name: Work out the role the host runs
+  ansible.builtin.set_fact:
+    github_runner_cluster_native_current_role: >-
+      {{ (github_runner_cluster_host_native_recorded.content | b64decode | trim) if github_runner_cluster_host_native_recorded is not skipped
+         else ('agent' if github_runner_cluster_host_native_paths.results[1].stat.exists else '') }}
+
+- name: Fail unless the host runs as a native agent
+  # A server's configuration depends on the other servers, and a host with no role yet has not been set up by a run of the role.
+  ansible.builtin.fail:
+    msg: The host does not run as a native agent, so only a run of site.yml evaluates it.
+  when: github_runner_cluster_native_current_role != 'agent'
+
+- name: Take the role the host is to run
+  ansible.builtin.set_fact:
+    github_runner_cluster_host_agent_native: true
+    github_runner_cluster_native_role: agent
+    github_runner_cluster_native_stage_server: "{{ github_runner_cluster_host_state.node.eligible }}"
+    github_runner_cluster_native_cluster_init: false
+
+- name: Read the medium of this host's link, for its Node label
+  ansible.builtin.include_tasks: link.yml
+  when: github_runner_cluster_publishes_node_labels | bool
+
+- name: Check the k3s token is set
+  ansible.builtin.include_tasks: k3s_token.yml
+
+- name: Take the mesh's join key and control server from the published state
+  ansible.builtin.set_fact:
+    github_runner_cluster_mesh_join_key: "{{ github_runner_cluster_host_mesh_join_key }}"
+    github_runner_cluster_mesh_control_server_url: >-
+      {{ '' if github_runner_cluster_mesh == 'tailscale' else github_runner_cluster_host_state.cluster.headscale.url }}
+    github_runner_cluster_api_port: "{{ github_runner_cluster_host_state.cluster.api_port }}"
+    github_runner_cluster_datastore: "{{ github_runner_cluster_host_state.cluster.datastore }}"
+  no_log: true
+
+- name: Derive the k3s --vpn-auth value, as tasks/mesh/main.yml does
+  ansible.builtin.set_fact:
+    github_runner_cluster_mesh_vpn_auth: >-
+      name=tailscale,joinKey={{ github_runner_cluster_mesh_join_key }}{{ (',controlServerURL=' + github_runner_cluster_mesh_control_server_url) if github_runner_cluster_mesh_control_server_url | length > 0 else '' }}
+  no_log: true
+
+- name: Work out which k3s release asset this host's architecture takes
+  # A variable only so that a test can stand in on a platform k3s has no binary for.
+  ansible.builtin.set_fact:
+    github_runner_cluster_native_asset: "{{ ansible_facts['architecture'] | exadev.github_runner.cluster_native_k3s_asset }}"
+  when: github_runner_cluster_native_asset is not defined
+
+- name: Compare the pinned k3s binary with what the host has
+  ansible.builtin.include_tasks: native/k3s_binary.yml
+
+- name: Compare the node's helpers, configurations, secrets and units
+  ansible.builtin.include_tasks: native/config.yml
+
+- name: Report a writable-cgroup runtime that only a run of site.yml removes
+  # Its Node label goes first, through a server.
+  ansible.builtin.debug:
+    msg: The writable-cgroup containerd template is still in place.
+  changed_when: true
+  when:
+    - not github_runner_cluster_native_cgroup_writable | bool
+    - github_runner_cluster_native_own_template.rc == 0
+
+- name: Read whether the agent's unit still waits for a restart onto its files
+  ansible.builtin.stat:
+    path: "{{ github_runner_cluster_native_restart_marker }}-{{ github_runner_cluster_native_agent_service }}"
+  register: github_runner_cluster_host_native_pending
+
+- name: Report a restart the agent's unit still waits for
+  ansible.builtin.debug:
+    msg: The k3s agent has not restarted on its files.
+  changed_when: true
+  when: github_runner_cluster_host_native_pending.stat.exists
