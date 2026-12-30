@@ -67,7 +67,9 @@
   when: github_runner_cluster_native_cgroup_writable | bool
 
 - name: Remove the node's writable-cgroup label before its runtime goes
+  # Not on the host agent's path, which reaches no other host: a removal waits for a run of site.yml.
   when:
+    - not github_runner_cluster_host_agent_native | default(false) | bool
     - not github_runner_cluster_native_cgroup_writable | bool
     - github_runner_cluster_native_own_template.rc == 0
     - github_runner_cluster_native_start | bool
@@ -102,6 +104,7 @@
     state: absent
   register: github_runner_cluster_native_containerd_template_removed
   when:
+    - not github_runner_cluster_host_agent_native | default(false) | bool
     - not github_runner_cluster_native_cgroup_writable | bool
     - github_runner_cluster_native_own_template.rc == 0
     - github_runner_cluster_native_start | bool

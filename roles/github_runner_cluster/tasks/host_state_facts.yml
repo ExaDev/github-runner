@@ -1,0 +1,14 @@
+---
+# The cluster's shape as the controller worked it out, for both of the host agent's paths (tasks/host_part.yml, tasks/host_part_native.yml).
+
+- name: Take the cluster's shape from the published state
+  ansible.builtin.set_fact:
+    github_runner_cluster_topology: "{{ github_runner_cluster_host_state | exadev.github_runner.cluster_state_topology }}"
+    github_runner_cluster_effective_node_role: "{{ github_runner_cluster_host_state.node.inventory_role }}"
+    github_runner_cluster_effective_bootstrap: "{{ github_runner_cluster_host_state.node.bootstrap }}"
+    github_runner_cluster_effective_server_url: "{{ github_runner_cluster_host_state.node.server_url }}"
+    github_runner_cluster_effective_tls_sans: "{{ github_runner_cluster_host_state.node.tls_sans }}"
+
+- name: Take the API servers the host may reach from the published state
+  ansible.builtin.set_fact:
+    github_runner_cluster_api_candidates: "{{ github_runner_cluster_host_state.api_candidates | exadev.github_runner.cluster_state_candidates }}"
