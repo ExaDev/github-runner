@@ -26,7 +26,7 @@ The check reads owners and permission bits, not access control lists. Where an a
 
 `github_runner_cluster_host_agent_apply: true` (a YAML boolean, off by default) lets the agent write what it evaluates: the Compose files, the k3s build context, the node entrypoint and the node's `.env`. A node reads them when it is next started or recreated, so an apply starts, restarts and recreates nothing. Every disruptive step, the regrade service and everything under [What is evaluated](#what-is-evaluated) as central stay with a run of `site.yml`, under the guards they already have. That run is also the break-glass.
 
-To turn it on, set the variable in the host's inventory, run `site.yml` on the host and let a reconciler pass publish the state. The agent applies only while both its installed configuration and the published state say so, so setting it back to `false` takes effect at the next pass. A release change still needs `site.yml`: the agent refuses state composed by another release than the one it holds.
+To turn it on, set the variable in the host's inventory, run `site.yml` on the host and let a reconciler pass publish the state. The agent applies only while both its installed configuration and the published state say so, so setting it back to `false` takes effect at the next pass. A release change needs `site.yml` or [the update setting](#new-releases): the agent refuses state composed by another release than the one it holds.
 
 For the hosts that turn it on, the reconciler binds their ServiceAccounts to `host-agent-apply` objects: `get` and `update` on the `fleet-regrade` Lease and `create` on Leases in its namespace (RBAC cannot limit `create` by name), `list` on Nodes, and `get` on `/readyz/etcd`. So root on such a host can hold that Lease, which delays every other step that waits for it.
 
@@ -55,7 +55,7 @@ The agent refuses, without touching the Lease, a host where:
 
 Native nodes are not evaluated, so never applied. The result is under `apply` in `status.json`: `applied`, `nothing_to_apply`, `waiting` (Lease or health), `refused`, `failed` or `held_after_failure`, with its reasons.
 
-The files an apply writes are those of the release the agent holds, and state from another release is refused. So apply mode restores files that have drifted from that release, and writes or removes the writable-cgroup containerd template when the setting changes. It does not roll out a release. Without the restart setting below, a changed `.env` takes effect at the node's next recreate.
+The files an apply writes are those of the release the agent holds, and state from another release is refused. So apply mode restores files that have drifted from that release, and writes or removes the writable-cgroup containerd template when the setting changes. It rolls out a release only with [the update setting](#new-releases). Without the restart setting below, a changed `.env` takes effect at the node's next recreate.
 
 ## Restarting
 
@@ -67,6 +67,27 @@ The files an apply writes are those of the release the agent holds, and state fr
 4. It removes the annotation, uncordons and gives the Lease back.
 
 A recreate that fails leaves the node cordoned and annotated and the Lease to expire. No other host recreates its own node while the annotation stands. A run of `site.yml` on the host clears the failure; the agent's next run then lifts its own cordon and annotation. The reconciler also grants `get` on `/metrics` for this.
+
+## New releases
+
+The agent evaluates and applies only state composed by the release it holds. With `github_runner_cluster_host_agent_update: true` (a YAML boolean, off by default, set and published like the apply setting) it takes up a newer one itself: when the published state names a later version, it downloads `exadev-github_runner-<version>.tar.gz` from that version's GitHub release, unpacks it beside the current install, replaces its copy of the role, its callback, its configuration and itself, and starts again as the new agent.
+
+### Who can publish code the host runs as root
+
+The new `agent.py` runs as root. So turning this on trusts whoever can publish a release of [ExaDev/github-runner](https://github.com/ExaDev/github-runner/releases): anyone who can write to that repository's releases, change its release workflow, or merge to the branch it releases from. That is the same repository an operator installs the collection from and runs as root with `site.yml`; what changes is that a host takes a new release up without an operator choosing to.
+
+The cluster, the fleet's repository and the reconciler cannot supply code. They only name a version, and the agent refuses one that is not newer than its own, so they cannot put back a release with a known fault either.
+
+### What the host verifies
+
+- The source is fixed in the installed agent: this repository's release, over HTTPS checked against the system's certificate authorities, never a URL from the cluster.
+- The archive's manifest must name the version asked for.
+- It may hold only regular files and directories inside itself, within a size bound.
+- The unpacked tree must be changeable by root alone, and its agent must start on this host's interpreter and read the configuration this install writes; otherwise the current install stays and the run reports why.
+
+It does not verify a signature or a build attestation: a release asset replaced by someone with write access to the repository is not told apart from the one the workflow built.
+
+The interpreter and `ansible-core` stay as `site.yml` installed them; a release that needs newer ones fails its check run and waits for `site.yml`, which also goes back to an older release.
 
 ## What a run does
 
