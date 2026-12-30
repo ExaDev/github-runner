@@ -36,7 +36,7 @@ NOT_EVALUATED_FILES = {
     "versions.yml": "the group's versions, checked by the controller",
     "running_version.yml": "the running k3s version",
     "etcd_timing.yml": "the group's etcd timing, checked by the controller",
-    "k3s_reserved.yml": "the CPU and memory kept for k3s",
+    "k3s_cpu.yml": "the CPU kept for k3s",
     "network_policy.yml": "the group's NetworkPolicy setting, checked by the controller",
     "voters.yml": "the role controller's settings, checked by the controller",
     "link.yml": "the link's Node label",
