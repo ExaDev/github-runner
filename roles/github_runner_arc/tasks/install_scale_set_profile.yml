@@ -154,6 +154,12 @@
   retries: "{{ github_runner_arc_api_retries }}"
   delay: "{{ github_runner_arc_api_delay }}"
 
+- name: Note that this run changed a release for {{ profile.label }}
+  # install_org.yml runs an autoscaler pass only for a scope noted here.
+  ansible.builtin.set_fact:
+    github_runner_arc_upgraded_scopes: "{{ github_runner_arc_upgraded_scopes | default([]) + [org | exadev.github_runner.arc_scope] }}"
+  when: github_runner_arc_api_call is changed
+
 # A Helm upgrade that changes the pod template renames the EphemeralRunnerSet the release owns (it carries a spec-hash suffix). The AutoscalingListener should follow the rename but can be left pointing at the deleted name, crash-looping on every patch while the scale set's queue goes unserviced; see docs/non-obvious-behaviour.md. Deleting the stale listener makes the controller recreate it against the EphemeralRunnerSet that exists now.
 - name: Grant the runner pods the permission to record job peaks for {{ profile.label }}
   ansible.builtin.include_tasks: install_job_peak_rbac.yml
