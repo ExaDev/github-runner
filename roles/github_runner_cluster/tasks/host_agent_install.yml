@@ -35,38 +35,6 @@
 - name: Set up the host agent's files, credential and unit
   when: not ansible_check_mode
   block:
-    - name: Apply this host's token Secret
-      # Not labelled app.kubernetes.io/name=host-state, so the reconciler's cleanup leaves it; Kubernetes removes it with its ServiceAccount.
-      become: "{{ github_runner_cluster_native_api_become }}"
-      ansible.builtin.command:
-        argv: >-
-          {{ ((github_runner_cluster_native_api_argv[:2] + ['--interactive'] + github_runner_cluster_native_api_argv[2:])
-              if github_runner_cluster_native_api_argv[0] == 'docker' else github_runner_cluster_native_api_argv)
-             + ['apply', '--server-side', '--field-manager=github-runner-host-agent', '--filename', '-'] }}
-        stdin: >-
-          {{ {'apiVersion': 'v1', 'kind': 'Secret', 'type': 'kubernetes.io/service-account-token',
-              'metadata': {'name': 'host-agent-' ~ github_runner_cluster_effective_node_name ~ '-token',
-                           'namespace': github_runner_cluster_host_agent_namespace,
-                           'annotations': {'kubernetes.io/service-account.name': 'host-agent-' ~ github_runner_cluster_effective_node_name}}} | to_json }}
-      environment: "{{ github_runner_cluster_native_api_environment }}"
-      delegate_to: "{{ github_runner_cluster_native_api_host }}"
-      changed_when: false
-
-    - name: Read the token and the cluster's CA, once the token controller has filled them
-      become: "{{ github_runner_cluster_native_api_become }}"
-      ansible.builtin.command:
-        argv: >-
-          {{ github_runner_cluster_native_api_argv + ['get', 'secret', 'host-agent-' ~ github_runner_cluster_effective_node_name ~ '-token',
-             '--namespace', github_runner_cluster_host_agent_namespace, '--output', 'jsonpath={.data.token} {.data.ca\.crt}'] }}
-      environment: "{{ github_runner_cluster_native_api_environment }}"
-      delegate_to: "{{ github_runner_cluster_native_api_host }}"
-      register: github_runner_cluster_host_agent_secret
-      until: github_runner_cluster_host_agent_secret.rc == 0 and github_runner_cluster_host_agent_secret.stdout | trim | split(' ') | length == 2
-      retries: 12
-      delay: 5
-      changed_when: false
-      no_log: true
-
     - name: Create the agent's directories, root's alone to write
       become: true
       ansible.builtin.file:
@@ -80,26 +48,8 @@
         - collections/ansible_collections/exadev/github_runner/plugins
         - collections/ansible_collections/exadev/github_runner/playbooks
 
-    - name: Take the interpreter's pins from the standalone Python role
-      ansible.builtin.include_vars:
-        file: "{{ role_path }}/../github_runner_standalone_python/defaults/main.yml"
-        name: github_runner_cluster_host_agent_pins
-
-    - name: Work out the interpreter and virtualenv this host's agent runs from
-      # Both names carry the pin, so a changed interpreter is installed beside the old one and its virtualenv is made anew. Nothing here runs what is already installed, which has not been checked yet.
-      vars:
-        github_runner_cluster_host_agent_python_version: "{{ github_runner_cluster_host_agent_pins.github_runner_standalone_python_version }}"
-        github_runner_cluster_host_agent_python_release: "{{ github_runner_cluster_host_agent_pins.github_runner_standalone_python_release }}"
-        github_runner_cluster_host_agent_python_triples:
-          Darwin-arm64: aarch64-apple-darwin
-          Darwin-x86_64: x86_64-apple-darwin
-          Linux-aarch64: aarch64-unknown-linux-gnu
-          Linux-x86_64: x86_64-unknown-linux-gnu
-      ansible.builtin.set_fact:
-        github_runner_cluster_host_agent_triple: "{{ github_runner_cluster_host_agent_python_triples[ansible_facts['system'] ~ '-' ~ ansible_facts['architecture']] }}"
-        github_runner_cluster_host_agent_python_dir: "python-{{ github_runner_cluster_host_agent_python_version }}-{{ github_runner_cluster_host_agent_python_release }}"
-        github_runner_cluster_host_agent_interpreter: "{{ github_runner_cluster_host_agent_dir }}/python-{{ github_runner_cluster_host_agent_python_version }}-{{ github_runner_cluster_host_agent_python_release }}/bin/python3"
-        github_runner_cluster_host_agent_venv: "venv-{{ github_runner_cluster_host_agent_ansible_core_version }}-python-{{ github_runner_cluster_host_agent_python_version }}-{{ github_runner_cluster_host_agent_python_release }}"
+    - name: Work out what the agent runs from
+      ansible.builtin.include_tasks: host_agent_pins.yml
 
     - name: Read what an earlier interpreter left
       become: true
@@ -129,6 +79,7 @@
     - name: Install the pinned interpreter
       when: not github_runner_cluster_host_agent_python_installed.stat.exists
       vars:
+        github_runner_cluster_host_agent_pins: "{{ lookup('ansible.builtin.file', role_path ~ '/../github_runner_standalone_python/defaults/main.yml') | from_yaml }}"
         github_runner_cluster_host_agent_archive: "cpython-{{ github_runner_cluster_host_agent_pins.github_runner_standalone_python_version }}+{{ github_runner_cluster_host_agent_pins.github_runner_standalone_python_release }}-{{ github_runner_cluster_host_agent_triple }}-install_only.tar.gz"
         github_runner_cluster_host_agent_staging: "{{ github_runner_cluster_host_agent_dir }}/.python-staging"
       block:
@@ -196,15 +147,8 @@
         - {src: ../../plugins/filter, dest: plugins/}
         - {src: ../../playbooks/host_agent.yml, dest: playbooks/host_agent.yml}
 
-    - name: Refuse an agent directory or interpreter that another user could change
-      # The agent makes the same check each time it starts. Run with the Python Ansible already runs this host's modules with, never the one being judged. A failure ends the run before a credential or unit is written.
-      become: true
-      ansible.builtin.script:
-        cmd: >-
-          host_agent/agent.py check-trust --tree {{ github_runner_cluster_host_agent_dir | quote }}
-          --path {{ github_runner_cluster_host_agent_interpreter | quote }} --path {{ github_runner_cluster_host_agent_unit_dir | quote }}
-        executable: "{{ ansible_facts['python']['executable'] }}"
-      changed_when: false
+    - name: Check the directory and interpreter before pip runs as root
+      ansible.builtin.include_tasks: host_agent_check.yml
 
     - name: Make the agent's virtualenv and install ansible-core in it
       # -I and --isolated, so that no user's environment or pip configuration has a say in what root installs.
@@ -216,7 +160,7 @@
         github_runner_cluster_host_agent_venv_dir: "{{ github_runner_cluster_host_agent_dir }}/{{ github_runner_cluster_host_agent_venv }}"
       loop:
         - argv: ["{{ github_runner_cluster_host_agent_interpreter }}", -I, -m, venv, "{{ github_runner_cluster_host_agent_venv_dir }}"]
-          creates: "{{ github_runner_cluster_host_agent_venv_dir }}/pyvenv.cfg"
+          creates: "{{ github_runner_cluster_host_agent_venv_dir }}/bin/pip"
         - argv: ["{{ github_runner_cluster_host_agent_venv_dir }}/bin/python3", -I, -m, pip, --isolated, install, --quiet, --no-cache-dir, --prefer-binary, "ansible-core=={{ github_runner_cluster_host_agent_ansible_core_version }}"]
           creates: "{{ github_runner_cluster_host_agent_venv_dir }}/bin/ansible-playbook"  # ansible-path-ok: the agent's own virtualenv on the host
       loop_control:
@@ -229,15 +173,40 @@
         argv: [chmod, -R, "u=rwX,go=rX", "{{ github_runner_cluster_host_agent_dir }}/{{ github_runner_cluster_host_agent_venv }}"]
       changed_when: false
 
-    - name: Refuse the finished install if another user could change any of it
-      # The agent makes the same check each time it starts. Run with the Python Ansible already runs this host's modules with, never the one being judged. A failure ends the run before a credential or unit is written.
-      become: true
-      ansible.builtin.script:
-        cmd: >-
-          host_agent/agent.py check-trust --tree {{ github_runner_cluster_host_agent_dir | quote }}
-          --path {{ github_runner_cluster_host_agent_interpreter | quote }} --path {{ github_runner_cluster_host_agent_unit_dir | quote }}
-        executable: "{{ ansible_facts['python']['executable'] }}"
+    - name: Check the finished install before a credential or unit exists
+      ansible.builtin.include_tasks: host_agent_check.yml
+
+    - name: Apply this host's token Secret
+      # Not labelled app.kubernetes.io/name=host-state, so the reconciler's cleanup leaves it; Kubernetes removes it with its ServiceAccount.
+      become: "{{ github_runner_cluster_native_api_become }}"
+      ansible.builtin.command:
+        argv: >-
+          {{ ((github_runner_cluster_native_api_argv[:2] + ['--interactive'] + github_runner_cluster_native_api_argv[2:])
+              if github_runner_cluster_native_api_argv[0] == 'docker' else github_runner_cluster_native_api_argv)
+             + ['apply', '--server-side', '--field-manager=github-runner-host-agent', '--filename', '-'] }}
+        stdin: >-
+          {{ {'apiVersion': 'v1', 'kind': 'Secret', 'type': 'kubernetes.io/service-account-token',
+              'metadata': {'name': 'host-agent-' ~ github_runner_cluster_effective_node_name ~ '-token',
+                           'namespace': github_runner_cluster_host_agent_namespace,
+                           'annotations': {'kubernetes.io/service-account.name': 'host-agent-' ~ github_runner_cluster_effective_node_name}}} | to_json }}
+      environment: "{{ github_runner_cluster_native_api_environment }}"
+      delegate_to: "{{ github_runner_cluster_native_api_host }}"
       changed_when: false
+
+    - name: Read the token and the cluster's CA, once the token controller has filled them
+      become: "{{ github_runner_cluster_native_api_become }}"
+      ansible.builtin.command:
+        argv: >-
+          {{ github_runner_cluster_native_api_argv + ['get', 'secret', 'host-agent-' ~ github_runner_cluster_effective_node_name ~ '-token',
+             '--namespace', github_runner_cluster_host_agent_namespace, '--output', 'jsonpath={.data.token} {.data.ca\.crt}'] }}
+      environment: "{{ github_runner_cluster_native_api_environment }}"
+      delegate_to: "{{ github_runner_cluster_native_api_host }}"
+      register: github_runner_cluster_host_agent_secret
+      until: github_runner_cluster_host_agent_secret.rc == 0 and github_runner_cluster_host_agent_secret.stdout | trim | split(' ') | length == 2
+      retries: 12
+      delay: 5
+      changed_when: false
+      no_log: true
 
     - name: Write the agent's configuration, which holds no secret
       become: true
