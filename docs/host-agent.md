@@ -70,13 +70,13 @@ A recreate that fails leaves the node cordoned and annotated and the Lease to ex
 
 ## New releases
 
-The agent evaluates and applies only state composed by the release it holds. With `github_runner_cluster_host_agent_update: true` (a YAML boolean, off by default, set and published like the apply setting) it takes up a newer one itself: when the published state names a later version, it downloads `exadev-github_runner-<version>.tar.gz` from that version's GitHub release, unpacks it beside the current install, replaces its copy of the role, its callback, its configuration and itself, and starts again as the new agent.
+The agent evaluates and applies only state composed by the release it holds. With `github_runner_cluster_host_agent_update: true` (a YAML boolean, off by default, set and published like the apply setting) it takes up a newer one itself: when the published state names a later version of the same major, it downloads `exadev-github_runner-<version>.tar.gz` from that version's GitHub release, unpacks it beside the current install, replaces its copy of the role, its callback, its configuration and itself, and starts again as the new agent.
 
 ### Who can publish code the host runs as root
 
 The new `agent.py` runs as root. So turning this on trusts whoever can publish a release of [ExaDev/github-runner](https://github.com/ExaDev/github-runner/releases): anyone who can write to that repository's releases, change its release workflow, or merge to the branch it releases from. That is the same repository an operator installs the collection from and runs as root with `site.yml`; what changes is that a host takes a new release up without an operator choosing to.
 
-The cluster, the fleet's repository and the reconciler cannot supply code. They only name a version, and the agent refuses one that is not newer than its own, so they cannot put back a release with a known fault either.
+The cluster, the fleet's repository and the reconciler cannot supply code. They only name a version, and the agent refuses one that is not newer than its own, so they cannot put back a release with a known fault either, or one of another major version.
 
 ### What the host verifies
 

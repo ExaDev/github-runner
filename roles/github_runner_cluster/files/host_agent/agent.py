@@ -659,7 +659,7 @@ def _replace(path: Path, content: bytes) -> None:
 def update(configuration: Mapping[str, Any], version: str, directory: Path, fetch: Callable[[str], bytes] = download, trusted: Callable[[Path], list[str]] | None = None) -> None:
     """Replace this install's copy of the role, its agent and configuration with release version's.
 
-    The release comes from the repository's GitHub release over HTTPS, never from the cluster, which only names the version; an older one than the installed is refused, so the cluster cannot put back a release with a known fault. Everything is unpacked and checked beside the current install, which stays whole until the last file is moved into place.
+    The release comes from the repository's GitHub release over HTTPS, never from the cluster, which only names the version; an older one than the installed is refused, so the cluster cannot put back a release with a known fault, and so is another major version, whose breaking changes a run of site.yml takes up. Everything is unpacked and checked beside the current install, which stays whole until the last file is moved into place.
 
     :raises AgentError: why the release was not taken up; nothing of the current install has changed.
     """
@@ -669,6 +669,8 @@ def update(configuration: Mapping[str, Any], version: str, directory: Path, fetc
         raise AgentError("the published or installed version is not a release's")
     if [int(part) for part in wanted.groups()] <= [int(part) for part in installed.groups()]:
         raise AgentError(f"release {version} is not newer than the installed {current}; only site.yml goes back")
+    if wanted.group(1) != installed.group(1):
+        raise AgentError(f"release {version} is another major version than the installed {current}; only site.yml crosses one")
     releases = directory / "releases"
     releases.mkdir(mode=0o755, exist_ok=True)
     staged, final = releases / f".{version}", releases / version
