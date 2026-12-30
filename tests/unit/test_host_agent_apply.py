@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import json
 import subprocess
 import sys
@@ -245,25 +244,8 @@ class ApplyTest(unittest.TestCase):
         self.assertEqual(self.api.requests, [])
 
 
-class SystemPythonTest(unittest.TestCase):
-    """The agent runs on the host's own Python, which on macOS is older than the one the tests run on and has no Ansible."""
-
-    def test_no_union_is_evaluated_at_run_time(self) -> None:
-        tree = ast.parse(AGENT.read_text())
-        annotations: set[int] = set()
-        for item in ast.walk(tree):
-            for name in ("annotation", "returns"):
-                hint = getattr(item, name, None)
-                if hint is not None:
-                    annotations.update(id(part) for part in ast.walk(hint))
-        types = {"bool", "bytes", "dict", "float", "int", "list", "set", "str", "tuple", "Any", "Path"}
-
-        def names_a_type(part: ast.expr) -> bool:
-            part = part.value if isinstance(part, ast.Subscript) else part
-            return (isinstance(part, ast.Constant) and part.value is None) or (isinstance(part, ast.Name) and part.id in types)
-
-        unions = [item.lineno for item in ast.walk(tree) if isinstance(item, ast.BinOp) and isinstance(item.op, ast.BitOr) and id(item) not in annotations and (names_a_type(item.left) or names_a_type(item.right))]
-        self.assertEqual(unions, [])
+class OwnPythonTest(unittest.TestCase):
+    """The agent runs on an interpreter of its own, which has no Ansible."""
 
     def test_the_lease_protocol_loads_without_ansible(self) -> None:
         script = """
@@ -275,11 +257,8 @@ absent = {"rc": 1, "stderr": "Error from server (NotFound)"}
 assert guard.cluster_lease_claim(absent, "me", 0, 1, "n", "ns")["verb"] == "create"
 assert guard.cluster_lease_release(absent, "me")["verb"] == ""
 """
-        interpreters = [[sys.executable, "-I", "-S"], *([["/usr/bin/python3", "-I", "-S"]] if Path("/usr/bin/python3").exists() else [])]
-        for interpreter in interpreters:
-            with self.subTest(interpreter[0]):
-                done = subprocess.run([*interpreter, "-c", script, str(AGENT), str(ROOT / "playbooks" / "collections")], capture_output=True, text=True, check=False)
-                self.assertEqual(done.returncode, 0, done.stderr)
+        done = subprocess.run([sys.executable, "-I", "-S", "-c", script, str(AGENT), str(ROOT / "playbooks" / "collections")], capture_output=True, text=True, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
 
 class OperatorRunTest(unittest.TestCase):
