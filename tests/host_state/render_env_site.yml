@@ -1,7 +1,7 @@
 ---
 # Writes one host's .env as site.yml does (the facts tasks/main.yml's own task files set, then its own "Template .env" task, taken from that file by the test), for tests/unit/test_host_agent_env_parity.py. What a run measures on the host, the link's medium and a Colima node's storage bound, is passed as `measured`.
 - name: Write the node's .env as a run of the role does
-  hosts: "{{ parity_host }}"
+  hosts: "{{ parity_host | default('github_runner_cluster') }}"
   connection: local
   gather_facts: true
   tasks:
