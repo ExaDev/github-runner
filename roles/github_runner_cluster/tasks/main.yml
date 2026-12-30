@@ -131,6 +131,10 @@
   # Before anything is written to the host, so that a second cluster set up with a name, port or directory another Compose project already uses fails here rather than halfway through. See tasks/instance_check.yml.
   ansible.builtin.include_tasks: instance_check.yml
 
+- name: Stop the installed host agent, so that it writes nothing while this run does
+  # Before the first file an apply also writes. tasks/host_agent.yml starts it again at the end, so a run that fails in between leaves it stopped.
+  ansible.builtin.include_tasks: host_agent_stop.yml
+
 - name: Create this host's Compose project directory
   # The kubeconfig directory is the connecting user's alone: the kubeconfig the server's container publishes into it holds the cluster's admin credentials, and is readable by others so that this user can read it where the container writes it as root (see publish_kubeconfig and --write-kubeconfig-mode in k3s/node-entrypoint.sh). It is the only directory of the project a node service mounts, and only the kubeconfig-mirror service beside a server does (docker-compose.yml); created before any Compose command that mounts it, which would otherwise have Docker create it as root.
   ansible.builtin.file:
@@ -143,10 +147,6 @@
     - {path: kubeconfig, mode: "0700"}
   loop_control:
     label: "{{ item.path }}"
-
-- name: Stop the installed host agent, so that it writes nothing while this run does
-  # Before the first file an apply also writes. tasks/host_agent.yml starts it again at the end, so a run that fails in between leaves it stopped.
-  ansible.builtin.include_tasks: host_agent_stop.yml
 
 - name: Move that role directory into the fleet-role volume
   # Before the role is recorded, which it is only when none is. See tasks/fleet_role_move.yml.
