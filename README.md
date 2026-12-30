@@ -55,7 +55,7 @@ ARC's `gha-runner-scale-set` on a k3s cluster (embedded-etcd HA across three `se
 - [Node recovery](docs/node-recovery.md): what happens when a node's host stops, pruning, the recovery image.
 - [Role controller and voter swap](docs/role-controller.md): the probe, fitness rules, regrading, the swap procedure and its status.
 - [In-cluster reconciler](docs/reconciler.md): deploying the ARC half from inside the cluster on a merge to the fleet's repository, off by default.
-- [Host desired state](docs/desired-state.md): the per-host Secrets a reconciler pass publishes for a later host agent, off by default.
+- [Host desired state](docs/desired-state.md): the per-host Secrets a reconciler pass publishes for the host agent, off by default.
 
 ## Conventions
 

@@ -1,4 +1,4 @@
-"""Tests for the report-only host agent: the agent itself (roles/github_runner_cluster/files/host_agent), the per-host part of the role it evaluates (tasks/host_part.yml, through playbooks/host_agent.yml, run with ansible-playbook against a stand-in docker), and the operator's install of it (tasks/host_agent.yml). What they hold to: the agent never applies a change, and the per-host part never reaches another host."""
+"""Tests for the host agent's report: the agent itself (roles/github_runner_cluster/files/host_agent), the per-host part of the role it evaluates (tasks/host_part.yml, through playbooks/host_agent.yml, run with ansible-playbook against a stand-in docker), and the operator's install of it (tasks/host_agent.yml). What they hold to: a report never applies a change, and the per-host part never reaches another host."""
 
 from __future__ import annotations
 
