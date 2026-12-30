@@ -55,7 +55,18 @@ The agent refuses, without touching the Lease, a host where:
 
 Native nodes are not evaluated, so never applied. The result is under `apply` in `status.json`: `applied`, `nothing_to_apply`, `waiting` (Lease or health), `refused`, `failed` or `held_after_failure`, with its reasons.
 
-The files an apply writes are those of the release the agent holds, and state from another release is refused. So apply mode restores files that have drifted from that release, and writes or removes the writable-cgroup containerd template when the setting changes. It does not roll out a release or restart anything, so a changed `.env` takes effect at the node's next recreate.
+The files an apply writes are those of the release the agent holds, and state from another release is refused. So apply mode restores files that have drifted from that release, and writes or removes the writable-cgroup containerd template when the setting changes. It does not roll out a release. Without the restart setting below, a changed `.env` takes effect at the node's next recreate.
+
+## Restarting
+
+`github_runner_cluster_host_agent_restart: true` (a YAML boolean, off by default, set and published like the apply setting, which it needs) also lets the agent recreate its node's container where Compose's configuration has changed. It runs `docker compose up` for the host's role, under the `fleet-regrade` Lease, one host at a time:
+
+1. It refuses while the node is cordoned by someone else, while another node is annotated `github-runner.exadev.com/host-agent-restart` as applying or failed, when the k3s version in `.env` breaks the upgrade path from what the cluster runs, on a voter-eligible host while the role controller is on, and, on a voter, while another voter's k3s has run for less than `github_runner_cluster_server_stability_window` seconds. That age is read from each voter's `/metrics`; what cannot be read refuses.
+2. It cordons its node and waits for the ARC runner pods on it to finish. If they do not within the runner wait, it uncordons and tries again at the next run. No job is cut.
+3. It checks the cluster's health again, annotates the node, recreates the container, and waits for a kubelet heartbeat later than the container's start with every voter healthy.
+4. It removes the annotation, uncordons and gives the Lease back.
+
+A recreate that fails leaves the node cordoned and annotated and the Lease to expire. No other host recreates its own node while the annotation stands. A run of `site.yml` on the host clears the failure; the agent's next run then lifts its own cordon and annotation. The reconciler also grants `get` on `/metrics` for this.
 
 ## What a run does
 

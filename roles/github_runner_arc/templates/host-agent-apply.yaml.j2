@@ -11,7 +11,7 @@ rules:
   - apiGroups: [""]
     resources: ["nodes"]
     verbs: ["list"]
-  - nonResourceURLs: ["/readyz/etcd"]
+  - nonResourceURLs: ["/readyz/etcd", "/metrics"]
     verbs: ["get"]
 {% elif kind == 'Role' %}
 rules:

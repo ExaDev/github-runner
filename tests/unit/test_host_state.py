@@ -317,7 +317,7 @@ class ApplyAccessTest(Published):
         subjects = [{"kind": "ServiceAccount", "name": "host-agent-agent-a", "namespace": NAMESPACE}]
         self.assertEqual(objects["ClusterRoleBinding"]["subjects"], subjects)
         self.assertEqual(objects["RoleBinding"]["subjects"], subjects)
-        self.assertEqual(objects["ClusterRole"]["rules"], [{"apiGroups": [""], "resources": ["nodes"], "verbs": ["list"]}, {"nonResourceURLs": ["/readyz/etcd"], "verbs": ["get"]}])
+        self.assertEqual(objects["ClusterRole"]["rules"], [{"apiGroups": [""], "resources": ["nodes"], "verbs": ["list"]}, {"nonResourceURLs": ["/readyz/etcd", "/metrics"], "verbs": ["get"]}])
         self.assertEqual(objects["Role"]["metadata"]["namespace"], "kube-system")
         self.assertEqual(
             objects["Role"]["rules"],
