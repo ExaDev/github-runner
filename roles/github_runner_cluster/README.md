@@ -728,4 +728,4 @@ or read from 1Password by adding `exadev.github_runner.github_runner_secrets_one
 
 ## Host agent
 
-With `github_runner_cluster_host_agent` set to `true` (off by default), a Docker host gets a launchd daemon or systemd timer that reads its published desired state and records what a run of the per-host part of this role would change. It applies nothing. See [docs/host-agent.md](../../docs/host-agent.md).
+With `github_runner_cluster_host_agent` set to `true` (off by default), a Docker host gets a launchd daemon or systemd timer that reads its published desired state and records what a run of the per-host part of this role would change. With `github_runner_cluster_host_agent_apply` also `true` (off by default) it writes the node's Compose files, build context and entrypoint, and restarts nothing. See [docs/host-agent.md](../../docs/host-agent.md).

@@ -1,4 +1,4 @@
-"""Records, for the host agent, each task's name, whether it would change or failed, and where it was delegated, and nothing of its result, which may quote a value."""
+"""Records, for the host agent, each task's name and file, whether it would change or failed, and where it was delegated, and nothing of its result, which may quote a value."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ class CallbackModule(CallbackBase):
 
     def _record(self, result: Any, failed: bool) -> None:
         task = result._task
-        self.records.append({"task": task.get_name(), "changed": bool(result._result.get("changed")), "failed": failed, "delegate_to": task.delegate_to})
+        self.records.append({"task": task.get_name(), "file": os.path.basename(task.get_path().rsplit(":", 1)[0]), "changed": bool(result._result.get("changed")), "failed": failed, "delegate_to": task.delegate_to})
 
     def v2_runner_on_ok(self, result: Any) -> None:
         self._record(result, failed=False)

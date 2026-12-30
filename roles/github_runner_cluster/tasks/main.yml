@@ -209,7 +209,7 @@
     - name: Run the role actuator's service, which switches this host for the role controller, or remove it
       ansible.builtin.include_tasks: role_actuator.yml
 
-    - name: Install the report-only host agent, or remove it
+    - name: Install the host agent, or remove it
       ansible.builtin.include_tasks: host_agent.yml
 
     - name: Remove what earlier versions bind-mounted from the project directory, once no container mounts it
@@ -239,7 +239,7 @@
     - name: Run the role actuator's service on an eligible agent, which the role controller may promote, or remove it
       ansible.builtin.include_tasks: role_actuator.yml
 
-    - name: Install the report-only host agent, or remove it
+    - name: Install the host agent, or remove it
       ansible.builtin.include_tasks: host_agent.yml
 
     - name: Remove what earlier versions bind-mounted from the project directory, once no container mounts it

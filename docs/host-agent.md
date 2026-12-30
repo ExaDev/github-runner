@@ -1,6 +1,6 @@
 # Host agent
 
-The third step of applying the host half from inside the fleet ([#403](https://github.com/ExaDev/github-runner/issues/403)): a launchd daemon (macOS) or systemd timer (Linux) on a Docker host that reads the host's [published desired state](desired-state.md) and records what a run of the per-host part of the cluster role would change. It is report-only: it never applies anything. It is off by default.
+The third and fourth steps of applying the host half from inside the fleet ([#403](https://github.com/ExaDev/github-runner/issues/403)): a launchd daemon (macOS) or systemd timer (Linux) on a Docker host that reads the host's [published desired state](desired-state.md) and records what a run of the per-host part of the cluster role would change. It applies nothing unless [apply mode](#apply-mode) is on for the host. Both are off by default.
 
 ## Turning it on
 
@@ -22,9 +22,40 @@ One check, made by the role and again by the agent, refuses any file or director
 
 The check reads owners and permission bits, not access control lists. Where an ancestor is group-writable, as `/usr/local` is on some Debian-derived systems, set `github_runner_cluster_host_agent_dir` to a path under directories only root can write.
 
+## Apply mode
+
+`github_runner_cluster_host_agent_apply: true` (a YAML boolean, off by default) lets the agent write what it evaluates: the Compose files, the k3s build context and the node entrypoint. A node reads them at its next start, so an apply starts, restarts and recreates nothing. Every disruptive step, the node's `.env`, the regrade service and everything under [What is evaluated](#what-is-evaluated) as central stay with a run of `site.yml`, under the guards they already have. That run is also the break-glass.
+
+To turn it on, set the variable in the host's inventory, run `site.yml` on the host and let a reconciler pass publish the state. The agent applies only while both its installed configuration and the published state say so, so setting it back to `false` takes effect at the next pass. A release change still needs `site.yml`: the agent refuses state composed by another release than the one it holds.
+
+For the hosts that turn it on, the reconciler binds their ServiceAccounts to `host-agent-apply` objects: `get` and `update` on the `fleet-regrade` Lease and `create` on Leases in its namespace (RBAC cannot limit `create` by name), `list` on Nodes, and `get` on `/readyz/etcd`. So root on such a host can hold that Lease, which delays every other step that waits for it.
+
+A run that finds something to write:
+
+1. takes the `fleet-regrade` Lease, which every step that takes a node away holds, so one host applies at a time and never during a voter swap;
+2. checks that this host's Node and every voter's are Ready and that every voter's etcd answers, and otherwise gives the Lease back and tries again at the next run;
+3. writes the files;
+4. checks the same again and gives the Lease back.
+
+A failed or interrupted apply, or an unhealthy check after it, leaves the Lease to expire and `apply-failed.json` in the agent's directory. That desired state is not applied again; a changed state or a run of `site.yml` clears the way.
+
+The agent refuses, without touching the Lease, a host where:
+
+| Case | Why |
+|---|---|
+| it is the Headscale server or standby | the mesh step sets these up across hosts |
+| it or a peer sets `github_runner_cluster_etcd_lan_address` | the LAN move reads and rolls back through peers |
+| `github_runner_cluster_network_mode` is `host` | a move between networks is judged from every host |
+| a Colima memory, CPU or reserve setting is set | resizing drains through another server |
+| the regrade service's files or settings would change | only `site.yml` restarts the service to read them |
+| a role directory has still to move into its volume | the move is not part of the per-host path |
+| the host is voter-eligible with the role controller on, and Compose files would change | the role actuator runs Compose with them |
+
+Native nodes are not evaluated, so never applied. The result is under `apply` in `status.json`: `applied`, `nothing_to_apply`, `waiting` (Lease or health), `refused`, `failed` or `held_after_failure`, with its reasons.
+
 ## What a run does
 
-The unit runs `agent.py` as root, hourly by default (`github_runner_cluster_host_agent_interval_seconds`). It reads `state.json` from the host's own Secret through the first API that answers (this host's on a server, then the servers and voter-eligible hosts the run that installed it knew of), and drops the Secret's other keys unread. It then runs `tasks/host_part.yml` of the cluster role as the user the role runs as, with `--check`, against an inventory of this host alone, and records:
+The unit runs `agent.py` as root, hourly by default (`github_runner_cluster_host_agent_interval_seconds`). It reads `state.json` from the host's own Secret through the first API that answers (this host's on a server, then the servers and voter-eligible hosts the run that installed it knew of), and drops the Secret's other keys unread. It then runs `tasks/host_part.yml` of the cluster role as the user the role runs as, with `--check` (without it only for an apply), against an inventory of this host alone, and records:
 
 - `status.json` in its directory: the result, the names of the tasks that would change something or failed, and the parts not evaluated;
 - the annotation `github-runner.exadev.com/host-agent` on the host's Node: the result and the counts. It is written with the node's own kubelet credential, inside the node's container, so the agent's account needs no permission beyond reading its Secret.

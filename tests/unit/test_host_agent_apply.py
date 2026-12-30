@@ -1,0 +1,278 @@
+"""Tests for the host agent's apply mode: it writes only where both the host's own install and its published state say so, one host at a time under the fleet-regrade Lease, between health checks, never on a host that needs a central action, and never again for a desired state whose apply failed."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+import yaml
+
+from test_host_agent import DEFAULTS, ROOT, TASKS, TOKEN, Evaluation, agent, b64, configuration, state
+
+SETTING = "github_runner_cluster_host_agent_apply"
+ETCD_LABEL = "node-role.kubernetes.io/etcd"
+CREDENTIAL = {"token": TOKEN, "ca": b64("ca")}
+
+
+def enabled_state(**variables: Any) -> dict[str, Any]:
+    return state(**{SETTING: True, **variables})
+
+
+def change(file: str = "project_files.yml", task: str = "Place the files") -> dict[str, Any]:
+    return {"task": task, "file": file, "changed": True, "failed": False, "delegate_to": None}
+
+
+def node(name: str, ready: bool = True, voter: bool = True) -> dict[str, Any]:
+    labels = {ETCD_LABEL: "true"} if voter else {}
+    return {"metadata": {"name": name, "labels": labels}, "status": {"conditions": [{"type": "Ready", "status": "True" if ready else "False"}]}}
+
+
+class FakeApi:
+    """The API server as the agent reaches it: the Lease, the Node list and each server's etcd check."""
+
+    def __init__(self) -> None:
+        self.lease: dict[str, Any] | None = None
+        self.nodes = [node("server-a"), node("server-b"), node("agent-a", voter=False)]
+        self.unhealthy_etcd: set[str] = set()
+        self.conflict = False
+        self.lease_status = 0
+        self.requests: list[tuple[str, str]] = []
+
+    def __call__(self, method: str, url: str, token: str, ca: str, body: bytes | None = None) -> tuple[int, bytes]:
+        self.requests.append((method, url))
+        if url.endswith("/readyz/etcd"):
+            host = url.split("//")[1].split(":")[0]
+            return (500, b"etcd failed") if host in self.unhealthy_etcd else (200, b"ok")
+        if url.endswith("/api/v1/nodes"):
+            return 200, json.dumps({"items": self.nodes}).encode()
+        assert "/apis/coordination.k8s.io/v1/namespaces/kube-system/leases" in url, url
+        if self.lease_status:
+            return self.lease_status, b"forbidden"
+        if method == "GET":
+            return (200, json.dumps(self.lease).encode()) if self.lease else (404, b"not found")
+        if self.conflict:
+            return 409, b"conflict"
+        assert body is not None
+        self.lease = json.loads(body)
+        return 200, body
+
+    @property
+    def holder(self) -> str:
+        return str((self.lease or {}).get("spec", {}).get("holderIdentity", ""))
+
+
+class Play:
+    """Stands in for the run of the per-host part outside check mode."""
+
+    def __init__(self, api: FakeApi, returncode: int = 0, raises: BaseException | None = None, after: Any = None) -> None:
+        self.api, self.returncode, self.raises, self.after = api, returncode, raises, after
+        self.holders: list[str] = []
+
+    def __call__(self, document: Mapping[str, Any]) -> tuple[list[dict[str, Any]], int]:
+        self.holders.append(self.api.holder)
+        if self.after:
+            self.after()
+        if self.raises:
+            raise self.raises
+        return [change()], self.returncode
+
+
+class ApplyTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.directory = Path(tempfile.mkdtemp())
+        self.api = FakeApi()
+        self.settings = configuration(self.directory, apply=True, collections_path=str(ROOT / "playbooks" / "collections"), lease_name="fleet-regrade", lease_namespace="kube-system")
+        self.play = Play(self.api)
+
+    def apply(self, document: dict[str, Any] | None = None, records: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        document = document or enabled_state()
+        cluster = agent.Cluster(document, self.settings, CREDENTIAL, send=self.api)
+        records = [change()] if records is None else records
+        check = agent.summarise(document, records, returncode=0)
+        outcome: dict[str, Any] = agent.apply(document, check, records, self.directory, cluster, self.play)
+        return outcome
+
+    def marker(self) -> Path:
+        return self.directory / "apply-failed.json"
+
+    def test_it_is_off_by_default_and_needs_both_the_install_and_the_state(self) -> None:
+        self.assertIs(DEFAULTS[SETTING], False)
+        for installed, published, expected in ((False, False, False), (True, False, False), (False, True, False), (True, True, True), (True, "true", False)):
+            with self.subTest(installed=installed, published=published):
+                self.assertIs(agent.apply_enabled({"apply": installed}, state(**{SETTING: published})), expected)
+        self.assertIs(agent.apply_enabled({}, enabled_state()), False)
+
+    def test_it_applies_under_the_lease_and_gives_it_back(self) -> None:
+        self.assertEqual(self.apply()["state"], "applied")
+        self.assertEqual(len(self.play.holders), 1)
+        self.assertTrue(self.play.holders[0].startswith("host-agent/server-a/"), self.play.holders)
+        self.assertEqual(self.api.holder, "")
+        self.assertFalse(self.marker().exists())
+
+    def test_another_holder_an_unreadable_lease_and_a_lost_write_each_wait(self) -> None:
+        held = {"metadata": {"resourceVersion": "1"}, "spec": {"holderIdentity": "server-turn/server-b/x", "leaseDurationSeconds": 3600, "renewTime": "2999-01-01T00:00:00.000000Z"}}
+        for name, setup in (("held", {"lease": held}), ("forbidden", {"lease_status": 403}), ("conflict", {"conflict": True})):
+            with self.subTest(name):
+                self.api = FakeApi()
+                for key, value in setup.items():
+                    setattr(self.api, key, value)
+                self.play = Play(self.api)
+                self.assertEqual(self.apply()["state"], "waiting")
+                self.assertEqual(self.play.holders, [])
+                self.assertFalse(self.marker().exists())
+
+    def test_nothing_is_applied_while_a_node_or_etcd_is_unhealthy(self) -> None:
+        cases = {
+            "own node not ready": lambda api: api.nodes.__setitem__(0, node("server-a", ready=False)),
+            "another voter not ready": lambda api: api.nodes.__setitem__(1, node("server-b", ready=False)),
+            "a voter gone from the cluster": lambda api: api.nodes.__delitem__(1),
+            "a voter's etcd failing": lambda api: api.unhealthy_etcd.add("server-b.example.ts.net"),
+            "a voter the state does not name": lambda api: api.nodes.append(node("stranger")),
+        }
+        for name, break_it in cases.items():
+            with self.subTest(name):
+                self.api = FakeApi()
+                break_it(self.api)
+                self.play = Play(self.api)
+                outcome = self.apply()
+                self.assertEqual(outcome["state"], "waiting", outcome)
+                self.assertTrue(outcome["reasons"])
+                self.assertEqual(self.play.holders, [])
+                self.assertEqual(self.api.holder, "")
+                self.assertFalse(self.marker().exists())
+
+    def test_a_failed_apply_keeps_the_lease_and_is_not_retried_until_the_state_changes(self) -> None:
+        self.play = Play(self.api, returncode=2)
+        self.assertEqual(self.apply()["state"], "failed")
+        self.assertTrue(self.api.holder.startswith("host-agent/"))
+        self.assertTrue(self.marker().exists())
+        self.api.lease = None
+        self.play = Play(self.api)
+        self.assertEqual(self.apply()["state"], "held_after_failure")
+        self.assertEqual(self.play.holders, [])
+        self.assertEqual(self.apply(enabled_state(github_runner_cluster_node_labels=["a=b"]))["state"], "applied")
+        self.assertFalse(self.marker().exists())
+
+    def test_an_apply_that_leaves_the_cluster_unhealthy_is_a_failure(self) -> None:
+        self.play = Play(self.api, after=lambda: self.api.unhealthy_etcd.add("server-b.example.ts.net"))
+        self.assertEqual(self.apply()["state"], "failed")
+        self.assertTrue(self.marker().exists())
+        self.assertNotEqual(self.api.holder, "")
+
+    def test_an_apply_that_never_returned_is_not_retried(self) -> None:
+        for error in (TimeoutError("timed out"), KeyboardInterrupt()):
+            with self.subTest(type(error).__name__):
+                self.marker().unlink(missing_ok=True)
+                self.api = FakeApi()
+                self.play = Play(self.api, raises=error)
+                try:
+                    self.assertEqual(self.apply()["state"], "failed")
+                except KeyboardInterrupt:
+                    pass
+                self.assertTrue(self.marker().exists())
+
+    def test_hosts_that_need_a_central_action_are_refused_before_the_lease_is_touched(self) -> None:
+        eligible = enabled_state()
+        eligible["node"]["eligible"] = True
+        eligible["cluster"]["role_controller"] = True
+        peer_on_lan = enabled_state()
+        peer_on_lan["peers"][0]["etcd_lan_address"] = "192.0.2.2"
+        cases: dict[str, tuple[dict[str, Any], list[dict[str, Any]]]] = {
+            "headscale": ({**enabled_state(), "headscale": {"part": "server"}}, [change()]),
+            "etcd on the LAN": (enabled_state(github_runner_cluster_etcd_lan_address="192.0.2.1"), [change()]),
+            "a peer's etcd on the LAN": (peer_on_lan, [change()]),
+            "host network": (enabled_state(github_runner_cluster_network_mode="host"), [change()]),
+            "Colima memory": (enabled_state(github_runner_cluster_colima_memory_gib=16), [change()]),
+            "Colima CPUs": (enabled_state(github_runner_cluster_colima_cpus=4), [change()]),
+            "Colima memory reserve": (enabled_state(github_runner_cluster_colima_memory_reserved_gib=4), [change()]),
+            "regrade files": (enabled_state(), [change(), change("regrade_files.yml")]),
+            "a role directory to move": (enabled_state(), [change(), change("host_part.yml")]),
+            "Compose files on a host the role controller switches": (eligible, [change()]),
+        }
+        for name, (document, records) in cases.items():
+            with self.subTest(name):
+                self.api = FakeApi()
+                self.play = Play(self.api)
+                outcome = self.apply(document, records)
+                self.assertEqual(outcome["state"], "refused", outcome)
+                self.assertTrue(outcome["reasons"])
+                self.assertEqual(self.api.requests, [])
+                self.assertEqual(self.play.holders, [])
+
+    def test_no_change_takes_no_lease_and_a_failed_check_is_never_applied(self) -> None:
+        self.assertEqual(self.apply(records=[])["state"], "nothing_to_apply")
+        failed = {"task": "t", "file": "docker_role.yml", "changed": False, "failed": True, "delegate_to": None}
+        self.assertEqual(self.apply(records=[change(), failed])["state"], "refused")
+        self.assertEqual(self.api.requests, [])
+
+
+class CommandTest(unittest.TestCase):
+    def test_only_an_apply_drops_check_mode(self) -> None:
+        settings = configuration(Path("/nowhere"))
+        self.assertIn("--check", agent.ansible_command(settings, Path("/i"), Path("/e")))
+        self.assertNotIn("--check", agent.ansible_command(settings, Path("/i"), Path("/e"), apply=True))
+        self.assertNotIn("github_runner_cluster_host_agent_applying", agent.extra_variables(state()))
+        self.assertIs(agent.extra_variables(state(), apply=True)["github_runner_cluster_host_agent_applying"], True)
+
+
+# Answers as a host whose daemon runs no node container and holds no volume, and accepts the node-files volume being written.
+APPLY_DOCKER = """#!/bin/sh
+echo "$*" >> "$DOCKER_LOG"
+case "$1 $2" in
+  "context show") echo default ;;
+  "context inspect"|"context ls"|"ps --all"|"volume ls"|"image inspect") ;;
+  "volume create"|"run --rm") cat > /dev/null 2>&1 || true ;;
+  *) echo "stand-in docker: refused $*" >&2; exit 1 ;;
+esac
+"""
+
+
+class PerHostApplyTest(Evaluation):
+    """One run of the per-host part outside check mode."""
+
+    def run_apply(self, document: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
+        (self.work / "bin" / "docker").write_text(APPLY_DOCKER)
+        # The directories a run of site.yml creates before this part.
+        (self.work / "home" / ".github-runner" / "k3s").mkdir(exist_ok=True)
+        with mock.patch.dict("os.environ", {"DOCKER_LOG": str(self.log)}):
+            records, returncode = agent.run_play(document, self.configuration, check=False, extra_environment={"DOCKER_LOG": str(self.log)})
+        return records, returncode
+
+    def test_it_writes_the_project_files_and_entrypoint_and_starts_nothing(self) -> None:
+        records, returncode = self.run_apply(enabled_state())
+        self.assertEqual((returncode, [record["task"] for record in records if record["failed"]]), (0, []), records)
+        project = self.work / "home" / ".github-runner"
+        self.assertEqual((project / "docker-compose.yml").read_bytes(), (ROOT / "roles" / "github_runner_cluster" / "files" / "docker-compose.yml").read_bytes())
+        self.assertFalse((project / ".env").exists())
+        self.assertFalse((project / "regrade").exists())
+        self.assertFalse([call for call in self.calls() if call.startswith("compose")], self.calls())
+        self.assertIn("project_files.yml", {record["file"] for record in records if record["changed"]})
+
+    def test_the_check_run_names_the_file_each_change_is_in(self) -> None:
+        report, records = agent.check(state(), self.configuration, extra_environment={"DOCKER_LOG": str(self.log)})
+        self.assertEqual(report["result"], "would_change", report)
+        self.assertLessEqual({"project_files.yml", "node_files.yml"}, {record["file"] for record in records if record["changed"]})
+
+
+class InstallTest(unittest.TestCase):
+    def test_the_install_writes_the_setting_and_clears_a_failed_apply(self) -> None:
+        text = (TASKS / "host_agent_install.yml").read_text()
+        self.assertIn('apply: "{{ github_runner_cluster_host_agent_apply | bool }}"', text)
+        self.assertIn("apply-failed.json", text)
+        options = yaml.safe_load((TASKS.parent / "meta" / "argument_specs.yml").read_text())["argument_specs"]["main"]["options"]
+        self.assertEqual((options[SETTING]["type"], options[SETTING]["default"]), ("bool", False))
+
+
+# The base class's own tests belong to test_host_agent.
+for _name in [name for name in dir(Evaluation) if name.startswith("test_")]:
+    setattr(PerHostApplyTest, _name, None)
+del Evaluation
+
+
+if __name__ == "__main__":
+    unittest.main()
