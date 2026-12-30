@@ -3,7 +3,7 @@
 #
 # It must never fail the job it ends, because the runner fails a job whose hook exits non-zero and a memory figure is not worth a user's build. Every step is best-effort, problems are reported on stderr, and the exit status is always 0.
 #
-# The paths and API address are overridable only so the hook can be tested without a cluster; the defaults are what a runner pod has. The only API permission the pod's service account holds for this is create on events in its own namespace (roles/github_runner_arc/tasks/install_job_peak_rbac.yml).
+# The paths and API address are overridable only so the hook can be tested without a cluster; the defaults are what a runner pod has. The only API permission the pod's service account holds for this is create on events in its own namespace (roles/github_runner_arc/templates/scale-set-objects.json.j2).
 set -u
 
 cgroup_dir="${JOB_PEAK_CGROUP_DIR:-/sys/fs/cgroup}"
