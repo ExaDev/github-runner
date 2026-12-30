@@ -172,9 +172,18 @@ def cluster_state_candidates(candidates: Iterable[Mapping[str, str]]) -> list[di
     return [{"key": candidate["node_name"], "value": dict(candidate)} for candidate in candidates]
 
 
+def cluster_apply_accounts(hosts: Mapping[str, Any], namespace: str) -> list[dict[str, str]]:
+    """Return the RBAC subjects for the hosts (cluster_desired_state's hosts) whose own settings let the agent apply, as agent.py's apply_enabled reads them."""
+    return [
+        {"kind": "ServiceAccount", "name": f"host-agent-{host['node_name']}", "namespace": namespace}
+        for host in hosts.values()
+        if "k3s-token" in host["data"] and json.loads(host["data"]["state.json"])["variables"].get(PREFIX + "host_agent_apply") is True
+    ]
+
+
 class FilterModule:
     """Registers the desired state filter with Ansible."""
 
     def filters(self) -> dict[str, Any]:
         """Return the filters this plugin provides."""
-        return {"cluster_desired_state": cluster_desired_state, "cluster_state_topology": cluster_state_topology, "cluster_state_candidates": cluster_state_candidates}
+        return {"cluster_desired_state": cluster_desired_state, "cluster_state_topology": cluster_state_topology, "cluster_state_candidates": cluster_state_candidates, "cluster_apply_accounts": cluster_apply_accounts}
