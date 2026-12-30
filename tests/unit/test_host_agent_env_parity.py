@@ -106,9 +106,9 @@ class ParityTest(Evaluation):
         group = {"github_runner_cluster_etcd_heartbeat_interval": 500, "github_runner_cluster_etcd_election_timeout": 5000, "github_runner_cluster_network_policy_enforced": True}
         self.assertIn("K3S_NETWORK_POLICY_ENFORCED=true", self.assert_parity("node2", group=group))
 
-    def test_a_worker_with_taints_and_its_own_kubelet_figures(self) -> None:
-        own = {"node4": {"github_runner_cluster_node_taints": ["a=b:NoSchedule"], "github_runner_cluster_kubelet_image_gc_high_percent": 80, "github_runner_cluster_kubelet_image_gc_low_percent": 70, "github_runner_cluster_kubelet_eviction_available": "5%"}}
-        self.assertIn("K3S_EVICTION_AVAILABLE=5%", self.assert_parity("node4", own=own))
+    def test_a_worker_with_taints(self) -> None:
+        own = {"node4": {"github_runner_cluster_node_taints": ["a=b:NoSchedule"]}}
+        self.assertIn("K3S_NODE_TAINTS=a=b:NoSchedule", self.assert_parity("node4", own=own))
 
     def test_a_host_with_node_labels(self) -> None:
         site = self.assert_parity("node2", own={"node2": {"github_runner_cluster_voter_eligible": True}}, measured={**NOTHING_MEASURED, "link": "wired"})

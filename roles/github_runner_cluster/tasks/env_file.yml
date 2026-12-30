@@ -40,7 +40,8 @@
             {{ dict((github_runner_cluster_env_present.content | b64decode)
                     | regex_findall('(?m)^(K3S_IMAGE_GC_HIGH_PERCENT|K3S_IMAGE_GC_LOW_PERCENT|K3S_EVICTION_AVAILABLE|K3S_IMAGE_MAXIMUM_GC_AGE)=(.*)$')) }}
       when:
-        - not github_runner_cluster_kubelet_settings_set | bool
+        # 3.x has no inventory kubelet figures, so whatever the .env holds is what the last run derived.
+        - not github_runner_cluster_kubelet_settings_set | default(false) | bool
         - (github_runner_cluster_env_present.content | b64decode) is search('(?m)^K3S_(STORAGE_CEILING_GIB|IMAGE_MAXIMUM_GC_AGE)=')
 
     - name: Template .env for this node
