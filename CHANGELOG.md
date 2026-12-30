@@ -1,3 +1,19 @@
+## [4.26.1](https://github.com/ExaDev/github-runner/compare/v4.26.0...v4.26.1) (2026-12-30)
+
+### Bug Fixes
+
+* **arc:** end task names with their templates ([07afdc1](https://github.com/ExaDev/github-runner/commit/07afdc189ba2336d3c6c9ac1f85eff01900f43bf))
+* **arc:** pass the batched calls lists, not the text of lists ([7eef5fc](https://github.com/ExaDev/github-runner/commit/7eef5fc324047f61e217fc0177e5aa9c625ce4a3))
+
+### Performance Improvements
+
+* **arc:** apply scale sets in batches so a pass costs what its releases cost ([939da5e](https://github.com/ExaDev/github-runner/commit/939da5e23432049c709d8490ba3f9afc65010288)), closes [ExaDev/github-runner#434](https://github.com/ExaDev/github-runner/issues/434)
+
+### Tests
+
+* **arc:** measure what a pass costs per scale set ([de066dc](https://github.com/ExaDev/github-runner/commit/de066dce32783bee44e316a9b66dd026320bccce))
+* **arc:** read batched calls object by object and keep the deploy Lease ([f09c4e5](https://github.com/ExaDev/github-runner/commit/f09c4e5b187d25d44d85425786c5b7fe6afda47a))
+
 ## [4.26.0](https://github.com/ExaDev/github-runner/compare/v4.25.0...v4.26.0) (2026-12-30)
 
 ### Features
