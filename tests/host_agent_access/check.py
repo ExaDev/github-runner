@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -72,9 +73,8 @@ def main() -> None:
     nodes = {node["metadata"]["name"]: node for node in cluster.nodes() or []}
     expect("it annotates its own node", nodes[agent_name]["metadata"]["annotations"].get(agent.RESTART_ANNOTATION) == "applying:check")
     shell.mark("")
-    # As cluster-admin, to show which node Leases exist should the read below fail.
-    subprocess.run(["kubectl", "get", "leases", "--all-namespaces"], check=True)
-    expect("it reads its kubelet heartbeat", shell.heartbeat() > shell.started()[:19], (shell.heartbeat(), shell.started()))
+    # A kubelet's Lease can follow its Node's Ready by a while on a new cluster; the agent's own wait retries for as long.
+    expect("it reads its kubelet heartbeat", agent._until(lambda: shell.heartbeat()[:19] > shell.started()[:19], 120, time.sleep), "no heartbeat was read")
     shell.cordon(False)
     nodes = {node["metadata"]["name"]: node for node in cluster.nodes() or []}
     expect("it uncordons its own node", not nodes[agent_name]["spec"].get("unschedulable"), nodes[agent_name]["spec"])
