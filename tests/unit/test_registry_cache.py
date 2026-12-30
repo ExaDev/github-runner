@@ -395,7 +395,7 @@ def configmap_references(spec: dict[str, Any]) -> list[tuple[str, list[str]]]:
 
 
 class RenderedConfigMapsTest(unittest.TestCase):
-    """The runner pods mount only ConfigMaps the role creates for them: every ConfigMap volume in the rendered values names one in github_runner_arc_scale_set_configmaps with data (install_scale_set_profile.yml creates exactly those), holding every key the volume selects, and the role creates none the pods do not mount. A pod mounting a ConfigMap that does not exist never leaves PodInitializing."""
+    """The runner pods mount only ConfigMaps the role creates for them: every ConfigMap volume in the rendered values names one in the rendered configmaps with data (install_scale_sets.yml creates exactly those), holding every key the volume selects, and the role creates none the pods do not mount. A pod mounting a ConfigMap that does not exist never leaves PodInitializing."""
 
     PROFILES: ClassVar[dict[str, dict[str, Any]]] = {
         "default": {"max_runners": 1},

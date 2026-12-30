@@ -116,7 +116,7 @@ EOF
     "$work/$name.rendered.json" "$work/$name.values.yaml" "$work/$name.configmaps.yaml"
 
   log "Rendering the gha-runner-scale-set chart with the ${name} profile's values"
-  # The same --set values the role passes to every release (tasks/install_scale_set_profile.yml). The chart looks the controller's service account up in a live cluster, which helm template has none of, so it is named here.
+  # The same --set values the role passes to every release (tasks/install_scale_sets.yml). The chart looks the controller's service account up in a live cluster, which helm template has none of, so it is named here.
   helm template example-runners "$charts/gha-runner-scale-set" "${version_flag[@]}" --namespace "$namespace" -f "$work/$name.values.yaml" \
     --set githubConfigUrl=https://github.com/example --set githubConfigSecret=example-github-app \
     --set "template.spec.containers[0].image=$runner_image" \

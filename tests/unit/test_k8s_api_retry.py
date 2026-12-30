@@ -239,7 +239,7 @@ PRUNER_VARIABLES = {
 }
 
 
-class LoopRetryTest(unittest.TestCase):
+class PrunerRetryTest(unittest.TestCase):
     """The run this fix is for failed on item 1 of the 217 the pruner install loop applies, while the ARC host's k3s restarted."""
 
     def install(self, failures: int, failure: dict[str, Any] | str) -> tuple[subprocess.CompletedProcess[str], list[dict[str, Any]]]:
@@ -256,15 +256,19 @@ class LoopRetryTest(unittest.TestCase):
             calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
             return completed, calls
 
+    def definitions(self, call: dict[str, Any]) -> list[tuple[str, str]]:
+        definition = call.get("definition") or []
+        return [(item["kind"], item["metadata"]["name"]) for item in (definition if isinstance(definition, list) else [definition])]
+
     def applied(self, calls: list[dict[str, Any]]) -> list[tuple[str, str]]:
-        return [(call["definition"]["kind"], call["definition"]["metadata"]["name"]) for call in calls if call.get("definition") and not call["failed"]]
+        return [key for call in calls if not call["failed"] for key in self.definitions(call)]
 
     def test_a_restart_during_the_install_loop_is_ridden_out_and_every_resource_is_applied(self) -> None:
         healthy, healthy_calls = self.install(0, {})
         self.assertEqual(healthy.returncode, 0, healthy.stdout + healthy.stderr)
         expected = self.applied(healthy_calls)
         self.assertTrue(expected)
-        # The first object applied is refused three times, every retry the settings allow, and then the API answers.
+        # The first call that applies is refused three times, every retry the settings allow, and then the API answers.
         completed, calls = self.install(3, "raise")
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
         self.assertEqual(sum(call["failed"] for call in calls), 3)
@@ -275,10 +279,9 @@ class LoopRetryTest(unittest.TestCase):
             with self.subTest(case=case):
                 completed, calls = self.install(1, {key: value for key, value in NOT_TRANSIENT[case].items() if key != "failed"})
                 self.assertNotEqual(completed.returncode, 0, completed.stdout)
-                # The refused object is asked for once; the loop goes on to its other items, as an Ansible loop does, and the task then fails.
+                # The refused call is made once, and the task then fails.
                 [refused] = [call for call in calls if call["failed"]]
-                key = (refused["definition"]["kind"], refused["definition"]["metadata"]["name"])
-                self.assertEqual(sum(1 for call in calls if call.get("definition") and (call["definition"]["kind"], call["definition"]["metadata"]["name"]) == key), 1, calls)
+                self.assertEqual(sum(1 for call in calls if call.get("definition") == refused["definition"]), 1, calls)
 
 
 UNTIL = "{register} is not failed or {register} is not exadev.github_runner.k8s_api_transient"

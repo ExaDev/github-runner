@@ -1,5 +1,5 @@
 ---
-# Included once per github_runner_arc_orgs entry from main.yml, with `org` set to it. Resolves the installation id once per entry, keyed by its scope (an organisation, or one repository; see plugins/filter/arc.py's arc_scope), then installs each of the entry's scale-set profiles through install_scale_set_profile.yml.
+# Included once per github_runner_arc_orgs entry from main.yml, with `org` set to it. Resolves the installation id once per entry, keyed by its scope (an organisation, or one repository; see plugins/filter/arc.py's arc_scope), then installs all of the entry's scale-set profiles through install_scale_sets.yml.
 
 # The installation ID only goes into the App Secret, so it is not resolved when the role does not write that Secret.
 - name: Resolve the installation ID of {{ org | exadev.github_runner.arc_scope }}
@@ -12,12 +12,8 @@
     github_runner_arc_installation_id: "{{ (org.installation_id | default('') | string) or github_runner_arc_installation_ids[org | exadev.github_runner.arc_scope] }}"
   when: github_runner_arc_manage_secrets | bool
 
-- name: Install/upgrade each scale-set profile of {{ org | exadev.github_runner.arc_scope }}
-  ansible.builtin.include_tasks: install_scale_set_profile.yml
-  loop: "{{ github_runner_arc_local.profiles | selectattr('scope', 'equalto', org | exadev.github_runner.arc_scope) }}"
-  loop_control:
-    loop_var: profile
-    label: "{{ profile.label }}"
+- name: Install/upgrade the scale sets of {{ org | exadev.github_runner.arc_scope }}
+  ansible.builtin.include_tasks: install_scale_sets.yml
 
 - name: Trigger an immediate autoscaler reconcile after upgrading {{ org | exadev.github_runner.arc_scope }}
   # Every Helm upgrade above reverts maxRunners to its values file's floor; this shrinks that window to seconds instead of waiting for the autoscaler's next poll. Goes through the API server (kubectl exec) because the autoscaler is an unpinned in-cluster Deployment. Best-effort: the poll loop catches up regardless, including when the Deployment does not exist yet.
