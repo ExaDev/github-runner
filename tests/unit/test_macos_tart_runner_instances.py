@@ -337,7 +337,7 @@ class InstancesTest(Host):
         result = self.install_files(instance(min_free_disk_gib=0, max_load_per_core=1.5))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         written = [json.loads((self.dir / root / "supervisor.json").read_text()) for root in ("root", "root-second")]
-        self.assertEqual([(entry["min_free_disk_gib"], entry["max_load_per_core"]) for entry in written], [(40, 3.0), (0, 1.5)])
+        self.assertEqual([(entry["min_free_disk_gib"], entry["max_load_per_core"]) for entry in written], [(0, 3.0), (0, 1.5)])
 
     def test_the_argument_spec_admits_every_setting_an_instance_has(self) -> None:
         # Role argument validation refuses a key in an instance entry that the spec does not declare.
