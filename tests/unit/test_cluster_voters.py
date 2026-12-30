@@ -181,7 +181,7 @@ class ComposeOverrideTest(unittest.TestCase):
         self.assertNotIn("K3S_NODE_LABELS", (ROLE / "files" / "docker-compose.yml").read_text())
 
     def test_the_role_copies_it_to_the_node(self) -> None:
-        self.assertIn("docker-compose.node-labels.yml", [item["src"] for item in next(task for task in yaml.safe_load((ROLE / "tasks" / "main.yml").read_text()) if "loop" in task and any("docker-compose.yml" == entry.get("src") for entry in task["loop"]))["loop"]])
+        self.assertIn("docker-compose.node-labels.yml", [item["src"] for item in next(task for task in yaml.safe_load((ROLE / "tasks" / "project_files.yml").read_text()) if "loop" in task and any("docker-compose.yml" == entry.get("src") for entry in task["loop"]))["loop"]])
 
 
 def has_compose() -> bool:

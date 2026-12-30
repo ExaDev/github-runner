@@ -38,7 +38,7 @@ class DefaultsTest(unittest.TestCase):
 
     def test_the_overlay_is_one_of_the_files_the_role_writes(self) -> None:
         self.assertIn(OVERLAY_NAME, DEFAULTS["github_runner_cluster_compose_files_written"])
-        copy = next(task for task in yaml.safe_load((ROLE / "tasks" / "main.yml").read_text()) if "loop" in task and any(entry.get("src") == "docker-compose.yml" for entry in task["loop"]))
+        copy = next(task for task in yaml.safe_load((ROLE / "tasks" / "project_files.yml").read_text()) if "loop" in task and any(entry.get("src") == "docker-compose.yml" for entry in task["loop"]))
         self.assertIn(OVERLAY_NAME, [entry["src"] for entry in copy["loop"]])
 
     def test_the_docker_and_native_paths_both_run_the_check(self) -> None:

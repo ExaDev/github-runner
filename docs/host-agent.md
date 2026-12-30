@@ -5,7 +5,7 @@ The third step of applying the host half from inside the fleet ([#403](https://g
 ## Turning it on
 
 1. Set `github_runner_arc_host_state_enabled: true` and let a reconciler pass publish the state.
-2. Set `github_runner_cluster_host_agent: true` and run `site.yml` on the host. The run has a server's API create a token Secret `host-agent-<node name>-token` for the host's ServiceAccount, and places the agent, a copy of this release's cluster role, an `ansible-core` virtualenv (installed from PyPI) and the unit.
+2. Set `github_runner_cluster_host_agent: true` and run `site.yml` on the host. The run has a server's API create a token Secret `host-agent-<node name>-token` for the host's ServiceAccount, and places the agent, a copy of this release's cluster role, an `ansible-core` virtualenv (installed from PyPI) and the unit. The virtualenv needs a Python that the control node's `ansible-core` release supports: set `github_runner_cluster_host_agent_venv_python` where the Python Ansible runs on the host is older.
 
 Setting it back to `false` and running again stops the unit and removes its directory, credential included. The token Secret goes with the ServiceAccount, when the host leaves the inventory or publishing is turned off; to revoke it sooner, delete the Secret.
 
