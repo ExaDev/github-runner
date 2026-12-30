@@ -1,3 +1,23 @@
+## [3.37.0](https://github.com/ExaDev/github-runner/compare/v3.36.1...v3.37.0) (2026-12-30)
+
+### Features
+
+* **arc:** publish each host's desired state and secrets from the reconciler ([728ac75](https://github.com/ExaDev/github-runner/commit/728ac7508ed90646a098e6bedc3a0414d35b8675)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** add a report-only host agent ([928f4b0](https://github.com/ExaDev/github-runner/commit/928f4b09376c408102a1bdf5787d2ca516860385)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+
+### Bug Fixes
+
+* **arc:** keep the controller pod facts out of host state and require the standby keys ([5a88094](https://github.com/ExaDev/github-runner/commit/5a88094dd7d6ec41c9ba931e2fb8906818565c18))
+* **cluster:** include the host agent install only when the agent is on ([9961903](https://github.com/ExaDev/github-runner/commit/99619036e59147b04f0ecf1ee75e70f644d508d1))
+* **cluster:** keep the role tests in step with the extracted task files ([c82c48d](https://github.com/ExaDev/github-runner/commit/c82c48d45573b47df7d2fa7dd7476e6c2382a148))
+* **cluster:** list the writable-cgroup parts in the host agent path ([476a750](https://github.com/ExaDev/github-runner/commit/476a750c6495b2b4aec46948cf29414af5c64db9))
+* **cluster:** name 3.x's k3s CPU check among what the host agent skips ([a701c2c](https://github.com/ExaDev/github-runner/commit/a701c2c49e2e6a1e7d6a529e423bdf0162ac2de1))
+
+### Tests
+
+* **arc:** keep the host state test inventory in its written order ([337c963](https://github.com/ExaDev/github-runner/commit/337c963254fce7f7f104f305ef339d95bd49c3bf))
+* **cluster:** drop an ordering the role never promised ([2a34aea](https://github.com/ExaDev/github-runner/commit/2a34aeab28fa40adb87286c9caed4b2d98e207f8))
+
 ## [3.36.1](https://github.com/ExaDev/github-runner/compare/v3.36.0...v3.36.1) (2026-12-30)
 
 ### Bug Fixes
