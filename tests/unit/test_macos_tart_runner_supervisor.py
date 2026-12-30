@@ -205,12 +205,12 @@ class SupervisorTest(unittest.TestCase):
 
     def test_pressure_defers_registration_and_clone_until_headroom_recovers(self) -> None:
         self.supervisor.settings = dataclasses.replace(self.settings, min_free_disk_gib=40, max_load_per_core=3.0)
-        free_space = [mock.Mock(free=gib * 2**30) for gib in (39, 40, 40)]
+        free_space = [mock.Mock(free=gib * 2**30) for gib in (39, 40)]
         with (
             mock.patch.dict(os.environ, {"TART_HOME": str(self.dir)}),
             mock.patch.object(shutil, "disk_usage", side_effect=free_space) as usage,
             mock.patch.object(os, "cpu_count", return_value=12),
-            mock.patch.object(os, "getloadavg", side_effect=[(37, 0, 0), (36, 0, 0)]),
+            mock.patch.object(os, "getloadavg", side_effect=[(37, 0, 0), (36, 0, 0), (36, 0, 0)]),
         ):
             self.assertFalse(self.supervisor.cycle())
             self.assertFalse(self.supervisor.cycle())
@@ -218,6 +218,23 @@ class SupervisorTest(unittest.TestCase):
             self.assertEqual(self.calls(), [])
             self.assertTrue(self.supervisor.cycle())
             usage.assert_called_with(self.dir)
+
+    def test_declared_disk_is_summed_across_supervisors_sharing_a_tart_home(self) -> None:
+        settings = dataclasses.replace(self.settings, min_free_disk_gib=10)
+        first, second = (supervisor.Supervisor(settings, self.supervisor.tart, self.supervisor.github) for _ in range(2))
+        with mock.patch.dict(os.environ, {"TART_HOME": str(self.dir)}), mock.patch.object(shutil, "disk_usage", return_value=mock.Mock(free=15 * 2**30)):
+            self.assertTrue(first._claim("a"))
+            self.assertFalse(second._claim("b"))
+            first._release("a")
+            self.assertTrue(second._claim("b"))
+
+    def test_a_claim_whose_supervisor_has_gone_is_not_counted(self) -> None:
+        self.supervisor.settings = dataclasses.replace(self.settings, min_free_disk_gib=10)
+        (self.dir / "disk-claims").mkdir()
+        (self.dir / "disk-claims" / "dead").write_text("10")
+        with mock.patch.dict(os.environ, {"TART_HOME": str(self.dir)}), mock.patch.object(shutil, "disk_usage", return_value=mock.Mock(free=15 * 2**30)):
+            self.assertTrue(self.supervisor._claim("a"))
+        self.assertFalse((self.dir / "disk-claims" / "dead").exists())
 
     def test_idle_cpu_admission_replaces_the_load_limit(self) -> None:
         self.supervisor.settings = dataclasses.replace(self.settings, admission="idle_cpu", cpu=4, memory_mb=8192, max_load_per_core=3.0)

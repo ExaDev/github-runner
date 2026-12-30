@@ -17,6 +17,7 @@ Usage: supervisor.py --config <settings.json>
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import logging
 import math
@@ -33,7 +34,7 @@ import urllib.request
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Callable, TextIO
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from generate_app_jwt import build_jwt  # noqa: E402
@@ -345,15 +346,45 @@ class Supervisor:
         self._lock = threading.Lock()
         self._active: set[str] = set()
         self._doomed: set[str] = set()
+        self._disk_claims: dict[str, TextIO] = {}
+
+    def _reserve_disk(self, name: str) -> bool:
+        """Claim name's declared disk need; refuse when free space cannot cover it and every live claim in the Tart home.
+
+        A claim is a file its owner holds locked for as long as the VM's slot is active, so supervisors sharing a Tart home count each other's and a claim left by a dead process is discarded. A running VM's writes are already missing from free space, so its claim counts them twice and errs towards refusing.
+        """
+        need = self.settings.min_free_disk_gib
+        if not need:
+            return True
+        tart_home = Path(os.environ.get("TART_HOME", str(Path.home() / ".tart")))
+        claims = tart_home / "disk-claims"
+        claims.mkdir(exist_ok=True)
+        with (claims / ".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            declared = 0
+            for path in claims.iterdir():
+                if path.name == ".lock":
+                    continue
+                with path.open() as claim:
+                    try:
+                        fcntl.flock(claim, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        declared += int(claim.read())
+                    else:
+                        path.unlink(missing_ok=True)
+            free_gib = shutil.disk_usage(tart_home).free / 2**30
+            if free_gib < declared + need:
+                LOG.info("deferring new runner: %.1f GiB free, %d GiB declared by running VMs and %d GiB by this one", free_gib, declared, need)
+                return False
+            claim = (claims / name).open("w")
+            fcntl.flock(claim, fcntl.LOCK_EX)
+            claim.write(str(need))
+            claim.flush()
+            self._disk_claims[name] = claim
+        return True
 
     def _has_host_headroom(self) -> bool:
-        """Check the Tart storage volume and short-term host load before starting a job."""
-        if self.settings.min_free_disk_gib:
-            tart_home = Path(os.environ.get("TART_HOME", str(Path.home() / ".tart")))
-            free_gib = shutil.disk_usage(tart_home).free / 2**30
-            if free_gib < self.settings.min_free_disk_gib:
-                LOG.info("deferring new runner: %.1f GiB free, minimum %s GiB", free_gib, self.settings.min_free_disk_gib)
-                return False
+        """Check short-term host load before starting a job."""
         if self.settings.admission == "idle_cpu":
             return self._has_idle_headroom()
         if self.settings.max_load_per_core:
@@ -376,7 +407,7 @@ class Supervisor:
     def _claim(self, name: str) -> bool:
         """Take a free slot only when the host has headroom."""
         with self._lock:
-            if len(self._active) + len(self._doomed) >= self.settings.slots or not self._has_host_headroom():
+            if len(self._active) + len(self._doomed) >= self.settings.slots or not self._has_host_headroom() or not self._reserve_disk(name):
                 return False
             self._active.add(name)
             return True
@@ -384,6 +415,10 @@ class Supervisor:
     def _release(self, name: str) -> None:
         with self._lock:
             self._active.discard(name)
+            claim = self._disk_claims.pop(name, None)
+            if claim is not None:
+                Path(claim.name).unlink(missing_ok=True)
+                claim.close()
 
     def _delete(self, name: str) -> None:
         """Stop then delete name, which may be running."""
