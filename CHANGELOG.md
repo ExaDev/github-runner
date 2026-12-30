@@ -1,3 +1,10 @@
+## [4.20.2](https://github.com/ExaDev/github-runner/compare/v4.20.1...v4.20.2) (2026-12-30)
+
+### Bug Fixes
+
+* **cluster:** check the agent install before minting its token, and run it in tests ([a67d96f](https://github.com/ExaDev/github-runner/commit/a67d96fe6f015f96d97626a01899d31c5c5dfdaa))
+* **cluster:** run the host agent only from what root alone can change ([bb5458f](https://github.com/ExaDev/github-runner/commit/bb5458ff243837a49fda41ab2f13421e35b2acb1)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+
 ## [4.20.1](https://github.com/ExaDev/github-runner/compare/v4.20.0...v4.20.1) (2026-12-30)
 
 ### Bug Fixes
