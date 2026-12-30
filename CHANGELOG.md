@@ -1,3 +1,14 @@
+## [3.36.1](https://github.com/ExaDev/github-runner/compare/v3.36.0...v3.36.1) (2026-12-30)
+
+### Bug Fixes
+
+* **arc:** note a changed release without a handler-style condition ([a86192c](https://github.com/ExaDev/github-runner/commit/a86192cd7f1edb107dc585516aecb583353de9ca))
+
+### Performance Improvements
+
+* **arc:** remove switched-off features in one call per scale set ([9957b27](https://github.com/ExaDev/github-runner/commit/9957b275df461e0461c3f5ce0c8a4ca64397afa9)), closes [ExaDev/github-runner#434](https://github.com/ExaDev/github-runner/issues/434)
+* **arc:** run an autoscaler pass only when a release changed ([367feee](https://github.com/ExaDev/github-runner/commit/367feee89546749987aadddcaed98fde59683434)), closes [ExaDev/github-runner#434](https://github.com/ExaDev/github-runner/issues/434)
+
 ## [3.36.0](https://github.com/ExaDev/github-runner/compare/v3.35.0...v3.36.0) (2026-12-29)
 
 ### Features
