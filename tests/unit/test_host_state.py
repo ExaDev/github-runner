@@ -296,6 +296,40 @@ class LifecycleTest(Published):
         self.assertEqual([call for call in calls if call["module"] == "k8s"], [])
 
 
+class ApplyAccessTest(Published):
+    """The access a host needs to apply: the regrade Lease, the Node list and each server's etcd check, for the hosts whose own settings turn apply on."""
+
+    NAME = "host-agent-apply"
+
+    def apply_objects(self, calls: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        kinds = ("ClusterRole", "ClusterRoleBinding", "Role", "RoleBinding")
+        return {kind: applied(calls, kind)[self.NAME] for kind in kinds if self.NAME in applied(calls, kind)}
+
+    def test_no_host_that_leaves_apply_off_gets_any(self) -> None:
+        _, calls = self.publish(inventory())
+        self.assertEqual(self.apply_objects(calls), {})
+
+    def test_the_hosts_that_turn_it_on_alone_are_bound(self) -> None:
+        hosts = {"controller": {}, "server-b": {}, "server-c": {}, "agent-a": {"github_runner_cluster_host_agent_apply": True}}
+        _, calls = self.publish(inventory(hosts))
+        objects = self.apply_objects(calls)
+        self.assertEqual(set(objects), {"ClusterRole", "ClusterRoleBinding", "Role", "RoleBinding"})
+        subjects = [{"kind": "ServiceAccount", "name": "host-agent-agent-a", "namespace": NAMESPACE}]
+        self.assertEqual(objects["ClusterRoleBinding"]["subjects"], subjects)
+        self.assertEqual(objects["RoleBinding"]["subjects"], subjects)
+        self.assertEqual(objects["ClusterRole"]["rules"], [{"apiGroups": [""], "resources": ["nodes"], "verbs": ["list"]}, {"nonResourceURLs": ["/readyz/etcd"], "verbs": ["get"]}])
+        self.assertEqual(objects["Role"]["metadata"]["namespace"], "kube-system")
+        self.assertEqual(
+            objects["Role"]["rules"],
+            [{"apiGroups": ["coordination.k8s.io"], "resources": ["leases"], "resourceNames": ["fleet-regrade"], "verbs": ["get", "update"]}, {"apiGroups": ["coordination.k8s.io"], "resources": ["leases"], "verbs": ["create"]}],
+        )
+
+    def test_they_are_removed_once_no_host_applies(self) -> None:
+        info = {kind: [{"kind": kind, "metadata": {"name": self.NAME, "labels": {"app.kubernetes.io/name": self.NAME}}}] for kind in ("ClusterRole", "ClusterRoleBinding", "Role", "RoleBinding")}
+        _, calls = self.publish(inventory(), info=info)
+        self.assertEqual({kind for kind, name in removed(calls) if name == self.NAME}, set(info))
+
+
 class WiringTest(unittest.TestCase):
     def test_it_is_off_by_default(self) -> None:
         defaults = yaml.safe_load((ARC / "defaults" / "main.yml").read_text())

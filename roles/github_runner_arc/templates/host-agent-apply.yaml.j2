@@ -1,0 +1,31 @@
+{# The access the hosts that apply share (tasks/publish_host_state.yml), one object chosen by `kind`, bound to `subjects`: the regrade Lease, the Node list and each server's etcd check. RBAC cannot limit create by name, so it covers any Lease in that namespace. #}
+{% set metadata = {'name': 'host-agent-apply', 'labels': {'app.kubernetes.io/name': 'host-agent-apply', 'app.kubernetes.io/part-of': 'github-runner'}} %}
+{% if kind in ['Role', 'RoleBinding'] %}
+{% set _ = metadata.update({'namespace': lease_namespace}) %}
+{% endif %}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: {{ kind }}
+metadata: {{ metadata | to_json }}
+{% if kind == 'ClusterRole' %}
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["list"]
+  - nonResourceURLs: ["/readyz/etcd"]
+    verbs: ["get"]
+{% elif kind == 'Role' %}
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    resourceNames: {{ [lease_name] | to_json }}
+    verbs: ["get", "update"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["create"]
+{% else %}
+subjects: {{ subjects | to_json }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: {{ 'ClusterRole' if kind == 'ClusterRoleBinding' else 'Role' }}
+  name: host-agent-apply
+{% endif %}
