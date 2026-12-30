@@ -25,4 +25,6 @@
   environment: "{{ {'KUBECONFIG': github_runner_arc_kubeconfig_path} if github_runner_arc_kubeconfig_path | length > 0 else {} }}"
   changed_when: false
   failed_when: false
-  when: github_runner_arc_fleet.autoscaled | selectattr('scope', 'equalto', org | exadev.github_runner.arc_scope) | list | length > 0
+  when:
+    - github_runner_arc_fleet.autoscaled | selectattr('scope', 'equalto', org | exadev.github_runner.arc_scope) | list | length > 0
+    - org | exadev.github_runner.arc_scope in github_runner_arc_upgraded_scopes | default([])
