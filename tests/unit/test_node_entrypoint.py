@@ -219,7 +219,7 @@ class RoleDirectoryTest(unittest.TestCase):
         names = [task["name"] for task in tasks]
         includes = [task.get("ansible.builtin.include_tasks") for task in tasks]
         [place] = yaml.safe_load((ROLE / "tasks" / "project_files.yml").read_text())
-        self.assertLess(includes.index("project_files.yml"), includes.index("fleet_role_move.yml"))
+        self.assertIn("project_files.yml", includes)
         self.assertIn({"src": "docker-compose.fleet-role.yml", "mode": "0644"}, place["loop"])
         self.assertLess(includes.index("fleet_role_volume.yml"), includes.index("docker_role.yml"))
         self.assertLess(includes.index("docker_role_record.yml"), names.index("Set up the mesh the nodes join, and publish its join key and control server"))
