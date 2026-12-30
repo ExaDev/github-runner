@@ -1,3 +1,22 @@
+## [4.23.0](https://github.com/ExaDev/github-runner/compare/v4.22.0...v4.23.0) (2026-12-30)
+
+### Features
+
+* **cluster:** let the host agent recreate its node's container, one host at a time ([eeb89bb](https://github.com/ExaDev/github-runner/commit/eeb89bb16a35a131411bb2e5cd96e4223c12660e)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+
+### Bug Fixes
+
+* **cluster:** recheck before a recreate and free a node left cordoned ([53944b2](https://github.com/ExaDev/github-runner/commit/53944b247cfb54d4218bdf85b7e5a07ec683c478)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** say why a command on the node failed ([39c4dcd](https://github.com/ExaDev/github-runner/commit/39c4dcd9d975d523936fdb2e1e4dc7bcbc058430)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** wait out an API that is not up yet in the access check ([825c875](https://github.com/ExaDev/github-runner/commit/825c87587d8d2bc222a15907a2a62c395874dbfc)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** work out the Compose files a command can name after .env ([0ef29d4](https://github.com/ExaDev/github-runner/commit/0ef29d47a3d3b71af73c04f2d5e8f9687a08ac59)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+
+### Tests
+
+* **cluster:** check the host agent's access on a real k3s ([3cdc334](https://github.com/ExaDev/github-runner/commit/3cdc334563547eb3ab6289340d735546bd603f76)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** list the Leases when the heartbeat read is checked ([46dbcca](https://github.com/ExaDev/github-runner/commit/46dbcca8f4f53c4eef44c51a47cce0b2b2bab6eb)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** wait for the node Lease as the agent does ([69d36ea](https://github.com/ExaDev/github-runner/commit/69d36ea8cae00c1e2f1c2a724e030a0da0d121d5)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+
 ## [4.22.0](https://github.com/ExaDev/github-runner/compare/v4.21.0...v4.22.0) (2026-12-30)
 
 ### Features
