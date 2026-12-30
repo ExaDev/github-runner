@@ -56,3 +56,14 @@
 
 - name: Evaluate the node's .env
   ansible.builtin.include_tasks: env_file.yml
+
+- name: Keep this node's password across a recreation
+  ansible.builtin.include_tasks: node_password.yml
+
+- name: Report a container that Compose would recreate
+  ansible.builtin.include_tasks: restart_pending.yml
+
+- name: Recreate the node's container
+  # Only in the run the agent makes for it, once the node is cordoned and empty.
+  ansible.builtin.include_tasks: restart.yml
+  when: github_runner_cluster_host_agent_restarting | default(false) | bool
