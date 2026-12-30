@@ -97,6 +97,10 @@
 - name: Check the k3s token is set
   ansible.builtin.include_tasks: k3s_token.yml
 
+- name: Stop the installed host agent, so that it writes nothing while this run does
+  # Before the first file the run writes. tasks/host_agent.yml starts it again at the end, so a run that fails in between leaves it stopped.
+  ansible.builtin.include_tasks: host_agent_stop.yml
+
 - name: Set up the mesh the nodes join, and publish its join key and control server
   # Before anything is written, since the --vpn-auth value is built from the facts it publishes. See tasks/mesh/main.yml for the provider interface.
   ansible.builtin.include_tasks: mesh/main.yml
@@ -142,3 +146,6 @@
 
 - name: Run the role actuator's watcher on a host the role controller may switch, or remove it
   ansible.builtin.include_tasks: role_actuator.yml
+
+- name: Install the host agent, or remove it
+  ansible.builtin.include_tasks: host_agent.yml
