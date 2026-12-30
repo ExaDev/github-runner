@@ -60,7 +60,7 @@ argument_specs:
         default: 1
       github_runner_macos_tart_runner_min_free_disk_gib:
         type: int
-        default: "{{ 15 if github_runner_macos_tart_runner_guest_os == 'linux' else 40 }}"
+        default: 0
       github_runner_macos_tart_runner_max_load_per_core:
         type: float
         default: 3.0
