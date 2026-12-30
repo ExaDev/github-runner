@@ -1,0 +1,31 @@
+---
+# Renders what the reconciler publishes for one host that applies: its ServiceAccount, a token for it, and the access tasks/publish_host_state.yml binds, from the role's own template, to `rbac_output`, for tests/host_agent_access/run.sh.
+- name: Render the access of a host that applies
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    subjects: [{kind: ServiceAccount, name: host-agent-agent, namespace: github-runner-hosts}]
+    lease_namespace: kube-system
+    lease_name: fleet-regrade
+    account:
+      - {apiVersion: v1, kind: Namespace, metadata: {name: github-runner-hosts}}
+      - {apiVersion: v1, kind: ServiceAccount, metadata: {name: host-agent-agent, namespace: github-runner-hosts}}
+      - apiVersion: v1
+        kind: Secret
+        type: kubernetes.io/service-account-token
+        metadata: {name: host-agent-agent-token, namespace: github-runner-hosts, annotations: {kubernetes.io/service-account.name: host-agent-agent}}
+  tasks:
+    - name: Write the manifests
+      ansible.builtin.copy:
+        dest: "{{ rbac_output }}"
+        mode: "0600"
+        content: |
+          {% for object in account %}
+          ---
+          {{ object | to_json }}
+          {% endfor %}
+          {% for kind in ['ClusterRole', 'ClusterRoleBinding', 'Role', 'RoleBinding'] %}
+          ---
+          {{ lookup('ansible.builtin.template', playbook_dir ~ '/../../roles/github_runner_arc/templates/host-agent-apply.yaml.j2', template_vars={'kind': kind}) }}
+          {% endfor %}
