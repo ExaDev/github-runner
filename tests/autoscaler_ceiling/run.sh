@@ -149,7 +149,7 @@ kubectl create namespace "$other_namespace" >/dev/null
 kubectl create serviceaccount autoscaler -n "$platform_namespace" >/dev/null
 kubectl create configmap autoscaler-status -n "$platform_namespace" >/dev/null
 "$python" - "$repo_root" "$platform_namespace" "${pooled_namespaces[@]}" > "$work/rbac.yaml" <<'PY'
-import pathlib, sys
+import importlib.util, json, pathlib, sys
 import jinja2, yaml
 
 root, platform, pooled = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
@@ -157,12 +157,30 @@ tasks = yaml.safe_load((root / "roles/github_runner_arc/tasks/install_platform.y
 blocks = [task for task in tasks if task.get("name") == "Platform: autoscaler RBAC"]
 assert len(blocks) == 1, f"expected one autoscaler RBAC block in install_platform.yml, found {len(blocks)}"
 environment = jinja2.Environment(undefined=jinja2.StrictUndefined)
+# The Ansible filters the block's templates name, the collection's one loaded from its own source.
+plugin = importlib.util.spec_from_file_location("arc_filters", root / "plugins/filter/arc.py")
+arc = importlib.util.module_from_spec(plugin)
+plugin.loader.exec_module(arc)
+environment.filters.update({"from_json": json.loads, "to_json": json.dumps, "exadev.github_runner.arc_in_namespaces": arc.arc_in_namespaces})
+context = {
+    "github_runner_arc_platform_namespace": platform,
+    "github_runner_arc_fleet": {"profiles": [{"namespace": namespace} for namespace in pooled]},
+    "github_runner_arc_pending_namespaces": [],
+}
 documents = []
 for task in blocks[0]["block"]:
-    template = environment.from_string(yaml.safe_dump(task["kubernetes.core.k8s"]["definition"]))
+    if "kubernetes.core.k8s" not in task:
+        continue
+    definition = task["kubernetes.core.k8s"]["definition"]
+    # A definition given as one expression builds a list of objects from the task's variables.
+    if isinstance(definition, str):
+        variables = {name: environment.from_string(value).render(context) for name, value in task["vars"].items()}
+        documents.extend(environment.compile_expression(definition.strip()[2:-2])(**context, **variables))
+        continue
+    template = environment.from_string(yaml.safe_dump(definition))
     items = [{"namespace": namespace, "release": "grtest-runners", "label": namespace} for namespace in pooled] if "loop" in task else [None]
     for item in items:
-        documents.append(yaml.safe_load(template.render(github_runner_arc_platform_namespace=platform, item=item)))
+        documents.append(yaml.safe_load(template.render(context, item=item)))
 print(yaml.safe_dump_all(documents))
 PY
 kubectl apply -f "$work/rbac.yaml" >/dev/null
