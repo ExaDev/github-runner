@@ -28,7 +28,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 SCHEMA_VERSION = 1
 GROUP = "github_runner_cluster"
@@ -46,8 +46,7 @@ APPLIED_FILES = frozenset({"project_files.yml", "node_files.yml"})
 ETCD_LABEL = "node-role.kubernetes.io/etcd"
 # Written before an apply and removed after a successful one, so that a failed or killed apply of a desired state is never repeated.
 FAILURE_MARKER = "apply-failed.json"
-# Evaluated at import, on a host's Python that may predate union syntax.
-Send = Callable[[str, str, str, str, Optional[bytes]], tuple[int, bytes]]
+Send = Callable[[str, str, str, str, bytes | None], tuple[int, bytes]]
 # How long an apply waits for the cluster to read healthy again, and how often it looks, so that one unanswered read does not mark it failed.
 HEALTH_SETTLE_ATTEMPTS = 10
 HEALTH_SETTLE_INTERVAL_SECONDS = 30
