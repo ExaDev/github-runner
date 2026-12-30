@@ -103,10 +103,8 @@
 
     - name: "Node cache: install/upgrade the pruner"
       kubernetes.core.k8s:
-        definition: "{{ item }}"
-      loop: "{{ github_runner_arc_node_cache_pruner_resources }}"
-      loop_control:
-        label: "{{ item.kind }}/{{ item.metadata.name }}"
+        # Every manifest in one call: a call costs seconds, and there is a Role and RoleBinding for every scale set. In check mode a namespace this run creates ends the call at its first manifest, which is reported as a change.
+        definition: "{{ github_runner_arc_node_cache_pruner_resources }}"
       register: github_runner_arc_api_call
       changed_when: github_runner_arc_api_call is changed or github_runner_arc_api_call is exadev.github_runner.k8s_namespace_pending(github_runner_arc_created_namespaces, ansible_check_mode)
       failed_when: github_runner_arc_api_call is failed and github_runner_arc_api_call is not exadev.github_runner.k8s_namespace_pending(github_runner_arc_created_namespaces, ansible_check_mode)
