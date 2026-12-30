@@ -522,6 +522,40 @@ class RestartTest(ApplyTest):
         self.assertNotEqual(self.api.holder, "")
         self.assertTrue((self.directory / "cordoned").exists())
 
+    def test_a_lease_lost_or_a_peer_marked_during_the_wait_stops_the_recreate(self) -> None:
+        for name, happen in (("lease", lambda: self.api.lease["spec"].__setitem__("holderIdentity", "other")), ("peer", lambda: self.api.nodes[2]["metadata"].__setitem__("annotations", {agent.RESTART_ANNOTATION: "applying:abc"}))):
+            with self.subTest(name):
+                self.setUp()
+
+                def pods(happen: Any = happen) -> int:
+                    happen()
+                    return 0
+
+                self.shell.runner_pods = pods  # type: ignore[method-assign]
+                outcome = self.restart()
+                self.assertEqual(outcome["state"], "waiting", outcome)
+                self.assertEqual((self.shell.calls, self.starts), (["cordon", "uncordon"], 0))
+
+    def test_a_node_cordoned_by_an_agent_that_died_before_touching_it_is_freed(self) -> None:
+        (self.directory / "cordoned").write_text("cordoned")
+        self.marker().write_text("{}")
+        agent.tidy(self.directory, self.shell)
+        self.assertEqual(self.shell.calls, ["mark ", "uncordon"])
+        self.assertFalse(self.marker().exists() or (self.directory / "cordoned").exists())
+
+    def test_a_node_that_cannot_be_marked_failed_still_reports_why(self) -> None:
+        self.shell.beat = "2000-01-01T00:00:00.000000Z"
+        mark = self.shell.mark
+
+        def refuse(value: str) -> None:
+            if value.startswith("failed"):
+                raise OSError("no container")
+            mark(value)
+
+        self.shell.mark = refuse  # type: ignore[method-assign]
+        outcome = self.restart()
+        self.assertEqual((outcome["state"], outcome["reasons"]), ("failed", ["the node did not come back healthy"]))
+
     def setUp_again(self) -> None:
         self.api.lease = None
         self.marker().unlink(missing_ok=True)
