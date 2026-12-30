@@ -1,3 +1,9 @@
+## [4.26.3](https://github.com/ExaDev/github-runner/compare/v4.26.2...v4.26.3) (2026-12-30)
+
+### Documentation
+
+* **arc:** name the files that now install scale sets ([79b7632](https://github.com/ExaDev/github-runner/commit/79b7632770dbb35a24bd0cfbb613f2474a3c646b))
+
 ## [4.26.2](https://github.com/ExaDev/github-runner/compare/v4.26.1...v4.26.2) (2026-12-30)
 
 ### Tests
