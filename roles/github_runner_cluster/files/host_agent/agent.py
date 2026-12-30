@@ -81,7 +81,6 @@ NOT_EVALUATED_FILES = {
     "colima_storage.yml": "a Colima node's storage bound, which .env keeps from the last run of site.yml",
     "compose_files.yml": "the Compose file names",
     "instance_check.yml": "clashes with other Compose projects",
-    "compose_files_in_use.yml": "the Compose files a command can name",
     "fleet_role_move.yml": "the move of the role directory into its volume",
     "docker_role_record.yml": "the recorded role",
     "mesh/main.yml": "the mesh and its join key",
@@ -588,6 +587,14 @@ class NodeShell:
         self._kubectl("annotate", "node", self.configuration["node_name"], f"{RESTART_ANNOTATION}={value}" if value else f"{RESTART_ANNOTATION}-", "--overwrite")
 
 
+def running_container(configuration: Mapping[str, Any]) -> str:
+    """Return the node container that runs, which follows the role the host records rather than the inventory's."""
+    for container in configuration["node_containers"]:
+        if NodeShell(configuration, container)._docker("ps", "--quiet", "--filter", f"name=^/{container}$"):
+            return str(container)
+    raise AgentError("no node container runs on this host")
+
+
 def restart_enabled(configuration: Mapping[str, Any], document: Mapping[str, Any]) -> bool:
     """Whether to recreate the node's container too: apply_enabled, and both the install and the published state set the restart setting."""
     return apply_enabled(configuration, document) and configuration.get("restart") is True and document["variables"].get(RESTART_SETTING) is True
@@ -637,18 +644,20 @@ def _until(ready: Callable[[], bool], seconds: int, wait: Callable[[float], None
     return False
 
 
-def recreate(configuration: Mapping[str, Any], cluster: Cluster, shell: NodeShell, directory: Path, digest: str, start: Callable[[], tuple[list[dict[str, Any]], int]], wait: Callable[[float], None]) -> tuple[str, list[str], bool]:
+def recreate(configuration: Mapping[str, Any], cluster: Cluster, shell: NodeShell, directory: Path, digest: str, start: Callable[[], tuple[list[dict[str, Any]], int]], wait: Callable[[float], None], recheck: Callable[[], list[str]]) -> tuple[str, list[str], bool]:
     """Recreate this node's container: cordon, wait for its runner pods, mark, start, wait until it is back. Return the outcome's state, its reasons and whether the node was touched, from which point the Lease must not be given back on failure."""
     marker = directory / CORDON_MARKER
-    marker.touch()
+    marker.write_text("cordoned")
     touched = False
     try:
         shell.cordon(True)
         if not _until(lambda: shell.runner_pods() == 0, int(configuration["runner_wait_seconds"]), wait):
             return "waiting", ["runner pods are still running on this node"], False
-        unhealthy = cluster.unhealthy()
-        if unhealthy:
-            return "waiting", unhealthy, False
+        # The wait can be long: take the Lease again and look again at everything that allowed this.
+        refusals = recheck() or cluster.unhealthy()
+        if refusals:
+            return "waiting", refusals, False
+        marker.write_text("touched")
         shell.mark(f"applying:{digest[:12]}")
         touched = True
         records, returncode = start()
@@ -669,12 +678,22 @@ def recreate(configuration: Mapping[str, Any], cluster: Cluster, shell: NodeShel
             marker.unlink()
 
 
+def _touched(directory: Path) -> bool:
+    """Whether this agent's cordon covers a container it went on to recreate."""
+    marker = directory / CORDON_MARKER
+    return marker.exists() and marker.read_text() == "touched"
+
+
 def tidy(directory: Path, shell: NodeShell) -> None:
-    """Lift a cordon and mark this agent left, once no failed apply holds them: a run of site.yml has converged the host, or the agent stopped before touching it."""
-    if (directory / CORDON_MARKER).exists() and not (directory / FAILURE_MARKER).exists():
-        shell.mark("")
-        shell.cordon(False)
-        (directory / CORDON_MARKER).unlink()
+    """Lift a cordon and mark this agent left. One whose container was never touched is lifted at once, and the apply it interrupted is tried again; one that was touched stays while its failed apply does, until a run of site.yml has converged the host."""
+    marker = directory / CORDON_MARKER
+    if not marker.exists() or (_touched(directory) and (directory / FAILURE_MARKER).exists()):
+        return
+    shell.mark("")
+    shell.cordon(False)
+    if not _touched(directory):
+        (directory / FAILURE_MARKER).unlink(missing_ok=True)
+    marker.unlink()
 
 
 def _outcome(state: str, reasons: Sequence[str] = ()) -> dict[str, Any]:
@@ -703,7 +722,8 @@ def apply(document: Mapping[str, Any], report: Mapping[str, Any], records: Seque
     holder = f"host-agent/{document['node_name']}/{secrets.token_hex(10)}"
     seconds = LEASE_SECONDS
     if restart is not None:
-        seconds += int(restart[0]["runner_wait_seconds"]) + int(restart[0]["ready_seconds"])
+        # Every phase a recreate adds: the wait for runner pods, the run that starts the container and the wait for it to be back.
+        seconds += int(restart[0]["runner_wait_seconds"]) + RUN_TIMEOUT_SECONDS + int(restart[0]["ready_seconds"])
     refusal = cluster.claim(holder, seconds)
     if refusal:
         return _outcome("waiting", [refusal])
@@ -743,17 +763,25 @@ def apply(document: Mapping[str, Any], report: Mapping[str, Any], records: Seque
             state, reasons, touched = "waiting", refusals, False
         else:
             try:
-                state, reasons, touched = recreate(configuration, cluster, shell, directory, digest, start, wait)
+                def recheck(cluster: Cluster = cluster) -> list[str]:
+                    refusal = cluster.claim(holder, seconds)
+                    return [refusal] if refusal else restart_refusals(document, configuration, cluster, directory)
+
+                state, reasons, touched = recreate(configuration, cluster, shell, directory, digest, start, wait, recheck)
             except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
-                state, reasons, touched = "failed", [f"the recreate did not complete ({type(error).__name__})"], (directory / CORDON_MARKER).exists()
+                state, reasons, touched = "failed", [f"the recreate did not complete ({type(error).__name__})"], _touched(directory)
             except Terminated:
                 # The cordon marker survives only once the container was touched.
-                if not (directory / CORDON_MARKER).exists():
+                if not _touched(directory):
                     cluster.release(holder)
                 raise
         if state == "failed":
             if touched:
-                shell.mark(f"failed:{digest[:12]}")
+                try:
+                    shell.mark(f"failed:{digest[:12]}")
+                except (OSError, subprocess.TimeoutExpired):
+                    # The container that did not come back is the way to the Node; the applying mark stands and stops other hosts.
+                    pass
             return _outcome("failed", reasons)
     marker.unlink()
     cluster.release(holder)
@@ -811,8 +839,7 @@ def main() -> int:
             cluster = Cluster(document, configuration, credential)
             restart = None
             if restart_enabled(configuration, document):
-                container = configuration["node_containers"][0 if document["node"]["inventory_role"] == "server" else 1]
-                shell = NodeShell(configuration, container)
+                shell = NodeShell(configuration, running_container(configuration))
                 tidy(directory, shell)
                 restart = (configuration, shell, lambda: run_play(document, configuration, check=False, secrets=env_secrets, restart=True))
             report["apply"] = apply(document, report, records, directory, cluster, lambda published: run_play(published, configuration, check=False, secrets=env_secrets), env_secrets=env_secrets, restart=restart)
