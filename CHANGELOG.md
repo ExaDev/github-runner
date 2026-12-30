@@ -1,3 +1,9 @@
+## [4.24.1](https://github.com/ExaDev/github-runner/compare/v4.24.0...v4.24.1) (2026-12-30)
+
+### Bug Fixes
+
+* **cluster:** keep a host agent update within its major version ([92af2d2](https://github.com/ExaDev/github-runner/commit/92af2d2beaeb34be9a4d0aa830a9423bfbf76194)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+
 ## [4.24.0](https://github.com/ExaDev/github-runner/compare/v4.23.0...v4.24.0) (2026-12-30)
 
 ### Features
