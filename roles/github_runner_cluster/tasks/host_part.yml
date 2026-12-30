@@ -41,10 +41,6 @@
 - name: Compare the Compose files and k3s build context with what the host has
   ansible.builtin.include_tasks: project_files.yml
 
-- name: Work out which Compose files a Compose command can name
-  # Under --check the placement above writes nothing, so a missing file must be left out of the commands below.
-  ansible.builtin.include_tasks: compose_files_in_use.yml
-
 - name: Compare the entrypoint in the node-files volume
   ansible.builtin.include_tasks: node_files.yml
 
@@ -63,6 +59,10 @@
 
 - name: Keep this node's password across a recreation
   ansible.builtin.include_tasks: node_password.yml
+
+- name: Work out which Compose files a Compose command can name
+  # Under --check the placement above writes nothing, so a missing file must be left out of the commands below. After .env is evaluated, since the list depends on the link's medium and the storage bound it keeps.
+  ansible.builtin.include_tasks: compose_files_in_use.yml
 
 - name: Report a container that Compose would recreate
   ansible.builtin.include_tasks: restart_pending.yml
