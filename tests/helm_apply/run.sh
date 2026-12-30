@@ -72,9 +72,9 @@ def walk(tasks):
 
 main = list(walk(yaml.safe_load((root / "roles/github_runner_arc/tasks/main.yml").read_text())))
 version = [task for task in main if task.get("register") == "github_runner_arc_helm_version" or "github_runner_arc_helm_server_side" in task.get("ansible.builtin.set_fact", {})]
-helm = [task for task in walk(yaml.safe_load((root / "roles/github_runner_arc/tasks/install_scale_set_profile.yml").read_text())) if "kubernetes.core.helm" in task]
+helm = [task for task in walk(yaml.safe_load((root / "roles/github_runner_arc/tasks/install_scale_sets.yml").read_text())) if "kubernetes.core.helm" in task]
 assert len(version) == 2, f"expected the version read and the fact in main.yml, found {len(version)}"
-assert len(helm) == 1, f"expected one helm task in install_scale_set_profile.yml, found {len(helm)}"
+assert len(helm) == 1, f"expected one helm task in install_scale_sets.yml, found {len(helm)}"
 out.write_text(yaml.safe_dump(version + helm, sort_keys=False))
 PY
 

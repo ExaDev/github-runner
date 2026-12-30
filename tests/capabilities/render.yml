@@ -8,15 +8,17 @@
       ansible.builtin.include_role:
         name: exadev.github_runner.github_runner_arc
         tasks_from: render_scale_set_values
+      vars:
+        github_runner_arc_render_profiles: ["{{ profile }}"]
 
     - name: Write the values and the job-started hook data
       ansible.builtin.copy:
         content: >-
           {{
-            {'values': github_runner_arc_scale_set_values, 'job_started': github_runner_arc_job_started_data,
-             'registry_cache_wired': github_runner_arc_registry_cache_wired | bool,
-             'registry_cache_configmap': github_runner_arc_registry_cache_data,
-             'configmaps': github_runner_arc_scale_set_configmaps}
+            {'values': github_runner_arc_rendered[profile.label]['values'], 'job_started': github_runner_arc_rendered[profile.label]['job_started'],
+             'registry_cache_wired': github_runner_arc_rendered[profile.label]['registry_cache_wired'],
+             'registry_cache_configmap': github_runner_arc_rendered[profile.label]['registry_cache_data'],
+             'configmaps': github_runner_arc_rendered[profile.label]['configmaps']}
             | to_nice_json
           }}
         dest: "{{ render_output }}"

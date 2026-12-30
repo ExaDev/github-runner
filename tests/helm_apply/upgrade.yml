@@ -8,11 +8,10 @@
     # Any non-empty list: the version read runs only when the role installs at least one org.
     github_runner_arc_orgs: [{name: example}]
     github_runner_arc_scaleset_chart_version: "{{ chart_version }}"
-    profile:
-      release: "{{ release }}"
-      namespace: "{{ namespace }}"
-      label: "{{ release }}"
-    github_runner_arc_scale_set_values: "{{ scale_set_values }}"
+    org: {name: example}
+    github_runner_arc_org_profiles:
+      - {release: "{{ release }}", namespace: "{{ namespace }}", label: "{{ release }}"}
+    github_runner_arc_rendered: "{{ {release: {'values': scale_set_values}} }}"
     github_runner_arc_scale_set_set_values: []
     # The helm task retries a transient API failure; the test cluster is up throughout, so one retry with no wait stands in for the role's settings.
     github_runner_arc_api_retries: 1

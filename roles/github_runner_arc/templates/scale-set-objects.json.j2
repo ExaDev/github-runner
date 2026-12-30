@@ -1,0 +1,42 @@
+{#- Every object the scale sets of one org's profiles (github_runner_arc_org_profiles) hold besides their namespaces, Secrets and releases, as {"present": [...], "absent": [...]}, so that tasks/install_scale_sets.yml applies each list in one call. Per profile: the ConfigMaps its runner pods mount (present with data, absent without), the pull Secret renewal (templates/pull-secret-renewal.yaml.j2), the runner reaper (templates/runner-reaper.yaml.j2) and the job peak Role and RoleBinding, each present while its setting is on and absent, in reverse order where one depends on another, while it is off. Needs github_runner_arc_rendered (render_scale_set_values.yml). -#}
+{%- set out = namespace(present=[], absent=[]) -%}
+{%- set renewal_wanted = github_runner_arc_manage_image_pull_secret | bool and github_runner_arc_image_pull_secret_source == 'app' -%}
+{%- set reaper_scripts = {'reap-runners.sh': lookup('ansible.builtin.file', 'reap-runners.sh'), 'github-app-token.sh': lookup('ansible.builtin.file', 'github-app-token.sh')} -%}
+{%- for profile in github_runner_arc_org_profiles -%}
+  {%- set renewal = lookup('ansible.builtin.template', 'pull-secret-renewal.yaml.j2', template_vars={'profile': profile, 'org': org}) | from_yaml_all | list -%}
+  {%- if renewal_wanted -%}
+    {%- set out.present = out.present + renewal -%}
+  {%- else -%}
+    {#- Deleted in the reverse order, so the CronJob goes before the permissions it runs with. -#}
+    {%- set out.absent = out.absent + (renewal | reverse | list) -%}
+  {%- endif -%}
+  {%- set reaper = lookup('ansible.builtin.template', 'runner-reaper.yaml.j2', template_vars={'profile': profile, 'org': org, 'github_runner_arc_runner_reaper_scripts': reaper_scripts}) | from_yaml_all | list -%}
+  {%- if github_runner_arc_runner_reaper_enabled | bool -%}
+    {%- set out.present = out.present + reaper -%}
+  {%- else -%}
+    {#- Deleted in the reverse order, so the CronJob goes before the script and permissions it runs with. -#}
+    {%- set out.absent = out.absent + (reaper | reverse | list) -%}
+  {%- endif -%}
+  {%- for configmap in github_runner_arc_rendered[profile.label]['configmaps'] -%}
+    {%- set object = {'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {'name': configmap['name'], 'namespace': profile.namespace}} -%}
+    {%- if configmap['data'] | length > 0 -%}
+      {%- set out.present = out.present + [object | combine({'data': configmap['data']})] -%}
+    {%- else -%}
+      {%- set out.absent = out.absent + [object] -%}
+    {%- endif -%}
+  {%- endfor -%}
+  {#- Lets the runner pods record each job's peak memory: the runner image's job-completed hook (runner-hooks/job-completed.sh) posts a Kubernetes Event from inside the pod, using the pod's own service account token. The chart's service account for runner pods holds no permission at all, so this grants it the one it needs and nothing else: create on events, in its own namespace only. It cannot read or change any object, and a job's code, which runs in the same container and can read the same token, can do no more than post events there. The autoscaler collects the Events (scripts/autoscaler.sh, record_measured_peaks) and keeps the maximum per job, so a forged low figure lowers nothing. -#}
+  {%- set peak = [
+    {'apiVersion': 'rbac.authorization.k8s.io/v1', 'kind': 'Role', 'metadata': {'name': 'github-runner-job-peak-writer', 'namespace': profile.namespace},
+     'rules': [{'apiGroups': [''], 'resources': ['events'], 'verbs': ['create']}]},
+    {'apiVersion': 'rbac.authorization.k8s.io/v1', 'kind': 'RoleBinding', 'metadata': {'name': 'github-runner-job-peak-writer', 'namespace': profile.namespace},
+     'subjects': [{'kind': 'ServiceAccount', 'name': profile.release ~ '-gha-rs-no-permission', 'namespace': profile.namespace}],
+     'roleRef': {'kind': 'Role', 'name': 'github-runner-job-peak-writer', 'apiGroup': 'rbac.authorization.k8s.io'}}
+  ] -%}
+  {%- if github_runner_arc_record_job_peaks | bool -%}
+    {%- set out.present = out.present + peak -%}
+  {%- else -%}
+    {%- set out.absent = out.absent + peak -%}
+  {%- endif -%}
+{%- endfor -%}
+{{ {'present': out.present, 'absent': out.absent} | to_json }}

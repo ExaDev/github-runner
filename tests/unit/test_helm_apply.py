@@ -103,7 +103,7 @@ class HelmTasksTest(unittest.TestCase):
     def test_the_role_installs_helm_releases(self) -> None:
         names = [name for name, _, _ in helm_tasks()]
         self.assertTrue(any("install_controller.yml" in name for name in names), names)
-        self.assertTrue(any("install_scale_set_profile.yml" in name for name in names), names)
+        self.assertTrue(any("install_scale_sets.yml" in name for name in names), names)
 
     def test_every_helm_release_forces_conflicts_on_helm_4(self) -> None:
         for name, _, args in helm_tasks():

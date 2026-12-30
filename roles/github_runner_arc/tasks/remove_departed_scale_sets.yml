@@ -2,7 +2,7 @@
 # Removes each scale set whose profile has left the inventory: its Helm release, then its namespace. Included by main.yml after every profile is installed, so a profile that moved to another namespace (a repository's runners moving to the organisation's, say) is serving there before the old one goes.
 #
 # What counts as departed is decided by plugins/filter/arc.py (arc_departed_scale_sets, arc_scale_set_removals), whose invariants these tasks rely on:
-# - Only a namespace carrying the role's whole marker (vars/main.yml, applied by install_scale_set_profile.yml on every run) is considered, and only when no profile of the cluster, from any host, maps to it. A namespace that was never marked is never touched.
+# - Only a namespace carrying the role's whole marker (vars/main.yml, applied by install_scale_sets.yml on every run) is considered, and only when no profile of the cluster, from any host, maps to it. A namespace that was never marked is never touched.
 # - Kubernetes' own namespaces and the controller's, platform's and registry cache's are never removed, even marked.
 # - A namespace holding any Helm release but the one its marker records, or that release from another chart than the scale-set chart, is refused whole: the controller's release, and any release the role did not install, are never removed.
 # - A scale set with an unfinished ephemeral runner is refused, unless github_runner_arc_drain_departed_scale_sets drains it (scales it to no runners) for a later run to remove.
