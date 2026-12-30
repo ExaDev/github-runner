@@ -37,7 +37,9 @@ A run that finds something to write:
 3. writes the files;
 4. checks the same again and gives the Lease back.
 
-A failed or interrupted apply, or an unhealthy check after it, leaves the Lease to expire and `apply-failed.json` in the agent's directory. That desired state is not applied again; a changed state or a run of `site.yml` clears the way.
+A run of `site.yml` stops the agent before it writes anything an apply writes, and starts it again at the end, so a run that fails in between leaves it stopped. An agent stopped mid-apply gives the Lease back.
+
+A failed or interrupted apply, or a cluster that stays unhealthy for five minutes after it, leaves the Lease to expire and `apply-failed.json` in the agent's directory. That desired state is not applied again; a changed state or a run of `site.yml` clears the way.
 
 The agent refuses, without touching the Lease, a host where:
 
@@ -52,6 +54,8 @@ The agent refuses, without touching the Lease, a host where:
 | the host is voter-eligible with the role controller on, and Compose files would change | the role actuator runs Compose with them |
 
 Native nodes are not evaluated, so never applied. The result is under `apply` in `status.json`: `applied`, `nothing_to_apply`, `waiting` (Lease or health), `refused`, `failed` or `held_after_failure`, with its reasons.
+
+The files an apply writes are those of the release the agent holds, and state from another release is refused. So apply mode restores files that have drifted from that release, and writes or removes the writable-cgroup containerd template when the setting changes. It does not roll out a release, change `.env` or restart anything.
 
 ## What a run does
 

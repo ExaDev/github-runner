@@ -1,0 +1,21 @@
+---
+# Stops the host agent an earlier run installed, for the length of this run: an apply would otherwise put back the files of the release it holds between this run writing the new ones and Compose reading them. Under --check nothing is written, so it is left running.
+
+- name: Read whether the host agent is installed
+  ansible.builtin.stat:
+    path: "{{ github_runner_cluster_host_agent_dir }}"
+  register: github_runner_cluster_host_agent_present
+
+- name: Stop the host agent, and any run of it
+  become: true
+  ansible.builtin.command:
+    argv: >-
+      {{ ['launchctl', 'bootout', 'system/' ~ github_runner_cluster_host_agent_service] if ansible_facts['system'] == 'Darwin'
+         else ['systemctl', 'stop', github_runner_cluster_host_agent_service ~ '.timer', github_runner_cluster_host_agent_service ~ '.service'] }}
+  register: github_runner_cluster_host_agent_paused
+  changed_when: github_runner_cluster_host_agent_paused.rc == 0
+  # A unit that is not loaded has nothing to stop.
+  failed_when: false
+  when:
+    - github_runner_cluster_host_agent_present.stat.exists
+    - not ansible_check_mode

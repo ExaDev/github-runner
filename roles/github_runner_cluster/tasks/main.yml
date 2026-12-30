@@ -144,6 +144,10 @@
   loop_control:
     label: "{{ item.path }}"
 
+- name: Stop the installed host agent, so that it writes nothing while this run does
+  # Before the first file an apply also writes. tasks/host_agent.yml starts it again at the end, so a run that fails in between leaves it stopped.
+  ansible.builtin.include_tasks: host_agent_stop.yml
+
 - name: Move that role directory into the fleet-role volume
   # Before the role is recorded, which it is only when none is. See tasks/fleet_role_move.yml.
   ansible.builtin.include_tasks: fleet_role_move.yml

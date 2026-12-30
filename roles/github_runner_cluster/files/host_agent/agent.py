@@ -22,12 +22,13 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 SCHEMA_VERSION = 1
 GROUP = "github_runner_cluster"
@@ -45,7 +46,11 @@ APPLIED_FILES = frozenset({"project_files.yml", "node_files.yml"})
 ETCD_LABEL = "node-role.kubernetes.io/etcd"
 # Written before an apply and removed after a successful one, so that a failed or killed apply of a desired state is never repeated.
 FAILURE_MARKER = "apply-failed.json"
-Send = Callable[[str, str, str, str, bytes | None], tuple[int, bytes]]
+# Evaluated at import, on a host's Python that may predate union syntax.
+Send = Callable[[str, str, str, str, Optional[bytes]], tuple[int, bytes]]
+# How long an apply waits for the cluster to read healthy again, and how often it looks, so that one unanswered read does not mark it failed.
+HEALTH_SETTLE_ATTEMPTS = 10
+HEALTH_SETTLE_INTERVAL_SECONDS = 30
 # The parts of the role (tasks/main.yml) this agent does not evaluate, so that "nothing would change" is never read as "converged".
 NOT_EVALUATED_FILES = {
     "native/main.yml": "native nodes",
@@ -79,6 +84,7 @@ NOT_EVALUATED_FILES = {
     "regrade_service.yml": "the regrade service's container, and its removal",
     "role_actuator.yml": "the role actuator",
     "host_agent.yml": "this agent's own install",
+    "host_agent_stop.yml": "stopping this agent for the length of a run",
     "host_share_retire.yml": "files earlier releases left in the project directory",
     "end_checks.yml": "the end checks",
     "wait_for_api.yml": "the cluster's API",
@@ -88,6 +94,10 @@ NOT_EVALUATED_FILES = {
     "cgroup_writable.yml": "the writable-cgroup RuntimeClass and Node label",
 }
 NOT_EVALUATED = [*NOT_EVALUATED_FILES.values(), "the node's .env, which needs facts from the parts above"]
+
+
+class Terminated(BaseException):
+    """The agent was told to stop, as a run of site.yml does before it writes what an apply writes."""
 
 
 class AgentError(Exception):
@@ -500,7 +510,7 @@ class Cluster:
         for name in sorted(voters):
             if name not in addresses:
                 reasons.append(f"the published state gives no address for the voter {name}")
-            elif not self._etcd_healthy(addresses[name]):
+            elif not self._etcd_healthy("127.0.0.1" if name == document["node_name"] else addresses[name]):
                 reasons.append(f"etcd on {name} is not healthy")
         return reasons
 
@@ -509,10 +519,10 @@ def _outcome(state: str, reasons: Sequence[str] = ()) -> dict[str, Any]:
     return {"state": state, "reasons": list(reasons)}
 
 
-def apply(document: Mapping[str, Any], report: Mapping[str, Any], records: Sequence[Mapping[str, Any]], directory: Path, cluster: Cluster, run: Callable[[Mapping[str, Any]], tuple[list[dict[str, Any]], int]]) -> dict[str, Any]:
+def apply(document: Mapping[str, Any], report: Mapping[str, Any], records: Sequence[Mapping[str, Any]], directory: Path, cluster: Cluster, run: Callable[[Mapping[str, Any]], tuple[list[dict[str, Any]], int]], wait: Callable[[float], None] = time.sleep) -> dict[str, Any]:
     """Apply the per-host part that report and records, a check run's, say would change, and return the outcome.
 
-    One host applies at a time: the fleet-regrade Lease is held for the run, and the cluster must be healthy before and after. A refusal or an unhealthy cluster before the apply writes nothing and is tried again at the next run. Once the apply starts, a failure leaves the Lease to expire and FAILURE_MARKER in directory, and that desired state is not applied again.
+    One host applies at a time: the fleet-regrade Lease is held for the run, and the cluster must be healthy before and after. A refusal or an unhealthy cluster before the apply writes nothing and is tried again at the next run. Once the apply starts, a failure leaves the Lease to expire and FAILURE_MARKER in directory, and that desired state is not applied again. An agent told to stop gives the Lease back, since the run stopping it needs it, and keeps the marker.
     """
     if report["result"] not in ("would_change", "no_change_in_evaluated_parts"):
         return _outcome("refused", [f"the check run's result is {report['result']}"])
@@ -544,7 +554,17 @@ def apply(document: Mapping[str, Any], report: Mapping[str, Any], records: Seque
     try:
         applied, returncode = run(document)
         outcome = summarise(document, applied, returncode)
-        reasons = [f"failed: {name}" for name in outcome["failed"]] or cluster.unhealthy()
+        reasons = [f"failed: {name}" for name in outcome["failed"]]
+        if not reasons:
+            reasons = cluster.unhealthy()
+            for _ in range(HEALTH_SETTLE_ATTEMPTS):
+                if not reasons:
+                    break
+                wait(HEALTH_SETTLE_INTERVAL_SECONDS)
+                reasons = cluster.unhealthy()
+    except Terminated:
+        cluster.release(holder)
+        raise
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
         reasons = [f"the apply did not complete ({type(error).__name__})"]
     if reasons:
@@ -579,9 +599,15 @@ def write_status(directory: Path, report: Mapping[str, Any]) -> None:
     staged.replace(directory / "status.json")
 
 
+def _terminate(signum: int, frame: object) -> None:
+    raise Terminated
+
+
 def main() -> int:
     if sys.argv[1:2] == ["check-trust"]:
         return check_trust(sys.argv[2:])
+    # Raised through run_play, which kills the run's process group, so that nothing goes on writing after the agent has gone.
+    signal.signal(signal.SIGTERM, _terminate)
     directory = Path(__file__).resolve().parent
     # Before anything is read: nothing here, the credential included, is used unless only root could have put it there. The interpreter's own directory is inside this one as installed, and is checked wherever it is.
     refuse_untrusted(trees=[str(directory), sys.base_prefix], paths=[sys.executable])
