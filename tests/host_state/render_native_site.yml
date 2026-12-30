@@ -1,0 +1,32 @@
+---
+# Writes a native agent's files as site.yml does (tasks/native/config.yml with the facts tasks/native/role.yml sets for an agent), for tests/unit/test_host_agent_native.py.
+- name: Write a native agent's files as a run of the role does
+  hosts: "{{ parity_host | default('github_runner_cluster') }}"
+  connection: local
+  gather_facts: true
+  tasks:
+    - name: Work out the topology
+      ansible.builtin.include_role:
+        name: exadev.github_runner.github_runner_cluster
+        tasks_from: topology.yml
+        public: true
+
+    - name: Publish the mesh's join key and control server
+      ansible.builtin.include_role:
+        name: exadev.github_runner.github_runner_cluster
+        tasks_from: mesh/tailscale.yml
+        public: true
+
+    - name: Take what the role works out for an agent
+      ansible.builtin.set_fact:
+        github_runner_cluster_native_current_role: agent
+        github_runner_cluster_native_role: agent
+        github_runner_cluster_native_stage_server: false
+        github_runner_cluster_native_cluster_init: false
+        github_runner_cluster_native_binary: {changed: false}
+        github_runner_cluster_mesh_vpn_auth: "name=tailscale,joinKey={{ github_runner_cluster_tailscale_join_key }}"
+
+    - name: Write the files
+      ansible.builtin.include_role:
+        name: exadev.github_runner.github_runner_cluster
+        tasks_from: native/config.yml

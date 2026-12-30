@@ -1,0 +1,5 @@
+---
+- name: Report a restart the agent's unit still waits for
+  ansible.builtin.debug:
+    msg: The k3s agent has not restarted on its files.
+  changed_when: true
