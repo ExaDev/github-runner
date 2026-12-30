@@ -72,6 +72,8 @@ def main() -> None:
     nodes = {node["metadata"]["name"]: node for node in cluster.nodes() or []}
     expect("it annotates its own node", nodes[agent_name]["metadata"]["annotations"].get(agent.RESTART_ANNOTATION) == "applying:check")
     shell.mark("")
+    # As cluster-admin, to show which node Leases exist should the read below fail.
+    subprocess.run(["kubectl", "get", "leases", "--all-namespaces"], check=True)
     expect("it reads its kubelet heartbeat", shell.heartbeat() > shell.started()[:19], (shell.heartbeat(), shell.started()))
     shell.cordon(False)
     nodes = {node["metadata"]["name"]: node for node in cluster.nodes() or []}
