@@ -80,6 +80,96 @@
         - collections/ansible_collections/exadev/github_runner/plugins
         - collections/ansible_collections/exadev/github_runner/playbooks
 
+    - name: Take the interpreter's pins from the standalone Python role
+      ansible.builtin.include_vars:
+        file: "{{ role_path }}/../github_runner_standalone_python/defaults/main.yml"
+        name: github_runner_cluster_host_agent_pins
+
+    - name: Work out the interpreter and virtualenv this host's agent runs from
+      # Both names carry the pin, so a changed interpreter is installed beside the old one and its virtualenv is made anew. Nothing here runs what is already installed, which has not been checked yet.
+      vars:
+        github_runner_cluster_host_agent_python_version: "{{ github_runner_cluster_host_agent_pins.github_runner_standalone_python_version }}"
+        github_runner_cluster_host_agent_python_release: "{{ github_runner_cluster_host_agent_pins.github_runner_standalone_python_release }}"
+        github_runner_cluster_host_agent_python_triples:
+          Darwin-arm64: aarch64-apple-darwin
+          Darwin-x86_64: x86_64-apple-darwin
+          Linux-aarch64: aarch64-unknown-linux-gnu
+          Linux-x86_64: x86_64-unknown-linux-gnu
+      ansible.builtin.set_fact:
+        github_runner_cluster_host_agent_triple: "{{ github_runner_cluster_host_agent_python_triples[ansible_facts['system'] ~ '-' ~ ansible_facts['architecture']] }}"
+        github_runner_cluster_host_agent_python_dir: "python-{{ github_runner_cluster_host_agent_python_version }}-{{ github_runner_cluster_host_agent_python_release }}"
+        github_runner_cluster_host_agent_interpreter: "{{ github_runner_cluster_host_agent_dir }}/python-{{ github_runner_cluster_host_agent_python_version }}-{{ github_runner_cluster_host_agent_python_release }}/bin/python3"
+        github_runner_cluster_host_agent_venv: "venv-{{ github_runner_cluster_host_agent_ansible_core_version }}-python-{{ github_runner_cluster_host_agent_python_version }}-{{ github_runner_cluster_host_agent_python_release }}"
+
+    - name: Read what an earlier interpreter left
+      become: true
+      ansible.builtin.find:
+        paths: "{{ github_runner_cluster_host_agent_dir }}"
+        patterns: ["python-*", "venv-*", ".python-staging", "python.tar.gz"]
+        file_type: any
+        hidden: true
+      register: github_runner_cluster_host_agent_leftovers
+
+    - name: Remove it, so that nothing the check would refuse stays in the directory
+      become: true
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: >-
+        {{ github_runner_cluster_host_agent_leftovers.files | map(attribute='path')
+           | reject('in', [github_runner_cluster_host_agent_dir ~ '/' ~ github_runner_cluster_host_agent_python_dir,
+                           github_runner_cluster_host_agent_dir ~ '/' ~ github_runner_cluster_host_agent_venv]) | list }}
+
+    - name: Read whether the interpreter is installed
+      become: true
+      ansible.builtin.stat:
+        path: "{{ github_runner_cluster_host_agent_interpreter }}"
+      register: github_runner_cluster_host_agent_python_installed
+
+    - name: Install the pinned interpreter
+      when: not github_runner_cluster_host_agent_python_installed.stat.exists
+      vars:
+        github_runner_cluster_host_agent_archive: "cpython-{{ github_runner_cluster_host_agent_pins.github_runner_standalone_python_version }}+{{ github_runner_cluster_host_agent_pins.github_runner_standalone_python_release }}-{{ github_runner_cluster_host_agent_triple }}-install_only.tar.gz"
+        github_runner_cluster_host_agent_staging: "{{ github_runner_cluster_host_agent_dir }}/.python-staging"
+      block:
+        - name: Download the pinned interpreter and check it
+          become: true
+          ansible.builtin.get_url:
+            url: "https://github.com/astral-sh/python-build-standalone/releases/download/{{ github_runner_cluster_host_agent_pins.github_runner_standalone_python_release }}/{{ github_runner_cluster_host_agent_archive | urlencode }}"
+            dest: "{{ github_runner_cluster_host_agent_dir }}/python.tar.gz"
+            checksum: "sha256:{{ github_runner_cluster_host_agent_pins.github_runner_standalone_python_platform_sha256[github_runner_cluster_host_agent_triple] }}"
+            owner: root
+            mode: "0600"
+
+        - name: Create the directory it is unpacked into
+          become: true
+          ansible.builtin.file:
+            path: "{{ github_runner_cluster_host_agent_staging }}"
+            state: directory
+            owner: root
+            mode: "0755"
+
+        - name: Unpack it as root's, writable by root alone, and move it into place
+          # By a rename once it is whole, so an interrupted run leaves no interpreter rather than half of one. tar rather than unarchive, which needs GNU tar.
+          become: true
+          ansible.builtin.command:
+            argv: "{{ item }}"
+          loop:
+            - [tar, -xzf, "{{ github_runner_cluster_host_agent_dir }}/python.tar.gz", -C, "{{ github_runner_cluster_host_agent_staging }}", --no-same-owner]
+            - [chown, -R, "0:0", "{{ github_runner_cluster_host_agent_staging }}"]
+            - [chmod, -R, "u=rwX,go=rX", "{{ github_runner_cluster_host_agent_staging }}"]
+            - [mv, "{{ github_runner_cluster_host_agent_staging }}/python", "{{ github_runner_cluster_host_agent_dir }}/{{ github_runner_cluster_host_agent_python_dir }}"]
+          changed_when: true
+
+        - name: Remove the archive and the unpacking directory
+          become: true
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - "{{ github_runner_cluster_host_agent_dir }}/python.tar.gz"
+            - "{{ github_runner_cluster_host_agent_staging }}"
+
     - name: Place the agent and its callback
       become: true
       ansible.builtin.copy:
@@ -106,18 +196,48 @@
         - {src: ../../plugins/filter, dest: plugins/}
         - {src: ../../playbooks/host_agent.yml, dest: playbooks/host_agent.yml}
 
-    - name: Install ansible-core for the agent
+    - name: Refuse an agent directory or interpreter that another user could change
+      # The agent makes the same check each time it starts. Run with the Python Ansible already runs this host's modules with, never the one being judged. A failure ends the run before a credential or unit is written.
+      become: true
+      ansible.builtin.script:
+        cmd: >-
+          host_agent/agent.py check-trust --tree {{ github_runner_cluster_host_agent_dir | quote }}
+          --path {{ github_runner_cluster_host_agent_interpreter | quote }} --path {{ github_runner_cluster_host_agent_unit_dir | quote }}
+        executable: "{{ ansible_facts['python']['executable'] }}"
+      changed_when: false
+
+    - name: Make the agent's virtualenv and install ansible-core in it
+      # -I and --isolated, so that no user's environment or pip configuration has a say in what root installs.
       become: true
       ansible.builtin.command:
         argv: "{{ item.argv }}"
         creates: "{{ item.creates }}"
+      vars:
+        github_runner_cluster_host_agent_venv_dir: "{{ github_runner_cluster_host_agent_dir }}/{{ github_runner_cluster_host_agent_venv }}"
       loop:
-        - argv: ["{{ github_runner_cluster_host_agent_venv_python or ansible_facts['python']['executable'] }}", -m, venv, "{{ github_runner_cluster_host_agent_dir }}/venv-{{ github_runner_cluster_host_agent_ansible_core_version }}"]
-          creates: "{{ github_runner_cluster_host_agent_dir }}/venv-{{ github_runner_cluster_host_agent_ansible_core_version }}/bin/pip"
-        - argv: ["{{ github_runner_cluster_host_agent_dir }}/venv-{{ github_runner_cluster_host_agent_ansible_core_version }}/bin/pip", install, --quiet, --prefer-binary, "ansible-core=={{ github_runner_cluster_host_agent_ansible_core_version }}"]
-          creates: "{{ github_runner_cluster_host_agent_dir }}/venv-{{ github_runner_cluster_host_agent_ansible_core_version }}/bin/ansible-playbook"  # ansible-path-ok: the agent's own virtualenv on the host
+        - argv: ["{{ github_runner_cluster_host_agent_interpreter }}", -I, -m, venv, "{{ github_runner_cluster_host_agent_venv_dir }}"]
+          creates: "{{ github_runner_cluster_host_agent_venv_dir }}/pyvenv.cfg"
+        - argv: ["{{ github_runner_cluster_host_agent_venv_dir }}/bin/python3", -I, -m, pip, --isolated, install, --quiet, --no-cache-dir, --prefer-binary, "ansible-core=={{ github_runner_cluster_host_agent_ansible_core_version }}"]
+          creates: "{{ github_runner_cluster_host_agent_venv_dir }}/bin/ansible-playbook"  # ansible-path-ok: the agent's own virtualenv on the host
       loop_control:
         label: "{{ item.creates }}"
+
+    - name: Leave the virtualenv writable by root alone and readable by the role's user
+      # Whatever umask root's commands ran with.
+      become: true
+      ansible.builtin.command:
+        argv: [chmod, -R, "u=rwX,go=rX", "{{ github_runner_cluster_host_agent_dir }}/{{ github_runner_cluster_host_agent_venv }}"]
+      changed_when: false
+
+    - name: Refuse the finished install if another user could change any of it
+      # The agent makes the same check each time it starts. Run with the Python Ansible already runs this host's modules with, never the one being judged. A failure ends the run before a credential or unit is written.
+      become: true
+      ansible.builtin.script:
+        cmd: >-
+          host_agent/agent.py check-trust --tree {{ github_runner_cluster_host_agent_dir | quote }}
+          --path {{ github_runner_cluster_host_agent_interpreter | quote }} --path {{ github_runner_cluster_host_agent_unit_dir | quote }}
+        executable: "{{ ansible_facts['python']['executable'] }}"
+      changed_when: false
 
     - name: Write the agent's configuration, which holds no secret
       become: true
@@ -142,7 +262,7 @@
           collection_version: "{{ github_runner_cluster_collection_version }}"
           collections_path: "{{ github_runner_cluster_host_agent_dir }}/collections"
           playbook: "{{ github_runner_cluster_host_agent_dir }}/collections/ansible_collections/exadev/github_runner/playbooks/host_agent.yml"
-          ansible_playbook: "{{ github_runner_cluster_host_agent_dir }}/venv-{{ github_runner_cluster_host_agent_ansible_core_version }}/bin/ansible-playbook"  # ansible-path-ok: the agent's own virtualenv on the host
+          ansible_playbook: "{{ github_runner_cluster_host_agent_dir }}/{{ github_runner_cluster_host_agent_venv }}/bin/ansible-playbook"  # ansible-path-ok: the agent's own virtualenv on the host
           node_containers: ["{{ github_runner_cluster_container_name }}", "{{ github_runner_cluster_agent_container_name }}"]
           docker_environment: "{{ github_runner_cluster_docker_cli_environment }}"
           annotation: "{{ github_runner_cluster_host_agent_annotation }}"
