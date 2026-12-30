@@ -85,6 +85,13 @@ class UpdateTest(unittest.TestCase):
         self.assertEqual(self.urls, [])
         self.assert_untouched()
 
+    def test_it_never_crosses_a_major_version(self) -> None:
+        for version in ("2.0.0", "9.1.0"):
+            with self.subTest(version), self.assertRaisesRegex(agent.AgentError, "major"):
+                self.update(release(version), version)
+        self.assertEqual(self.urls, [])
+        self.assert_untouched()
+
     def test_anything_wrong_with_the_download_leaves_the_install_whole(self) -> None:
         link = tarfile.TarInfo("roles/link")
         link.type, link.linkname = tarfile.SYMTYPE, "/etc/passwd"
