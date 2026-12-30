@@ -46,7 +46,8 @@ done
 docker exec "${name}-server" cat /etc/rancher/k3s/k3s.yaml | sed "s#https://127.0.0.1:6443#https://127.0.0.1:${port}#" >"$KUBECONFIG"
 ready=0
 for _ in $(seq 90); do
-  ready="$(kubectl get nodes --no-headers 2>/dev/null | awk '$2 == "Ready"' | wc -l)"
+  # Refused until the API is up, which is what the loop waits out.
+  ready="$(kubectl get nodes --no-headers 2>/dev/null | awk '$2 == "Ready"' | wc -l || true)"
   [ "$ready" -ge 2 ] && break
   sleep 2
 done
