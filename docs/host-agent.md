@@ -24,7 +24,7 @@ The check reads owners and permission bits, not access control lists. Where an a
 
 ## Apply mode
 
-`github_runner_cluster_host_agent_apply: true` (a YAML boolean, off by default) lets the agent write what it evaluates: the Compose files, the k3s build context and the node entrypoint. A node reads them at its next start, so an apply starts, restarts and recreates nothing. Every disruptive step, the node's `.env`, the regrade service and everything under [What is evaluated](#what-is-evaluated) as central stay with a run of `site.yml`, under the guards they already have. That run is also the break-glass.
+`github_runner_cluster_host_agent_apply: true` (a YAML boolean, off by default) lets the agent write what it evaluates: the Compose files, the k3s build context, the node entrypoint and the node's `.env`. A node reads them when it is next started or recreated, so an apply starts, restarts and recreates nothing. Every disruptive step, the regrade service and everything under [What is evaluated](#what-is-evaluated) as central stay with a run of `site.yml`, under the guards they already have. That run is also the break-glass.
 
 To turn it on, set the variable in the host's inventory, run `site.yml` on the host and let a reconciler pass publish the state. The agent applies only while both its installed configuration and the published state say so, so setting it back to `false` takes effect at the next pass. A release change still needs `site.yml`: the agent refuses state composed by another release than the one it holds.
 
@@ -51,15 +51,15 @@ The agent refuses, without touching the Lease, a host where:
 | a Colima memory, CPU or reserve setting is set | resizing drains through another server |
 | the regrade service's files or settings would change | only `site.yml` restarts the service to read them |
 | a role directory has still to move into its volume | the move is not part of the per-host path |
-| the host is voter-eligible with the role controller on, and Compose files would change | the role actuator runs Compose with them |
+| the host is voter-eligible with the role controller on, and Compose files or `.env` would change | the role actuator runs Compose with them |
 
 Native nodes are not evaluated, so never applied. The result is under `apply` in `status.json`: `applied`, `nothing_to_apply`, `waiting` (Lease or health), `refused`, `failed` or `held_after_failure`, with its reasons.
 
-The files an apply writes are those of the release the agent holds, and state from another release is refused. So apply mode restores files that have drifted from that release, and writes or removes the writable-cgroup containerd template when the setting changes. It does not roll out a release, change `.env` or restart anything.
+The files an apply writes are those of the release the agent holds, and state from another release is refused. So apply mode restores files that have drifted from that release, and writes or removes the writable-cgroup containerd template when the setting changes. It does not roll out a release or restart anything, so a changed `.env` takes effect at the node's next recreate.
 
 ## What a run does
 
-The unit runs `agent.py` as root, hourly by default (`github_runner_cluster_host_agent_interval_seconds`). It reads `state.json` from the host's own Secret through the first API that answers (this host's on a server, then the servers and voter-eligible hosts the run that installed it knew of), and drops the Secret's other keys unread. It then runs `tasks/host_part.yml` of the cluster role as the user the role runs as, with `--check` (without it only for an apply), against an inventory of this host alone, and records:
+The unit runs `agent.py` as root, hourly by default (`github_runner_cluster_host_agent_interval_seconds`). It reads `state.json` from the host's own Secret through the first API that answers (this host's on a server, then the servers and voter-eligible hosts the run that installed it knew of), keeps the k3s token and mesh join key that `.env` needs, and drops the Secret's other keys unread. It then runs `tasks/host_part.yml` of the cluster role as the user the role runs as, with `--check` (without it only for an apply), against an inventory of this host alone, and records:
 
 - `status.json` in its directory: the result, the names of the tasks that would change something or failed, and the parts not evaluated;
 - the annotation `github-runner.exadev.com/host-agent` on the host's Node: the result and the counts. It is written with the node's own kubelet credential, inside the node's container, so the agent's account needs no permission beyond reading its Secret.
@@ -94,4 +94,4 @@ Everything else in the role is not evaluated yet; `NOT_EVALUATED_FILES` in `file
 | `role_actuator.yml` | applies its credential through another server |
 | `wait_for_nodes.yml`, `cluster_dns.yml` | read and act on the whole cluster |
 
-The node's `.env` is not compared either, since it takes facts from `etcd_lan.yml`, `colima_storage.yml`, `link.yml`, `kubelet_settings.yml` and the mesh step, so comparing it now would report changes a real run would not make.
+The node's `.env` is evaluated on a host that already has one. It is made from the published state, the k3s token and mesh join key in the host's Secret, and two things only a run of `site.yml` measures, which are kept from the `.env` that run wrote: the link's medium and a Colima node's storage bound. A change to either still needs `site.yml`. A Headscale mesh whose control URL the state does not name leaves `.env` unevaluated.

@@ -41,8 +41,10 @@ MAX_PROBLEMS = 20
 # The Lease outlasts the longest apply and the health checks either side of it.
 LEASE_SECONDS = 2 * RUN_TIMEOUT_SECONDS
 APPLY_SETTING = "github_runner_cluster_host_agent_apply"
-# The task files whose changes an apply makes: files a node reads at its next start, so writing them restarts nothing.
-APPLIED_FILES = frozenset({"project_files.yml", "node_files.yml"})
+# The task files whose changes an apply makes: files a node's container reads when it is next started or recreated, so writing them restarts nothing.
+APPLIED_FILES = frozenset({"project_files.yml", "node_files.yml", "env_file.yml"})
+# The keys of the host's Secret its .env needs; every other one is dropped unread.
+ENV_SECRETS = {"k3s-token": "github_runner_cluster_k3s_token", "mesh-join-key": "github_runner_cluster_host_mesh_join_key"}
 ETCD_LABEL = "node-role.kubernetes.io/etcd"
 # Written before an apply and removed after a successful one, so that a failed or killed apply of a desired state is never repeated.
 FAILURE_MARKER = "apply-failed.json"
@@ -60,17 +62,16 @@ NOT_EVALUATED_FILES = {
     "versions.yml": "the group's versions, checked by the controller",
     "running_version.yml": "the running k3s version",
     "etcd_timing.yml": "the group's etcd timing, checked by the controller",
-    "k3s_cpu.yml": "the CPU kept for k3s",
     "network_policy.yml": "the group's NetworkPolicy setting, checked by the controller",
     "voters.yml": "the role controller's settings, checked by the controller",
-    "link.yml": "the link's Node label",
+    "link.yml": "the link's medium, which .env keeps from the last run of site.yml",
     "regrade.yml": "the regrading settings",
-    "k3s_token.yml": "the k3s token",
+    "k3s_token.yml": "the k3s token's presence check",
+    "kubelet_settings.yml": "the check of the inventory's kubelet figures",
     "host_network.yml": "the node's network mode, gated on every host of a run",
     "etcd_lan.yml": "the etcd LAN move, which reads and rolls back through peers",
-    "kubelet_settings.yml": "the kubelet's image GC and eviction figures",
     "colima_size.yml": "the Colima VM's size, drained through another server",
-    "colima_storage.yml": "the node's storage bound",
+    "colima_storage.yml": "a Colima node's storage bound, which .env keeps from the last run of site.yml",
     "compose_files.yml": "the Compose file names",
     "instance_check.yml": "clashes with other Compose projects",
     "compose_files_in_use.yml": "the Compose files a command can name",
@@ -92,7 +93,7 @@ NOT_EVALUATED_FILES = {
     "cluster_dns.yml": "cluster DNS",
     "cgroup_writable.yml": "the writable-cgroup RuntimeClass and Node label",
 }
-NOT_EVALUATED = [*NOT_EVALUATED_FILES.values(), "the node's .env, which needs facts from the parts above"]
+NOT_EVALUATED = list(NOT_EVALUATED_FILES.values())
 
 
 class Terminated(BaseException):
@@ -251,8 +252,8 @@ def https_get(url: str, token: str, ca: str) -> bytes:
     return body
 
 
-def read_state(configuration: Mapping[str, Any], credential: Mapping[str, str], fetch: Callable[[str, str, str], bytes] = https_get) -> dict[str, Any]:
-    """Return state.json from this host's own Secret, through the first API that answers. The Secret's other keys are dropped unread."""
+def read_state(configuration: Mapping[str, Any], credential: Mapping[str, str], fetch: Callable[[str, str, str], bytes] = https_get) -> tuple[dict[str, Any], dict[str, str]]:
+    """Return state.json and the ENV_SECRETS from this host's own Secret, through the first API that answers. The Secret's other keys are dropped unread."""
     failures = []
     for base in configuration["api_urls"]:
         url = f"{base}/api/v1/namespaces/{configuration['namespace']}/secrets/{configuration['secret']}"
@@ -261,12 +262,13 @@ def read_state(configuration: Mapping[str, Any], credential: Mapping[str, str], 
         except (OSError, ssl.SSLError) as error:
             failures.append(f"{base}: {type(error).__name__}")
             continue
-        document: dict[str, Any] = json.loads(base64.b64decode(json.loads(body)["data"]["state.json"]))
+        data = json.loads(body)["data"]
+        document: dict[str, Any] = json.loads(base64.b64decode(data["state.json"]))
         if document.get("schema_version") != SCHEMA_VERSION:
             raise AgentError("the published state has a schema this agent does not read")
         if document.get("host") != configuration["host"] or document.get("node_name") != configuration["node_name"]:
             raise AgentError("the published state is for another host")
-        return document
+        return document, {key: base64.b64decode(data[key]).decode() for key in ENV_SECRETS if key in data}
     raise AgentError(f"no API answered for this host's Secret ({'; '.join(failures)})")
 
 
@@ -287,9 +289,10 @@ def inventory(document: Mapping[str, Any]) -> dict[str, Any]:
     return {GROUP: {"hosts": {document["host"]: variables}}}
 
 
-def extra_variables(document: Mapping[str, Any], apply: bool = False) -> dict[str, Any]:
+def extra_variables(document: Mapping[str, Any], apply: bool = False, secrets: Mapping[str, str] | None = None) -> dict[str, Any]:
     applying = {"github_runner_cluster_host_agent_applying": True} if apply else {}
-    return {"github_runner_cluster_host_state": _unsafe(dict(document)), **applying}
+    given = {ENV_SECRETS[key]: _unsafe(value) for key, value in (secrets or {}).items()}
+    return {"github_runner_cluster_host_state": _unsafe(dict(document)), **applying, **given}
 
 
 def ansible_command(configuration: Mapping[str, Any], hosts: Path, extra: Path, apply: bool = False) -> list[str]:
@@ -340,7 +343,7 @@ def _report(document: Mapping[str, Any], result: str, would_change: Sequence[str
     }
 
 
-def run_play(document: Mapping[str, Any], configuration: Mapping[str, Any], check: bool, extra_environment: Mapping[str, str] | None = None) -> tuple[list[dict[str, Any]], int]:
+def run_play(document: Mapping[str, Any], configuration: Mapping[str, Any], check: bool, extra_environment: Mapping[str, str] | None = None, secrets: Mapping[str, str] | None = None) -> tuple[list[dict[str, Any]], int]:
     """Run the per-host part for the published state, in check mode unless check is False, and return the callback's records and the exit status.
 
     :raises subprocess.TimeoutExpired: after killing the run's whole process group, so that nothing of it goes on writing.
@@ -349,7 +352,8 @@ def run_play(document: Mapping[str, Any], configuration: Mapping[str, Any], chec
     try:
         hosts, extra, records = work / "inventory.json", work / "extra.json", work / "records.json"
         hosts.write_text(json.dumps(inventory(document)))
-        extra.write_text(json.dumps(extra_variables(document, apply=not check)))
+        extra.touch(mode=0o600)
+        extra.write_text(json.dumps(extra_variables(document, apply=not check, secrets=secrets)))
         identity = _as_user(configuration)
         if identity:
             hand_over(work, [hosts, extra], identity["user"], identity["group"])
@@ -375,13 +379,13 @@ def run_play(document: Mapping[str, Any], configuration: Mapping[str, Any], chec
         shutil.rmtree(work, ignore_errors=True)
 
 
-def check(document: Mapping[str, Any], configuration: Mapping[str, Any], extra_environment: Mapping[str, str] | None = None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+def check(document: Mapping[str, Any], configuration: Mapping[str, Any], extra_environment: Mapping[str, str] | None = None, secrets: Mapping[str, str] | None = None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Run the per-host part in check mode for the published state, and return the report and the callback's records."""
     if document["node"]["native"]:
         return _report(document, "unsupported"), []
     if document["collection_version"] != configuration["collection_version"]:
         return _report(document, "version_mismatch"), []
-    records, returncode = run_play(document, configuration, check=True, extra_environment=extra_environment)
+    records, returncode = run_play(document, configuration, check=True, extra_environment=extra_environment, secrets=secrets)
     return summarise(document, records, returncode), records
 
 
@@ -412,8 +416,8 @@ def apply_blockers(document: Mapping[str, Any], records: Sequence[Mapping[str, A
         blockers.append("the regrade service's files would change, and only a run of site.yml restarts the service to read them")
     if "host_part.yml" in changed:
         blockers.append("the role directory has still to be moved into its volume")
-    if "project_files.yml" in changed and node["eligible"] and document["cluster"].get("role_controller"):
-        blockers.append("the Compose files would change on a host whose containers the role actuator switches")
+    if changed & {"project_files.yml", "env_file.yml"} and node["eligible"] and document["cluster"].get("role_controller"):
+        blockers.append("the Compose files or .env would change on a host whose containers the role actuator switches")
     return blockers
 
 
@@ -518,7 +522,7 @@ def _outcome(state: str, reasons: Sequence[str] = ()) -> dict[str, Any]:
     return {"state": state, "reasons": list(reasons)}
 
 
-def apply(document: Mapping[str, Any], report: Mapping[str, Any], records: Sequence[Mapping[str, Any]], directory: Path, cluster: Cluster, run: Callable[[Mapping[str, Any]], tuple[list[dict[str, Any]], int]], wait: Callable[[float], None] = time.sleep) -> dict[str, Any]:
+def apply(document: Mapping[str, Any], report: Mapping[str, Any], records: Sequence[Mapping[str, Any]], directory: Path, cluster: Cluster, run: Callable[[Mapping[str, Any]], tuple[list[dict[str, Any]], int]], wait: Callable[[float], None] = time.sleep, env_secrets: Mapping[str, str] | None = None) -> dict[str, Any]:
     """Apply the per-host part that report and records, a check run's, say would change, and return the outcome.
 
     One host applies at a time: the fleet-regrade Lease is held for the run, and the cluster must be healthy before and after. A refusal or an unhealthy cluster before the apply writes nothing and is tried again at the next run. Once the apply starts, a failure leaves the Lease to expire and FAILURE_MARKER in directory, and that desired state is not applied again. An agent told to stop gives the Lease back, since the run stopping it needs it, and keeps the marker.
@@ -533,7 +537,7 @@ def apply(document: Mapping[str, Any], report: Mapping[str, Any], records: Seque
     if not any(record["changed"] and record["file"] in APPLIED_FILES for record in records):
         return _outcome("nothing_to_apply")
     marker = directory / FAILURE_MARKER
-    digest = hashlib.sha256(json.dumps(document, sort_keys=True).encode()).hexdigest()
+    digest = hashlib.sha256(json.dumps([document, env_secrets or {}], sort_keys=True).encode()).hexdigest()
     if marker.exists() and json.loads(marker.read_text())["digest"] == digest:
         return _outcome("held_after_failure", ["an apply of this desired state failed; it is not tried again until the state changes or site.yml is run"])
     holder = f"host-agent/{document['node_name']}/{secrets.token_hex(10)}"
@@ -618,11 +622,11 @@ def main() -> int:
         refuse_untrusted(trees=[], paths=folders + ([docker] if docker else []))
     try:
         credential = read_credential(directory / "credential.json")
-        document = read_state(configuration, credential)
-        report, records = check(document, configuration)
+        document, env_secrets = read_state(configuration, credential)
+        report, records = check(document, configuration, secrets=env_secrets)
         if apply_enabled(configuration, document):
             cluster = Cluster(document, configuration, credential)
-            report["apply"] = apply(document, report, records, directory, cluster, lambda published: run_play(published, configuration, check=False))
+            report["apply"] = apply(document, report, records, directory, cluster, lambda published: run_play(published, configuration, check=False, secrets=env_secrets), env_secrets=env_secrets)
     except (AgentError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
         # Only the agent's own messages are safe to repeat; another error's text may quote what was read.
         reason = str(error) if isinstance(error, AgentError) else type(error).__name__
