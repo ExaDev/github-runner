@@ -1,3 +1,13 @@
+## [4.20.1](https://github.com/ExaDev/github-runner/compare/v4.20.0...v4.20.1) (2026-12-30)
+
+### Bug Fixes
+
+* **arc:** note a changed release without a handler-style condition ([de1bd04](https://github.com/ExaDev/github-runner/commit/de1bd04edb30621779ac8b3a1264a7f769f60700))
+
+### Performance Improvements
+
+* **arc:** run an autoscaler pass only when a release changed ([7f5c3bb](https://github.com/ExaDev/github-runner/commit/7f5c3bbdcd39723a8fcd31fd202726f505b536c6)), closes [ExaDev/github-runner#434](https://github.com/ExaDev/github-runner/issues/434)
+
 ## [4.20.0](https://github.com/ExaDev/github-runner/compare/v4.19.0...v4.20.0) (2026-12-30)
 
 ### Features
