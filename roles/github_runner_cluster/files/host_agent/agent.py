@@ -65,6 +65,7 @@ NOT_EVALUATED_FILES = {
     "record_deployed_state.yml": "the deployed version annotation",
     "wait_for_nodes.yml": "node readiness",
     "cluster_dns.yml": "cluster DNS",
+    "cgroup_writable.yml": "the writable-cgroup RuntimeClass and Node label",
 }
 NOT_EVALUATED = [*NOT_EVALUATED_FILES.values(), "the node's .env, which needs facts from the parts above"]
 

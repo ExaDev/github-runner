@@ -247,7 +247,7 @@ ALLOWED_UNDER_CHECK = {
     "docker_context.yml": {"Read how the host chooses its Docker daemon"},
     "fleet_role_volume.yml": {"Read which of those files the fleet-role volume holds"},
     "docker_role.yml": {"Read the role this host's role file records", "Read which of this host's node containers run"},
-    "node_files.yml": {"Write the entrypoint into the node-files volume"},
+    "node_files.yml": {"Write the containerd template into the node-files volume", "Write the entrypoint into the node-files volume"},
 }
 CROSS_HOST = re.compile(r"delegate_to|delegate_facts|hostvars|groups\[|\bgroups\.|ansible_play_hosts|ansible_play_batch|run_once|add_host")
 # The one delegation on the path: to the host docker_context.yml is asked about, which the per-host path never names, so it is this host.
@@ -309,7 +309,9 @@ class PerHostPathTest(unittest.TestCase):
                     self.assertIs(task["check_mode"], False)
                     self.assertTrue(any(task["name"].startswith(name) for name in ALLOWED_UNDER_CHECK.get(path.name, set())), "not reviewed as a read")
         # The one reviewed task that could write is told not to.
-        self.assertIn("(['--check'] if ansible_check_mode else [])", (TASKS / "node_files.yml").read_text())
+        writes = [task["ansible.builtin.script"]["cmd"] for task in flatten(yaml.safe_load((TASKS / "node_files.yml").read_text())) if "ansible.builtin.script" in task]
+        for command in writes:
+            self.assertIn("(['--check'] if ansible_check_mode else [])", command)
 
     def test_every_part_of_the_role_is_either_evaluated_or_listed_as_central(self) -> None:
         evaluated = {path.name for path in per_host_files()}
