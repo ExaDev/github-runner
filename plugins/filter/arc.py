@@ -789,7 +789,7 @@ def _tolerations_key(profile: Mapping[str, Any]) -> tuple[str, ...]:
 
 
 def _measured_by_role(profile: Mapping[str, Any]) -> bool:
-    """Whether the role measures a ceiling for the profile from the nodes: its sizing is measured and valid, and it is the autoscaled pool's sized profile (install_platform.yml) or an ordinary profile with no max_runners of its own (install_scale_set_profile.yml)."""
+    """Whether the role measures a ceiling for the profile from the nodes: its sizing is measured and valid, and it is the autoscaled pool's sized profile (install_platform.yml) or an ordinary profile with no max_runners of its own (install_scale_sets.yml)."""
     sizing = profile["sizing"]
     if sizing is None or sizing["errors"] or not sizing["measured"]:
         return False
