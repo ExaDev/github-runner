@@ -361,8 +361,8 @@ class DefaultsTest(unittest.TestCase):
         compose = {"github_runner_cluster_k3s_cpu_weight", "github_runner_cluster_k3s_kube_reserved_cpu"}
         # Declared because they tune how a Colima node's storage is bounded by its host's free space (tasks/colima_storage.yml).
         colima_storage = {"github_runner_cluster_colima_disk_write_rate_gib_per_hour", "github_runner_cluster_colima_trim_interval_seconds", "github_runner_cluster_colima_disk_reserve_gib", "github_runner_cluster_colima_image_maximum_gc_age"}
-        # The report-only host agent's switch, declared so the main entry point checks its type.
-        host_agent = {"github_runner_cluster_host_agent"}
+        # The host agent's switches, declared so the main entry point checks their types.
+        host_agent = {"github_runner_cluster_host_agent", "github_runner_cluster_host_agent_apply"}
         self.assertEqual(set(SPECS), (native | shared | compose | colima_storage | host_agent) - derived)
         for name, spec in SPECS.items():
             with self.subTest(name=name):
