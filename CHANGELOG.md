@@ -1,3 +1,19 @@
+## [4.20.0](https://github.com/ExaDev/github-runner/compare/v4.19.0...v4.20.0) (2026-12-30)
+
+### Features
+
+* **cluster:** add a report-only host agent ([fa20862](https://github.com/ExaDev/github-runner/commit/fa20862e7c4fb2d5c7354fd329ffb0d731193f5e)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+
+### Bug Fixes
+
+* **cluster:** include the host agent install only when the agent is on ([5eff04b](https://github.com/ExaDev/github-runner/commit/5eff04b4859babbeb28031ee2e85f6d6840d675a))
+* **cluster:** keep the role tests in step with the extracted task files ([09259da](https://github.com/ExaDev/github-runner/commit/09259daf46a383922372bebf71bf2370f6d9064a))
+* **cluster:** list the writable-cgroup parts in the host agent path ([7a263af](https://github.com/ExaDev/github-runner/commit/7a263af4a284cf410228e7a00699d473b6915b90))
+
+### Tests
+
+* **cluster:** drop an ordering the role never promised ([1bd8f11](https://github.com/ExaDev/github-runner/commit/1bd8f116098cc3392b1d853588542b20bc174248))
+
 ## [4.19.0](https://github.com/ExaDev/github-runner/compare/v4.18.1...v4.19.0) (2026-12-30)
 
 ### Features
