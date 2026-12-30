@@ -6,4 +6,4 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart={{ github_runner_cluster_host_agent_python }} -I {{ github_runner_cluster_host_agent_dir }}/agent.py
+ExecStart={{ github_runner_cluster_host_agent_interpreter }} -I {{ github_runner_cluster_host_agent_dir }}/agent.py

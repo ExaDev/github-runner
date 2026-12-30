@@ -5,7 +5,13 @@ github_runner_standalone_python_install_dir: ""
 # The python-build-standalone release (https://github.com/astral-sh/python-build-standalone) the interpreter comes from: a CPython build that bundles its own libraries and depends only on the glibc already on the host, so it does not care which distribution or release the host runs. The release tag, the CPython version inside it and the archive's SHA-256 (from the release's SHA256SUMS) are pinned together, so a run installs exactly the bytes that were checked and a bump is one deliberate change to all three.
 github_runner_standalone_python_release: "20261003"
 github_runner_standalone_python_version: "3.12.15"
-github_runner_standalone_python_sha256: f937814031eab4698ca6d07ec606ede1825768f3f3e99af76d9db3900bee03c5
+github_runner_standalone_python_sha256: "{{ github_runner_standalone_python_platform_sha256['x86_64-unknown-linux-gnu'] }}"
+# The same release's archives for every platform something in the collection installs from it (the host agent, github_runner_cluster's tasks/host_agent_install.yml, reads these, the release and the version), from its SHA256SUMS. A bump changes the release, the version and every checksum together.
+github_runner_standalone_python_platform_sha256:
+  aarch64-apple-darwin: 316a463172740e71d8dca1f2730784e325f3f720941137b5d674d5801a632213
+  x86_64-apple-darwin: a8fd7a91852f19b6d959793ef41fad048631ccb2a334a9ecdf573255298f7978
+  aarch64-unknown-linux-gnu: 95c01982c9fcb9d95b0acfdb5eb8a6e0099dd11edf062314a474228d93f2b765
+  x86_64-unknown-linux-gnu: f937814031eab4698ca6d07ec606ede1825768f3f3e99af76d9db3900bee03c5
 
 # The archive's file name for the supported platform. Only x86-64 Linux is pinned above, so the role fails on any other machine rather than installing the wrong build.
 github_runner_standalone_python_archive: "cpython-{{ github_runner_standalone_python_version }}+{{ github_runner_standalone_python_release }}-x86_64-unknown-linux-gnu-install_only.tar.gz"

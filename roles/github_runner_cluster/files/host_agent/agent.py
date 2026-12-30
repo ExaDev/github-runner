@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """The host agent, report-only: reads this host's published desired state (docs/host-agent.md), runs the role's per-host part against this host in check mode, and records what would change in status.json beside itself and in an annotation on this host's Node. It never applies anything.
 
-Run as root by launchd or systemd, since its credential is readable by root alone; everything it runs, it runs as the user the role runs as. Python's standard library only.
+Run as root by launchd or systemd, since its credential is readable by root alone; everything it runs, it runs as the user the role runs as. Before anything else it refuses to run unless its interpreter and its directory, and every directory they are reached through, are root's alone to change; `check-trust` makes the same check for the role before it installs the unit. Python's standard library only.
 """
 
 from __future__ import annotations
 
+import argparse
 import base64
 import datetime
 import json
@@ -13,6 +14,7 @@ import os
 import pwd
 import shutil
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
@@ -26,6 +28,9 @@ GROUP = "github_runner_cluster"
 KUBELET_KUBECONFIG = "/var/lib/rancher/k3s/agent/kubelet.kubeconfig"
 RUN_TIMEOUT_SECONDS = 900
 REQUEST_TIMEOUT_SECONDS = 30
+# The kernel's own bound on the links followed to resolve one path.
+MAX_LINKS = 40
+MAX_PROBLEMS = 20
 # The parts of the role (tasks/main.yml) this agent does not evaluate, so that "nothing would change" is never read as "converged".
 NOT_EVALUATED_FILES = {
     "native/main.yml": "native nodes",
@@ -72,6 +77,123 @@ NOT_EVALUATED = [*NOT_EVALUATED_FILES.values(), "the node's .env, which needs fa
 
 class AgentError(Exception):
     """A failure the report states. Its message never holds a value read from a Secret."""
+
+
+class _Trust:
+    """Collects what an unprivileged user could change on the way to a path. Directories already judged are not judged again."""
+
+    def __init__(self, owner: int, lstat: Callable[[str], os.stat_result]) -> None:
+        self.owner = owner
+        self.lstat = lstat
+        self.problems: dict[str, None] = {}
+        self.judged: dict[str, os.stat_result] = {}
+        self.walked: set[str] = set()
+
+    def _status(self, path: str) -> os.stat_result:
+        status = self.judged.get(path)
+        if status is None:
+            status = self.judged[path] = self.lstat(path)
+            if status.st_uid != self.owner:
+                self.problems[f"{path} is owned by uid {status.st_uid}, not {self.owner}"] = None
+            # A link's own mode grants nothing; who can replace it is its directory's to say.
+            if not stat.S_ISLNK(status.st_mode) and status.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+                self.problems[f"{path} is writable by its group or by others"] = None
+        return status
+
+    def resolve(self, path: str, required: bool) -> str | None:
+        """Judge every component of path, following each link through every component of its target, and return what it resolves to; None when it resolves to nothing. A missing component is a problem only when required: where every directory above it is root's alone, only root can create it."""
+        parts = [part for part in os.path.abspath(path).split(os.sep) if part]
+        current, links = os.sep, 0
+        self._status(current)
+        while parts:
+            part = parts.pop(0)
+            if part == ".":
+                continue
+            if part == "..":
+                current = os.path.dirname(current)
+                continue
+            candidate = os.path.join(current, part)
+            try:
+                status = self._status(candidate)
+            except FileNotFoundError:
+                if required:
+                    self.problems[f"{candidate} is missing"] = None
+                return None
+            except OSError as error:
+                self.problems[f"{candidate} cannot be read ({type(error).__name__})"] = None
+                return None
+            if not stat.S_ISLNK(status.st_mode):
+                current = candidate
+                continue
+            links += 1
+            if links > MAX_LINKS:
+                self.problems[f"{path} has too many links to follow"] = None
+                return None
+            target = os.readlink(candidate)
+            if os.path.isabs(target):
+                current = os.sep
+            parts = [step for step in target.split(os.sep) if step] + parts
+        return current
+
+    def walk(self, root: str) -> None:
+        """Judge everything under root, including what its links lead to."""
+        pending = [(root, True)]
+        while pending:
+            path, required = pending.pop()
+            resolved = self.resolve(path, required)
+            if resolved is None or resolved in self.walked or not stat.S_ISDIR(self.judged.get(resolved, self.lstat(resolved)).st_mode):
+                continue
+            self.walked.add(resolved)
+            try:
+                with os.scandir(resolved) as entries:
+                    pending.extend((entry.path, False) for entry in entries)
+            except OSError as error:
+                self.problems[f"{resolved} cannot be listed ({type(error).__name__})"] = None
+
+
+def untrusted(trees: Sequence[str] = (), paths: Sequence[str] = (), owner: int = 0, lstat: Callable[[str], os.stat_result] = os.lstat) -> list[str]:
+    """Return why someone other than owner could change what is at paths, or anything under trees: an entry or an ancestor, following links, that owner does not own or that its group or others may write, or that is missing. Empty when nothing can."""
+    trust = _Trust(owner, lstat)
+    for path in paths:
+        trust.resolve(path, required=True)
+    for tree in trees:
+        trust.walk(tree)
+    return list(trust.problems)
+
+
+def refuse_untrusted(trees: Sequence[str], paths: Sequence[str]) -> None:
+    """Exit with status 1, naming what is wrong, unless only root can change trees and paths."""
+    problems = untrusted(trees=trees, paths=paths)
+    if problems:
+        more = f" (and {len(problems) - MAX_PROBLEMS} more)" if len(problems) > MAX_PROBLEMS else ""
+        sys.exit(f"Refusing to run: what root would run can be changed by another user. {'; '.join(problems[:MAX_PROBLEMS])}{more}.")
+
+
+def check_trust(arguments: Sequence[str]) -> int:
+    """The role's provisioning check: status 1 unless only root can change every --tree and --path."""
+    parser = argparse.ArgumentParser(prog="agent.py check-trust")
+    parser.add_argument("--tree", action="append", default=[])
+    parser.add_argument("--path", action="append", default=[])
+    options = parser.parse_args(arguments)
+    refuse_untrusted(options.tree, options.path)
+    return 0
+
+
+def hand_over(directory: Path, files: Sequence[Path], uid: int, gid: int) -> None:
+    """Give files and then their directory to uid. The directory goes last: once it is theirs they could swap a file for a link, and root would give them what it leads to."""
+    for path in (*files, directory):
+        os.chown(path, uid, gid, follow_symlinks=False)
+
+
+def read_records(path: Path) -> list[dict[str, Any]]:
+    """Return the callback's records, which the role's user wrote, never following a link they could have put in their place."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return []
+    with os.fdopen(descriptor) as handle:
+        records: list[dict[str, Any]] = json.load(handle)
+    return records
 
 
 def read_credential(path: Path, owner: int = 0) -> dict[str, str]:
@@ -125,8 +247,8 @@ def _unsafe(value: Any) -> Any:
 
 
 def inventory(document: Mapping[str, Any]) -> dict[str, Any]:
-    """Return an inventory holding this host alone, so that no task can be delegated to another one."""
-    variables = {**_unsafe(document["variables"]), "ansible_connection": "local", "ansible_python_interpreter": "auto_silent"}
+    """Return an inventory holding this host alone, so that no task can be delegated to another one. Modules run with the interpreter running the play, the agent's own, never one discovered on the PATH."""
+    variables = {**_unsafe(document["variables"]), "ansible_connection": "local", "ansible_python_interpreter": "{{ ansible_playbook_python }}"}
     return {GROUP: {"hosts": {document["host"]: variables}}}
 
 
@@ -195,8 +317,7 @@ def evaluate(document: Mapping[str, Any], configuration: Mapping[str, Any], extr
         extra.write_text(json.dumps(extra_variables(document)))
         identity = _as_user(configuration)
         if identity:
-            for path in (work, hosts, extra):
-                os.chown(path, identity["user"], identity["group"])
+            hand_over(work, [hosts, extra], identity["user"], identity["group"])
         environment = {
             **_environment(configuration),
             "ANSIBLE_COLLECTIONS_PATH": configuration["collections_path"],
@@ -208,7 +329,7 @@ def evaluate(document: Mapping[str, Any], configuration: Mapping[str, Any], extr
         }
         # The output is discarded: it can quote values, and the callback records all the report needs.
         done = subprocess.run(ansible_command(configuration, hosts, extra), env=environment, cwd=work, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=RUN_TIMEOUT_SECONDS, check=False, **identity)
-        return summarise(document, json.loads(records.read_text()) if records.exists() else [], done.returncode)
+        return summarise(document, read_records(records), done.returncode)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -237,8 +358,17 @@ def write_status(directory: Path, report: Mapping[str, Any]) -> None:
 
 
 def main() -> int:
+    if sys.argv[1:2] == ["check-trust"]:
+        return check_trust(sys.argv[2:])
     directory = Path(__file__).resolve().parent
+    # Before anything is read: nothing here, the credential included, is used unless only root could have put it there. The interpreter's own directory is inside this one as installed, and is checked wherever it is.
+    refuse_untrusted(trees=[str(directory), sys.base_prefix], paths=[sys.executable])
     configuration = json.loads((directory / "configuration.json").read_text())
+    if pwd.getpwnam(configuration["user"]).pw_uid == 0:
+        # Run as root, what the role's PATH finds is run as root too.
+        folders = [folder for folder in configuration["path"].split(os.pathsep) if os.path.exists(folder)]
+        docker = shutil.which("docker", path=configuration["path"])
+        refuse_untrusted(trees=[], paths=folders + ([docker] if docker else []))
     try:
         document = read_state(configuration, read_credential(directory / "credential.json"))
         report = evaluate(document, configuration)
