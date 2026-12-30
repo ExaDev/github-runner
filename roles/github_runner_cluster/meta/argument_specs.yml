@@ -10,7 +10,11 @@ argument_specs:
       github_runner_cluster_host_agent:
         type: bool
         default: false
-        description: Install the report-only host agent on a Docker host, which records what a run of the per-host part of the role would change and applies nothing; false removes it. See docs/host-agent.md.
+        description: Install the host agent on a Docker host, which records what a run of the per-host part of the role would change; false removes it. See docs/host-agent.md.
+      github_runner_cluster_host_agent_apply:
+        type: bool
+        default: false
+        description: Let the host agent write its host's Compose files, k3s build context and node entrypoint, under the fleet-regrade Lease and between health checks; it starts and restarts nothing. See docs/host-agent.md.
       github_runner_cluster_node_mode:
         type: str
         default: compose

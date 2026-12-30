@@ -1,10 +1,10 @@
 ---
-# The per-host part of the role that the host agent evaluates (docs/host-agent.md): what one host can work out from its own published state and its own Docker daemon. It runs only in check mode, against an inventory of this host alone, and no task here may reach another host; where the role reads other hosts' variables, this reads github_runner_cluster_host_state. agent.py's NOT_EVALUATED_FILES lists the parts of tasks/main.yml that are not here.
+# The per-host part of the role that the host agent evaluates (docs/host-agent.md): what one host can work out from its own published state and its own Docker daemon. It runs in check mode, or for real when the agent applies (github_runner_cluster_host_agent_applying), against an inventory of this host alone, and no task here may reach another host; where the role reads other hosts' variables, this reads github_runner_cluster_host_state. agent.py's NOT_EVALUATED_FILES lists the parts of tasks/main.yml that are not here.
 
-- name: Refuse to run outside check mode
+- name: Refuse to run outside check mode unless the agent is applying
   ansible.builtin.assert:
-    that: ansible_check_mode
-    fail_msg: The per-host part is report-only and runs only in check mode. Nothing was changed.
+    that: ansible_check_mode or github_runner_cluster_host_agent_applying | default(false) | bool
+    fail_msg: The per-host part runs outside check mode only for an agent that applies. Nothing was changed.
     quiet: true
 
 - name: Take the cluster's shape from the published state
@@ -31,6 +31,13 @@
 - name: Decide which role this host runs, from its role directory when it is eligible
   ansible.builtin.include_tasks: docker_role.yml
 
+- name: Report a role directory still to be moved into the fleet-role volume
+  # The move (tasks/fleet_role_move.yml) is not part of this path, so the agent applies nothing while one is pending.
+  ansible.builtin.debug:
+    msg: "Still to move into the fleet-role volume: {{ github_runner_cluster_fleet_role_moves | map('basename') | join(', ') }}"
+  changed_when: true
+  when: github_runner_cluster_fleet_role_moves | length > 0
+
 - name: Compare the Compose files and k3s build context with what the host has
   ansible.builtin.include_tasks: project_files.yml
 
@@ -38,5 +45,8 @@
   ansible.builtin.include_tasks: node_files.yml
 
 - name: Compare the regrade service's files and settings
+  # Never written by an apply: the service reads them once, at its start, and only tasks/regrade_service.yml, in the run that changes them, restarts it.
   ansible.builtin.include_tasks: regrade_files.yml
-  when: github_runner_cluster_regrade | bool and github_runner_cluster_docker_role == 'server'
+  when:
+    - github_runner_cluster_regrade | bool and github_runner_cluster_docker_role == 'server'
+    - not (github_runner_cluster_host_agent_applying | default(false) | bool)

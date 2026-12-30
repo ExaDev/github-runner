@@ -1,5 +1,5 @@
 ---
-# Installs the report-only host agent, for tasks/host_agent.yml, which includes this file only while the agent is on: the server these tasks delegate to is worked out here, and Ansible templates delegate_to even for a task its condition skips.
+# Installs the host agent, for tasks/host_agent.yml, which includes this file only while the agent is on: the server these tasks delegate to is worked out here, and Ansible templates delegate_to even for a task its condition skips.
 
 - name: Choose the server whose API issues this host's credential
   ansible.builtin.include_tasks: native/api.yml
@@ -235,6 +235,15 @@
           node_containers: ["{{ github_runner_cluster_container_name }}", "{{ github_runner_cluster_agent_container_name }}"]
           docker_environment: "{{ github_runner_cluster_docker_cli_environment }}"
           annotation: "{{ github_runner_cluster_host_agent_annotation }}"
+          apply: "{{ github_runner_cluster_host_agent_apply | bool }}"
+          lease_name: "{{ github_runner_cluster_regrade_lease_name }}"
+          lease_namespace: "{{ github_runner_cluster_regrade_lease_namespace }}"
+
+    - name: Forget a failed apply, since this run has converged the host
+      become: true
+      ansible.builtin.file:
+        path: "{{ github_runner_cluster_host_agent_dir }}/apply-failed.json"
+        state: absent
 
     - name: Write the agent's credential, root's alone to read
       become: true

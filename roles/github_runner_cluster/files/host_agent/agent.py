@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The host agent, report-only: reads this host's published desired state (docs/host-agent.md), runs the role's per-host part against this host in check mode, and records what would change in status.json beside itself and in an annotation on this host's Node. It never applies anything.
+"""The host agent: reads this host's published desired state (docs/host-agent.md), runs the role's per-host part against this host in check mode, and records what would change in status.json beside itself and in an annotation on this host's Node. Where this host's install and its published state both set github_runner_cluster_host_agent_apply, it then applies that part, under the fleet-regrade Lease and between health checks; otherwise it applies nothing.
 
 Run as root by launchd or systemd, since its credential is readable by root alone; everything it runs, it runs as the user the role runs as. Before anything else it refuses to run unless its interpreter and its directory, and every directory they are reached through, are root's alone to change; `check-trust` makes the same check for the role before it installs the unit. Python's standard library only.
 """
@@ -9,15 +9,21 @@ from __future__ import annotations
 import argparse
 import base64
 import datetime
+import hashlib
+import importlib.util
 import json
 import os
 import pwd
+import secrets
 import shutil
+import signal
 import ssl
 import stat
 import subprocess
 import sys
 import tempfile
+import types
+import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -31,6 +37,15 @@ REQUEST_TIMEOUT_SECONDS = 30
 # The kernel's own bound on the links followed to resolve one path.
 MAX_LINKS = 40
 MAX_PROBLEMS = 20
+# The Lease outlasts the longest apply and the health checks either side of it.
+LEASE_SECONDS = 2 * RUN_TIMEOUT_SECONDS
+APPLY_SETTING = "github_runner_cluster_host_agent_apply"
+# The task files whose changes an apply makes: files a node reads at its next start, so writing them restarts nothing.
+APPLIED_FILES = frozenset({"project_files.yml", "node_files.yml"})
+ETCD_LABEL = "node-role.kubernetes.io/etcd"
+# Written before an apply and removed after a successful one, so that a failed or killed apply of a desired state is never repeated.
+FAILURE_MARKER = "apply-failed.json"
+Send = Callable[[str, str, str, str, bytes | None], tuple[int, bytes]]
 # The parts of the role (tasks/main.yml) this agent does not evaluate, so that "nothing would change" is never read as "converged".
 NOT_EVALUATED_FILES = {
     "native/main.yml": "native nodes",
@@ -207,12 +222,23 @@ def read_credential(path: Path, owner: int = 0) -> dict[str, str]:
     return {"token": str(credential["token"]), "ca": str(credential["ca"])}
 
 
-def https_get(url: str, token: str, ca: str) -> bytes:
-    """Return the body of a GET of url with the bearer token, trusting only ca (base64 PEM)."""
+def https_send(method: str, url: str, token: str, ca: str, body: bytes | None = None) -> tuple[int, bytes]:
+    """Return the status and body of a request of url with the bearer token, trusting only ca (base64 PEM). A status that reports an error is returned, not raised; OSError means no answer."""
     context = ssl.create_default_context(cadata=base64.b64decode(ca).decode())
-    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
-    with urllib.request.urlopen(request, context=context, timeout=REQUEST_TIMEOUT_SECONDS) as response:
-        body: bytes = response.read()
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json", **({"Content-Type": "application/json"} if body is not None else {})}
+    request = urllib.request.Request(url, data=body, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, context=context, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+            return response.status, response.read()
+    except urllib.error.HTTPError as error:
+        return error.code, error.read()
+
+
+def https_get(url: str, token: str, ca: str) -> bytes:
+    """Return the body of a GET of url, as https_send makes it; OSError when it did not answer 200."""
+    status, body = https_send("GET", url, token, ca)
+    if status != 200:
+        raise OSError(f"HTTP {status}")
     return body
 
 
@@ -252,13 +278,14 @@ def inventory(document: Mapping[str, Any]) -> dict[str, Any]:
     return {GROUP: {"hosts": {document["host"]: variables}}}
 
 
-def extra_variables(document: Mapping[str, Any]) -> dict[str, Any]:
-    return {"github_runner_cluster_host_state": _unsafe(dict(document))}
+def extra_variables(document: Mapping[str, Any], apply: bool = False) -> dict[str, Any]:
+    applying = {"github_runner_cluster_host_agent_applying": True} if apply else {}
+    return {"github_runner_cluster_host_state": _unsafe(dict(document)), **applying}
 
 
-def ansible_command(configuration: Mapping[str, Any], hosts: Path, extra: Path) -> list[str]:
-    """Return the only command the agent evaluates with. --check is part of it, whatever the configuration says."""
-    return [str(configuration["ansible_playbook"]), "--check", "--inventory", str(hosts), str(configuration["playbook"]), "--extra-vars", f"@{extra}"]
+def ansible_command(configuration: Mapping[str, Any], hosts: Path, extra: Path, apply: bool = False) -> list[str]:
+    """Return the only command the agent runs the role with. --check is part of it unless apply, which only run_play's caller decides."""
+    return [str(configuration["ansible_playbook"]), *([] if apply else ["--check"]), "--inventory", str(hosts), str(configuration["playbook"]), "--extra-vars", f"@{extra}"]
 
 
 def _as_user(configuration: Mapping[str, Any]) -> dict[str, Any]:
@@ -304,17 +331,16 @@ def _report(document: Mapping[str, Any], result: str, would_change: Sequence[str
     }
 
 
-def evaluate(document: Mapping[str, Any], configuration: Mapping[str, Any], extra_environment: Mapping[str, str] | None = None) -> dict[str, Any]:
-    """Run the per-host part in check mode for the published state, and return the report."""
-    if document["node"]["native"]:
-        return _report(document, "unsupported")
-    if document["collection_version"] != configuration["collection_version"]:
-        return _report(document, "version_mismatch")
+def run_play(document: Mapping[str, Any], configuration: Mapping[str, Any], check: bool, extra_environment: Mapping[str, str] | None = None) -> tuple[list[dict[str, Any]], int]:
+    """Run the per-host part for the published state, in check mode unless check is False, and return the callback's records and the exit status.
+
+    :raises subprocess.TimeoutExpired: after killing the run's whole process group, so that nothing of it goes on writing.
+    """
     work = Path(tempfile.mkdtemp(prefix="github-runner-host-agent-"))
     try:
         hosts, extra, records = work / "inventory.json", work / "extra.json", work / "records.json"
         hosts.write_text(json.dumps(inventory(document)))
-        extra.write_text(json.dumps(extra_variables(document)))
+        extra.write_text(json.dumps(extra_variables(document, apply=not check)))
         identity = _as_user(configuration)
         if identity:
             hand_over(work, [hosts, extra], identity["user"], identity["group"])
@@ -328,16 +354,212 @@ def evaluate(document: Mapping[str, Any], configuration: Mapping[str, Any], extr
             **(extra_environment or {}),
         }
         # The output is discarded: it can quote values, and the callback records all the report needs.
-        done = subprocess.run(ansible_command(configuration, hosts, extra), env=environment, cwd=work, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=RUN_TIMEOUT_SECONDS, check=False, **identity)
-        return summarise(document, read_records(records), done.returncode)
+        process = subprocess.Popen(ansible_command(configuration, hosts, extra, apply=not check), env=environment, cwd=work, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, **identity)
+        try:
+            returncode = process.wait(timeout=RUN_TIMEOUT_SECONDS)
+        finally:
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+        return read_records(records), returncode
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def check(document: Mapping[str, Any], configuration: Mapping[str, Any], extra_environment: Mapping[str, str] | None = None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Run the per-host part in check mode for the published state, and return the report and the callback's records."""
+    if document["node"]["native"]:
+        return _report(document, "unsupported"), []
+    if document["collection_version"] != configuration["collection_version"]:
+        return _report(document, "version_mismatch"), []
+    records, returncode = run_play(document, configuration, check=True, extra_environment=extra_environment)
+    return summarise(document, records, returncode), records
+
+
+def evaluate(document: Mapping[str, Any], configuration: Mapping[str, Any], extra_environment: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """Return check's report alone."""
+    return check(document, configuration, extra_environment)[0]
+
+
+def apply_enabled(configuration: Mapping[str, Any], document: Mapping[str, Any]) -> bool:
+    """Whether to apply: both the install on this host and its published state set it, each as a boolean, so either alone turns it off."""
+    return configuration.get("apply") is True and document.get("variables", {}).get(APPLY_SETTING) is True
+
+
+def apply_blockers(document: Mapping[str, Any], records: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Return why this host must be left to a run of site.yml, one sentence each: it needs a step that reads or acts through other hosts, or one an apply does not make."""
+    variables, node = document["variables"], document["node"]
+    changed = {record["file"] for record in records if record["changed"]}
+    blockers = []
+    if "headscale" in document:
+        blockers.append("this host runs the Headscale server or standby, which the mesh step sets up across hosts")
+    if variables.get("github_runner_cluster_etcd_lan_address") or any(peer.get("etcd_lan_address") for peer in document["peers"]):
+        blockers.append("etcd uses LAN addresses, which are moved and rolled back through peers")
+    if variables.get("github_runner_cluster_network_mode") == "host":
+        blockers.append("the node uses the host network, whose moves are judged from every host")
+    if any(variables.get(f"github_runner_cluster_colima_{name}") for name in ("memory_gib", "cpus", "memory_reserved_gib")):
+        blockers.append("the Colima VM's size is set, and resizing drains through another server")
+    if "regrade_files.yml" in changed:
+        blockers.append("the regrade service's files would change, and only a run of site.yml restarts the service to read them")
+    if "host_part.yml" in changed:
+        blockers.append("the role directory has still to be moved into its volume")
+    if "project_files.yml" in changed and node["eligible"] and document["cluster"].get("role_controller"):
+        blockers.append("the Compose files would change on a host whose containers the role actuator switches")
+    return blockers
+
+
+def _guard(configuration: Mapping[str, Any]) -> Any:
+    """Return the installed collection's cluster_guard module, whose Lease protocol the role follows. The agent's Python has no Ansible, of which the module needs only an exception class."""
+    path = Path(configuration["collections_path"]) / "ansible_collections" / "exadev" / "github_runner" / "plugins" / "filter" / "cluster_guard.py"
+    if importlib.util.find_spec("ansible") is None:
+        errors = types.ModuleType("ansible.errors")
+        errors.AnsibleFilterError = ValueError  # type: ignore[attr-defined]
+        sys.modules.setdefault("ansible", types.ModuleType("ansible"))
+        sys.modules.setdefault("ansible.errors", errors)
+    spec = importlib.util.spec_from_file_location("host_agent_cluster_guard", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class Cluster:
+    """What an apply needs of the cluster, with this host's ServiceAccount token: the fleet-regrade Lease, the Node list and each voter's etcd check."""
+
+    def __init__(self, document: Mapping[str, Any], configuration: Mapping[str, Any], credential: Mapping[str, str], send: Send = https_send) -> None:
+        self.document, self.configuration, self.credential, self.send = document, configuration, credential, send
+
+    def _request(self, method: str, path: str, body: Mapping[str, Any] | None = None) -> tuple[int, bytes]:
+        """Return the answer of the first API that gives one; status 0 when none does."""
+        for base in self.configuration["api_urls"]:
+            try:
+                return self.send(method, base + path, self.credential["token"], self.credential["ca"], None if body is None else json.dumps(body).encode())
+            except OSError:
+                continue
+        return 0, b""
+
+    def _lease_path(self, name: str = "") -> str:
+        namespace = self.configuration["lease_namespace"]
+        return f"/apis/coordination.k8s.io/v1/namespaces/{namespace}/leases" + (f"/{name}" if name else "")
+
+    def _lease_read(self) -> dict[str, Any]:
+        """Return the Lease as a command result, the shape cluster_guard's filters read."""
+        status, body = self._request("GET", self._lease_path(self.configuration["lease_name"]))
+        if status == 200:
+            return {"rc": 0, "stdout": body.decode()}
+        return {"rc": 1, "stderr": "Error from server (NotFound)" if status == 404 else f"the API server answered HTTP {status}" if status else "no API answered"}
+
+    def _lease_write(self, verb: str, manifest: Mapping[str, Any]) -> bool:
+        """Write the Lease; False when the API refused, as it does when the Lease changed since it was read."""
+        path = self._lease_path() if verb == "create" else self._lease_path(self.configuration["lease_name"])
+        status, _ = self._request("POST" if verb == "create" else "PUT", path, manifest)
+        return status in (200, 201)
+
+    def claim(self, holder: str) -> str:
+        """Take the Lease as holder, and return "" when taken, else why not."""
+        now = datetime.datetime.now(datetime.timezone.utc).timestamp()
+        claim = _guard(self.configuration).cluster_lease_claim(self._lease_read(), holder, now, LEASE_SECONDS, self.configuration["lease_name"], self.configuration["lease_namespace"])
+        if claim["state"] == "held":
+            return f"the {self.configuration['lease_name']} Lease is held by {claim['holder']}"
+        if not claim["verb"]:
+            return f"the {self.configuration['lease_name']} Lease cannot be read ({claim['problem']})"
+        if not self._lease_write(claim["verb"], claim["manifest"]):
+            return f"the {self.configuration['lease_name']} Lease could not be taken"
+        return ""
+
+    def release(self, holder: str) -> None:
+        """Give the Lease back if holder still has it. One that cannot be written is left to expire."""
+        released = _guard(self.configuration).cluster_lease_release(self._lease_read(), holder)
+        if released["verb"]:
+            self._lease_write(released["verb"], released["manifest"])
+
+    def _etcd_healthy(self, address: str) -> bool:
+        url = f"https://{address}:{self.document['cluster']['api_port']}/readyz/etcd"
+        try:
+            status, body = self.send("GET", url, self.credential["token"], self.credential["ca"], None)
+        except OSError:
+            return False
+        return status == 200 and body.strip() == b"ok"
+
+    def unhealthy(self) -> list[str]:
+        """Return why the cluster is not fit for a step, one sentence each, and nothing when it is: this host's Node and every voter's are Ready, and every voter's etcd answers. Voters are the Nodes labelled so now; where no role controller moves votes, the inventory's servers count too. Whatever cannot be read is a reason."""
+        status, body = self._request("GET", "/api/v1/nodes")
+        if status != 200:
+            return ["the cluster's nodes could not be read"]
+        nodes = {item["metadata"]["name"]: item for item in json.loads(body)["items"]}
+        document, cluster = self.document, self.document["cluster"]
+        voters = {name for name, item in nodes.items() if (item["metadata"].get("labels") or {}).get(ETCD_LABEL) == "true"}
+        if cluster["datastore"] == "etcd" and not voters:
+            return ["no node is labelled as an etcd voter"]
+        if cluster["datastore"] != "etcd" or not cluster.get("role_controller"):
+            voters |= {server["node_name"] for server in cluster["servers"]}
+        ready = {name for name, item in nodes.items() if any(c.get("type") == "Ready" and c.get("status") == "True" for c in item.get("status", {}).get("conditions") or [])}
+        reasons = [f"node {name} is not Ready" for name in sorted((voters | {document["node_name"]}) - ready)]
+        addresses = {peer["node_name"]: peer["address"] for peer in document["peers"]}
+        addresses[document["node_name"]] = document["node"]["address"]
+        for name in sorted(voters):
+            if name not in addresses:
+                reasons.append(f"the published state gives no address for the voter {name}")
+            elif not self._etcd_healthy(addresses[name]):
+                reasons.append(f"etcd on {name} is not healthy")
+        return reasons
+
+
+def _outcome(state: str, reasons: Sequence[str] = ()) -> dict[str, Any]:
+    return {"state": state, "reasons": list(reasons)}
+
+
+def apply(document: Mapping[str, Any], report: Mapping[str, Any], records: Sequence[Mapping[str, Any]], directory: Path, cluster: Cluster, run: Callable[[Mapping[str, Any]], tuple[list[dict[str, Any]], int]]) -> dict[str, Any]:
+    """Apply the per-host part that report and records, a check run's, say would change, and return the outcome.
+
+    One host applies at a time: the fleet-regrade Lease is held for the run, and the cluster must be healthy before and after. A refusal or an unhealthy cluster before the apply writes nothing and is tried again at the next run. Once the apply starts, a failure leaves the Lease to expire and FAILURE_MARKER in directory, and that desired state is not applied again.
+    """
+    if report["result"] not in ("would_change", "no_change_in_evaluated_parts"):
+        return _outcome("refused", [f"the check run's result is {report['result']}"])
+    if not any(record["changed"] for record in records):
+        return _outcome("nothing_to_apply")
+    blockers = apply_blockers(document, records)
+    if blockers:
+        return _outcome("refused", blockers)
+    if not any(record["changed"] and record["file"] in APPLIED_FILES for record in records):
+        return _outcome("nothing_to_apply")
+    marker = directory / FAILURE_MARKER
+    digest = hashlib.sha256(json.dumps(document, sort_keys=True).encode()).hexdigest()
+    if marker.exists() and json.loads(marker.read_text())["digest"] == digest:
+        return _outcome("held_after_failure", ["an apply of this desired state failed; it is not tried again until the state changes or site.yml is run"])
+    holder = f"host-agent/{document['node_name']}/{secrets.token_hex(10)}"
+    refusal = cluster.claim(holder)
+    if refusal:
+        return _outcome("waiting", [refusal])
+    started = False
+    try:
+        unhealthy = cluster.unhealthy()
+        if unhealthy:
+            return _outcome("waiting", unhealthy)
+        marker.write_text(json.dumps({"digest": digest}))
+        started = True
+    finally:
+        if not started:
+            cluster.release(holder)
+    try:
+        applied, returncode = run(document)
+        outcome = summarise(document, applied, returncode)
+        reasons = [f"failed: {name}" for name in outcome["failed"]] or cluster.unhealthy()
+    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
+        reasons = [f"the apply did not complete ({type(error).__name__})"]
+    if reasons:
+        return _outcome("failed", reasons)
+    marker.unlink()
+    cluster.release(holder)
+    return _outcome("applied")
 
 
 def annotate_command(configuration: Mapping[str, Any], container: str, report: Mapping[str, Any]) -> list[str]:
     """Return the command that records the report's outcome on this host's Node, with the node's own kubelet credential, which the API lets change its own Node only."""
     summary = {key: report[key] for key in ("result", "checked_at", "collection_version")}
     summary["would_change"], summary["failed"] = len(report["would_change"]), len(report["failed"])
+    if "apply" in report:
+        summary["apply"] = report["apply"]["state"]
     return ["docker", "exec", container, "kubectl", f"--kubeconfig={KUBELET_KUBECONFIG}", "annotate", "node", configuration["node_name"], f"{configuration['annotation']}={json.dumps(summary, sort_keys=True)}", "--overwrite"]
 
 
@@ -370,8 +592,12 @@ def main() -> int:
         docker = shutil.which("docker", path=configuration["path"])
         refuse_untrusted(trees=[], paths=folders + ([docker] if docker else []))
     try:
-        document = read_state(configuration, read_credential(directory / "credential.json"))
-        report = evaluate(document, configuration)
+        credential = read_credential(directory / "credential.json")
+        document = read_state(configuration, credential)
+        report, records = check(document, configuration)
+        if apply_enabled(configuration, document):
+            cluster = Cluster(document, configuration, credential)
+            report["apply"] = apply(document, report, records, directory, cluster, lambda published: run_play(published, configuration, check=False))
     except (AgentError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
         # Only the agent's own messages are safe to repeat; another error's text may quote what was read.
         reason = str(error) if isinstance(error, AgentError) else type(error).__name__
@@ -381,7 +607,7 @@ def main() -> int:
     except (OSError, subprocess.TimeoutExpired):
         report["node_annotated"] = False
     write_status(directory, report)
-    return 1 if report["result"] == "failed" else 0
+    return 1 if report["result"] == "failed" or report.get("apply", {}).get("state") == "failed" else 0
 
 
 if __name__ == "__main__":
