@@ -237,6 +237,7 @@
           annotation: "{{ github_runner_cluster_host_agent_annotation }}"
           apply: "{{ github_runner_cluster_host_agent_apply | bool }}"
           restart: "{{ github_runner_cluster_host_agent_restart | bool }}"
+          update: "{{ github_runner_cluster_host_agent_update | bool }}"
           project_dir: "{{ github_runner_cluster_dir }}"
           runner_wait_seconds: "{{ github_runner_cluster_native_runner_wait_timeout | int }}"
           ready_seconds: "{{ github_runner_cluster_server_ready_timeout | int }}"
