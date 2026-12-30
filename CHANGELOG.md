@@ -1,3 +1,9 @@
+## [4.26.2](https://github.com/ExaDev/github-runner/compare/v4.26.1...v4.26.2) (2026-12-30)
+
+### Tests
+
+* **fleet-role:** stop the late probe only once it is pausing ([7c42009](https://github.com/ExaDev/github-runner/commit/7c4200955842378f7d04a3991fd2009d075c7f44))
+
 ## [4.26.1](https://github.com/ExaDev/github-runner/compare/v4.26.0...v4.26.1) (2026-12-30)
 
 ### Bug Fixes
