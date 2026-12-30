@@ -1,3 +1,18 @@
+## [4.22.0](https://github.com/ExaDev/github-runner/compare/v4.21.0...v4.22.0) (2026-12-30)
+
+### Features
+
+* **cluster:** let the host agent evaluate and write the node's .env ([2d46a88](https://github.com/ExaDev/github-runner/commit/2d46a884a331dc9949e34440a6dfd0ae2dd6a5d5)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+
+### Bug Fixes
+
+* **cluster:** keep a node's image age in the .env the agent writes ([3807273](https://github.com/ExaDev/github-runner/commit/38072737191d7e7893f985ae0ef65b189a420a85)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+
+### Tests
+
+* **cluster:** give the parity playbook a host to lint against ([91e7ffb](https://github.com/ExaDev/github-runner/commit/91e7ffb4541b446a987f7ba5972206dfd0c1277e)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** hold the agent's .env to the one site.yml writes ([4bb4c06](https://github.com/ExaDev/github-runner/commit/4bb4c06f05acb21aebb1355a539792fe230dcb9d)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+
 ## [4.21.0](https://github.com/ExaDev/github-runner/compare/v4.20.2...v4.21.0) (2026-12-30)
 
 ### Features
