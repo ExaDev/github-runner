@@ -1,10 +1,11 @@
 ---
-# The per-host part of a native agent node that the host agent evaluates (docs/host-agent.md): the pinned k3s binary and the files its unit reads, through the role's own native task files, against an inventory of this host alone, as root. No task here may reach another host. agent.py's NATIVE_NOT_EVALUATED_FILES lists the parts of tasks/native/main.yml that are not here.
+# The per-host part of a native agent node that the host agent evaluates, and writes when it restarts the node (docs/host-agent.md): the pinned k3s binary and the files its unit reads, through the role's own native task files, against an inventory of this host alone, as root. No task here may reach another host. agent.py's NATIVE_NOT_EVALUATED_FILES lists the parts of tasks/native/main.yml that are not here.
 
-- name: Refuse to run outside check mode
+- name: Refuse to run outside check mode unless the agent is restarting the node
+  # What this writes, k3s takes up at any restart, so it is written only for a node the agent has cordoned and emptied.
   ansible.builtin.assert:
-    that: ansible_check_mode
-    fail_msg: A native node is reported on and not applied to yet. Nothing was changed.
+    that: ansible_check_mode or github_runner_cluster_host_agent_restarting | default(false) | bool
+    fail_msg: A native node's files are written only by a run that restarts it. Nothing was changed.
     quiet: true
 
 - name: Take what the controller worked out from the published state
@@ -71,6 +72,22 @@
     github_runner_cluster_native_asset: "{{ ansible_facts['architecture'] | exadev.github_runner.cluster_native_k3s_asset }}"
   when: github_runner_cluster_native_asset is not defined
 
+- name: Read whether the agent has fetched the pinned binary
+  ansible.builtin.stat:
+    path: "{{ github_runner_cluster_host_native_staging }}/k3s"
+  register: github_runner_cluster_host_native_staged
+
+- name: Put the fetched binary in place
+  # tasks/native/k3s_binary.yml below then finds the pinned checksum there and downloads nothing.
+  ansible.builtin.copy:
+    src: "{{ github_runner_cluster_host_native_staging }}/k3s"
+    dest: "{{ github_runner_cluster_native_bin_dir }}/k3s"
+    remote_src: true
+    mode: "0755"
+  when:
+    - not ansible_check_mode
+    - github_runner_cluster_host_native_staged.stat.exists
+
 - name: Compare the pinned k3s binary with what the host has
   ansible.builtin.include_tasks: native/k3s_binary.yml
 
@@ -92,7 +109,10 @@
   register: github_runner_cluster_host_native_pending
 
 - name: Report a restart the agent's unit still waits for
-  ansible.builtin.debug:
-    msg: The k3s agent has not restarted on its files.
-  changed_when: true
+  # In a file of the name the agent knows a pending restart by.
+  ansible.builtin.include_tasks: native/restart_pending.yml
   when: github_runner_cluster_host_native_pending.stat.exists
+
+- name: Restart the node onto what was written
+  ansible.builtin.include_tasks: native/host_agent_restart.yml
+  when: github_runner_cluster_host_agent_restarting | default(false) | bool

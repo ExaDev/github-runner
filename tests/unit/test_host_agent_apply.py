@@ -599,6 +599,75 @@ class RecreateTaskTest(Evaluation):
         self.assertIn("--profile server", up)
 
 
+def change_native(file: str = "config.yml") -> dict[str, Any]:
+    return change(file, "Write the k3s agent configuration")
+
+
+class NativeApplyTest(RestartTest):
+    """A native worker: nothing is written until the node is cordoned and empty, and the write and restart are one run."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.written = 0
+        self.fetch: list[str] = []
+        # The node the state is for is a worker: neither a server nor a voter.
+        self.api.nodes[0]["metadata"]["labels"] = {"node-role.kubernetes.io/control-plane": ""}
+
+    def native_state(self, **variables: Any) -> dict[str, Any]:
+        document = enabled_state(github_runner_cluster_host_agent_restart=True, github_runner_cluster_k3s_version="v1.34.1-k3s1", **variables)
+        document["node"].update(native=True, inventory_role="agent")
+        return document
+
+    def native(self, document: dict[str, Any] | None = None, records: list[dict[str, Any]] | None = None, with_restart: bool = True) -> dict[str, Any]:
+        document = document or self.native_state()
+        cluster = agent.Cluster(document, self.settings, CREDENTIAL, send=self.api)
+        records = [change_native()] if records is None else records
+
+        def write(_: Mapping[str, Any]) -> tuple[list[dict[str, Any]], int]:
+            self.written += 1
+            return records, 0
+
+        outcome: dict[str, Any] = agent.apply(document, agent.summarise(document, records, returncode=0), records, self.directory, cluster, write, wait=lambda _: None, restart=(self.settings, self.shell, self.start) if with_restart else None, prepare=lambda: self.fetch)
+        return outcome
+
+    def test_it_writes_and_restarts_together_on_an_emptied_node(self) -> None:
+        outcome = self.native()
+        self.assertEqual(outcome["state"], "restarted", outcome)
+        self.assertEqual((self.written, self.starts, self.shell.calls), (0, 1, ["cordon", "mark applying", "mark ", "uncordon"]))
+
+    def test_nothing_is_written_without_restart_with_runners_busy_or_with_no_binary(self) -> None:
+        outcome = self.native(with_restart=False)
+        self.assertEqual(outcome["state"], "refused", outcome)
+        self.shell.pods = 1
+        self.assertEqual(self.native()["state"], "waiting")
+        self.shell.pods, self.fetch = 0, ["the k3s release binary could not be fetched"]
+        self.shell.calls.clear()
+        self.assertEqual(self.native()["state"], "waiting")
+        self.assertEqual((self.written, self.starts, self.shell.calls, self.api.holder), (0, 0, [], ""))
+
+    def test_a_worker_is_never_taken_ahead_of_the_servers(self) -> None:
+        document = self.native_state()
+        document["variables"]["github_runner_cluster_k3s_version"] = "v1.35.0-k3s1"
+        self.assertEqual(self.native(document)["state"], "waiting")
+        self.assertEqual(self.starts, 0)
+
+    def test_an_eligible_standby_is_restarted_and_a_server_and_a_runtime_removal_are_not(self) -> None:
+        standby = self.native_state()
+        standby["node"]["eligible"], standby["cluster"]["role_controller"] = True, True
+        self.assertEqual(self.native(standby)["state"], "restarted")
+        server = self.native_state()
+        server["node"]["inventory_role"] = "server"
+        self.assertEqual(self.native(server)["state"], "refused")
+        self.assertEqual(self.native(records=[change_native(), change_native("host_part_native.yml")])["state"], "refused")
+
+    def test_a_restart_left_over_from_a_crash_is_taken_up(self) -> None:
+        self.assertEqual(self.native(records=[change_restart()])["state"], "restarted")
+
+
+for _name in [name for name in dir(RestartTest) if name.startswith("test_")]:
+    setattr(NativeApplyTest, _name, None)
+
+
 class InstallTest(unittest.TestCase):
     def test_the_install_writes_the_setting_and_clears_a_failed_apply(self) -> None:
         text = (TASKS / "host_agent_install.yml").read_text()
