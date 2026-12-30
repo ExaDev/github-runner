@@ -299,9 +299,37 @@ def _unsafe(value: Any) -> Any:
     return value
 
 
+# The parts of tasks/native/main.yml the agent does not evaluate, so that "nothing would change" is never read as "converged".
+NATIVE_NOT_EVALUATED_FILES = {
+    "topology.yml": "the topology, which the controller works out",
+    "role_lease_guard.yml": "the role controller's swap lease, read from the servers",
+    "etcd_timing.yml": "the group's etcd timing, checked by the controller",
+    "network_policy.yml": "the group's NetworkPolicy setting, checked by the controller",
+    "voters.yml": "the role controller's settings, checked by the controller",
+    "versions.yml": "the group's versions, checked by the controller",
+    "api_port.yml": "the group's API port, checked by the controller",
+    "mesh/main.yml": "the mesh and its join key",
+    "native/version_check.yml": "the k3s version against what the cluster runs",
+    "native/role.yml": "the choice of a server's role, which reads other servers",
+    "regrade.yml": "the regrading settings",
+    "native/tailscale.yml": "the Tailscale package and login",
+    "host_prerequisites.yml": "host prerequisites",
+    "native/binfmt.yml": "the binfmt_misc handlers",
+    "native/service.yml": "the units' state and restarts",
+    "native/cgroup_writable_node.yml": "the writable-cgroup RuntimeClass and Node label",
+    "native/regrade_service.yml": "the fleet-regrade unit",
+    "role_actuator.yml": "the role actuator's watcher",
+    "host_agent.yml": "this agent's own install",
+    "host_agent_stop.yml": "stopping this agent for the length of a run",
+}
+
+
 def inventory(document: Mapping[str, Any]) -> dict[str, Any]:
     """Return an inventory holding this host alone, so that no task can be delegated to another one. Modules run with the interpreter running the play, the agent's own, never one discovered on the PATH."""
     variables = {**_unsafe(document["variables"]), "ansible_connection": "local", "ansible_python_interpreter": "{{ ansible_playbook_python }}"}
+    if document["node"]["native"]:
+        # The agent already is root, which a native node's files need; sudo would only add a way to fail.
+        variables["ansible_become"] = False
     return {GROUP: {"hosts": {document["host"]: variables}}}
 
 
@@ -356,7 +384,7 @@ def _report(document: Mapping[str, Any], result: str, would_change: Sequence[str
         "result": result,
         "would_change": list(would_change),
         "failed": list(failed),
-        "not_evaluated": NOT_EVALUATED,
+        "not_evaluated": list(NATIVE_NOT_EVALUATED_FILES.values()) if document.get("node", {}).get("native") else NOT_EVALUATED,
     }
 
 
@@ -398,7 +426,7 @@ def run_play(document: Mapping[str, Any], configuration: Mapping[str, Any], chec
 
 def check(document: Mapping[str, Any], configuration: Mapping[str, Any], extra_environment: Mapping[str, str] | None = None, secrets: Mapping[str, str] | None = None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Run the per-host part in check mode for the published state, and return the report and the callback's records."""
-    if document["node"]["native"]:
+    if document["node"]["native"] and document["node"]["inventory_role"] != "agent":
         return _report(document, "unsupported"), []
     if document["collection_version"] != configuration["collection_version"]:
         return _report(document, "version_mismatch"), []
@@ -419,6 +447,8 @@ def apply_enabled(configuration: Mapping[str, Any], document: Mapping[str, Any])
 def apply_blockers(document: Mapping[str, Any], records: Sequence[Mapping[str, Any]]) -> list[str]:
     """Return why this host must be left to a run of site.yml, one sentence each: it needs a step that reads or acts through other hosts, or one an apply does not make."""
     variables, node = document["variables"], document["node"]
+    if node["native"]:
+        return ["a native node is reported on and not applied to yet"]
     changed = {record["file"] for record in records if record["changed"]}
     blockers = []
     if "headscale" in document:
@@ -913,12 +943,14 @@ def annotate_command(configuration: Mapping[str, Any], container: str, report: M
     summary["would_change"], summary["failed"] = len(report["would_change"]), len(report["failed"])
     if "apply" in report:
         summary["apply"] = report["apply"]["state"]
-    return ["docker", "exec", container, "kubectl", f"--kubeconfig={KUBELET_KUBECONFIG}", "annotate", "node", configuration["node_name"], f"{configuration['annotation']}={json.dumps(summary, sort_keys=True)}", "--overwrite"]
+    kubectl = configuration["kubectl"] if configuration.get("native") else ["docker", "exec", container, "kubectl", f"--kubeconfig={KUBELET_KUBECONFIG}"]
+    return [*kubectl, "annotate", "node", configuration["node_name"], f"{configuration['annotation']}={json.dumps(summary, sort_keys=True)}", "--overwrite"]
 
 
 def annotate(configuration: Mapping[str, Any], report: Mapping[str, Any]) -> bool:
-    """Annotate through whichever of the node's containers runs; False when none does or the API refused."""
-    for container in configuration["node_containers"]:
+    """Annotate through whichever of the node's containers runs, or a native node's own k3s; False when none does or the API refused."""
+    # A native node has no container: its k3s runs on the host.
+    for container in [""] if configuration.get("native") else configuration["node_containers"]:
         done = subprocess.run(annotate_command(configuration, container, report), env=_environment(configuration), cwd="/", stdin=subprocess.DEVNULL, capture_output=True, timeout=REQUEST_TIMEOUT_SECONDS * 2, check=False, **_as_user(configuration))
         if done.returncode == 0:
             return True
@@ -949,7 +981,8 @@ def main() -> int:
         # Run as root, what the role's PATH finds is run as root too.
         folders = [folder for folder in configuration["path"].split(os.pathsep) if os.path.exists(folder)]
         docker = shutil.which("docker", path=configuration["path"])
-        refuse_untrusted(trees=[], paths=folders + ([docker] if docker else []))
+        k3s = [configuration["kubectl"][0]] if configuration.get("native") else []
+        refuse_untrusted(trees=[], paths=folders + ([docker] if docker else []) + k3s)
     try:
         credential = read_credential(directory / "credential.json")
         document, env_secrets = read_state(configuration, credential)

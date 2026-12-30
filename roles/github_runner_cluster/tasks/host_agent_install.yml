@@ -4,7 +4,7 @@
 - name: Choose the server whose API issues this host's credential
   ansible.builtin.include_tasks: native/api.yml
   vars:
-    github_runner_cluster_native_api_self: "{{ github_runner_cluster_docker_role == 'server' }}"
+    github_runner_cluster_native_api_self: "{{ (github_runner_cluster_native_role if github_runner_cluster_node_mode == 'native' else github_runner_cluster_docker_role) == 'server' }}"
 
 - name: Fail if no server can issue the host agent's credential
   ansible.builtin.fail:
@@ -222,18 +222,24 @@
           node_name: "{{ github_runner_cluster_effective_node_name }}"
           secret: "host-state-{{ github_runner_cluster_effective_node_name }}"
           api_urls: >-
-            {{ ((['127.0.0.1'] if github_runner_cluster_docker_role == 'server' else [])
+            {{ ((['127.0.0.1'] if (github_runner_cluster_native_role if github_runner_cluster_node_mode == 'native' else github_runner_cluster_docker_role) == 'server' else [])
                 + (github_runner_cluster_api_candidates | map(attribute='value.address') | list))
                | map('regex_replace', '^(.*)$', 'https://\\1:' ~ github_runner_cluster_api_port) | list }}
-          user: "{{ ansible_facts['user_id'] }}"
-          home: "{{ ansible_facts['env']['HOME'] }}"
+          # A native node's files are root's, so the role's per-host part runs as root there.
+          user: "{{ 'root' if github_runner_cluster_node_mode == 'native' else ansible_facts['user_id'] }}"
+          home: "{{ '/root' if github_runner_cluster_node_mode == 'native' else ansible_facts['env']['HOME'] }}"
+          native: "{{ github_runner_cluster_node_mode == 'native' }}"
+          kubectl:
+            - "{{ github_runner_cluster_native_bin_dir }}/k3s"
+            - kubectl
+            - "--kubeconfig={{ github_runner_cluster_native_data_dir }}/agent/kubelet.kubeconfig"
           path: /opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin:/usr/bin:/bin:/usr/sbin:/sbin
           collection_version: "{{ github_runner_cluster_collection_version }}"
           collections_path: "{{ github_runner_cluster_host_agent_dir }}/collections"
           playbook: "{{ github_runner_cluster_host_agent_dir }}/collections/ansible_collections/exadev/github_runner/playbooks/host_agent.yml"
           ansible_playbook: "{{ github_runner_cluster_host_agent_dir }}/{{ github_runner_cluster_host_agent_venv }}/bin/ansible-playbook"  # ansible-path-ok: the agent's own virtualenv on the host
-          node_containers: ["{{ github_runner_cluster_container_name }}", "{{ github_runner_cluster_agent_container_name }}"]
-          docker_environment: "{{ github_runner_cluster_docker_cli_environment }}"
+          node_containers: "{{ [] if github_runner_cluster_node_mode == 'native' else [github_runner_cluster_container_name, github_runner_cluster_agent_container_name] }}"
+          docker_environment: "{{ {} if github_runner_cluster_node_mode == 'native' else github_runner_cluster_docker_cli_environment }}"
           annotation: "{{ github_runner_cluster_host_agent_annotation }}"
           apply: "{{ github_runner_cluster_host_agent_apply | bool }}"
           restart: "{{ github_runner_cluster_host_agent_restart | bool }}"

@@ -157,7 +157,7 @@ class Evaluation(unittest.TestCase):
         report = self.evaluate(state(github_runner_cluster_compose_project="{{ lookup('ansible.builtin.pipe', 'touch " + str(marker) + "') }}"))
         self.assertFalse(marker.exists(), report)
 
-    def test_a_native_node_is_not_evaluated(self) -> None:
+    def test_a_native_server_is_not_evaluated(self) -> None:
         document = state()
         document["node"]["native"] = True
         report = self.evaluate(document)

@@ -7,17 +7,8 @@
     fail_msg: The per-host part runs outside check mode only for an agent that applies. Nothing was changed.
     quiet: true
 
-- name: Take the cluster's shape from the published state
-  ansible.builtin.set_fact:
-    github_runner_cluster_topology: "{{ github_runner_cluster_host_state | exadev.github_runner.cluster_state_topology }}"
-    github_runner_cluster_effective_node_role: "{{ github_runner_cluster_host_state.node.inventory_role }}"
-    github_runner_cluster_effective_bootstrap: "{{ github_runner_cluster_host_state.node.bootstrap }}"
-    github_runner_cluster_effective_server_url: "{{ github_runner_cluster_host_state.node.server_url }}"
-    github_runner_cluster_effective_tls_sans: "{{ github_runner_cluster_host_state.node.tls_sans }}"
-
-- name: Take the API servers the host may reach from the published state
-  ansible.builtin.set_fact:
-    github_runner_cluster_api_candidates: "{{ github_runner_cluster_host_state.api_candidates | exadev.github_runner.cluster_state_candidates }}"
+- name: Take what the controller worked out from the published state
+  ansible.builtin.include_tasks: host_state_facts.yml
 
 - name: Read which operating system this host runs
   ansible.builtin.include_tasks: host_os.yml

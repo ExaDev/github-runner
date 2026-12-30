@@ -89,6 +89,10 @@ It does not verify a signature or a build attestation: a release asset replaced 
 
 The interpreter and `ansible-core` stay as `site.yml` installed them; a release that needs newer ones fails its check run and waits for `site.yml`, which also goes back to an older release.
 
+## Native nodes
+
+A native agent node (`github_runner_cluster_node_mode: native`) is reported on: the pinned k3s binary, the helper scripts, configuration, secrets and units, the role actuator's scripts and settings, and a restart the unit still waits for. The agent runs the role's per-host part as root there, since those files are root's. It is not applied to yet, whatever the apply settings say, and a native server is not evaluated. The Tailscale package and login, host prerequisites, the binfmt_misc handlers and the writable-cgroup RuntimeClass and label are not evaluated.
+
 ## What a run does
 
 The unit runs `agent.py` as root, hourly by default (`github_runner_cluster_host_agent_interval_seconds`). It reads `state.json` from the host's own Secret through the first API that answers (this host's on a server, then the servers and voter-eligible hosts the run that installed it knew of), keeps the k3s token and mesh join key that `.env` needs, and drops the Secret's other keys unread. It then runs `tasks/host_part.yml` of the cluster role as the user the role runs as, with `--check` (without it only for an apply), against an inventory of this host alone, and records:
