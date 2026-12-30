@@ -129,6 +129,7 @@ def cluster_desired_state(members: Iterable[str], hostvars: Mapping[str, Any], t
                 "bootstrap": entry["bootstrap"],
                 "server_url": entry["server_url"],
                 "tls_sans": entry["tls_sans"],
+                "peer_server_urls": entry["peer_server_urls"],
                 "native": entry["native"],
                 "eligible": entry["eligible"],
             }
@@ -159,7 +160,7 @@ def cluster_state_topology(state: Mapping[str, Any]) -> dict[str, Any]:
     name = state["host"]
     node = state["node"]
     hosts: dict[str, Any] = {
-        name: {"role": node["inventory_role"], "node_name": state["node_name"], **{key: node[key] for key in ("address", "bootstrap", "server_url", "tls_sans", "native", "eligible")}}
+        name: {"role": node["inventory_role"], "node_name": state["node_name"], **{key: node[key] for key in ("address", "bootstrap", "server_url", "tls_sans", "native", "eligible", "peer_server_urls")}}
     }
     for peer in state["peers"]:
         hosts[peer["host"]] = {key: peer[key] for key in ("role", "node_name", "address", "eligible", "native")}

@@ -50,3 +50,9 @@
   when:
     - github_runner_cluster_regrade | bool and github_runner_cluster_docker_role == 'server'
     - not (github_runner_cluster_host_agent_applying | default(false) | bool)
+
+- name: Check the CPU and memory a server keeps for k3s
+  ansible.builtin.include_tasks: k3s_reserved.yml
+
+- name: Evaluate the node's .env
+  ansible.builtin.include_tasks: env_file.yml
