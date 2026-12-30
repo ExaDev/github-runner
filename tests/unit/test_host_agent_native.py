@@ -116,7 +116,8 @@ class NativeReportTest(Evaluation):
         self.assertEqual((returncode, [record["task"] for record in records if record["failed"]]), (0, []), records)
         self.assertEqual((self.node / "config" / "token").read_text(), SECRETS["k3s-token"])
         # The actuator's scripts are placed for the first time here, so its watcher is restarted onto them.
-        self.assertEqual(log.read_text().splitlines(), ["daemon-reload", "try-restart fleet-role-actuator", "restart k3s-agent"])
+        # Fact gathering on Linux asks systemctl its version, which changes nothing.
+        self.assertEqual([call for call in log.read_text().splitlines() if call != "--version"], ["daemon-reload", "try-restart fleet-role-actuator", "restart k3s-agent"])
         self.assertFalse(list((self.node / "data").glob("fleet-restart-pending-*")))
         report, records = self.check_native()
         self.assertEqual(report["result"], "no_change_in_evaluated_parts", report)
