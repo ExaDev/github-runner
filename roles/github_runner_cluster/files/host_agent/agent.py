@@ -61,6 +61,8 @@ CONFIGURATION_PROTOCOL = 1
 MAX_RELEASE_BYTES = 50 * 1024 * 1024
 # The task files whose changes an apply makes: files a node's container reads when it is next started or recreated, so writing them restarts nothing.
 APPLIED_FILES = frozenset({"project_files.yml", "node_files.yml", "env_file.yml", "node_password.yml"})
+# A native node's: the files its k3s unit reads, and the binary.
+NATIVE_APPLIED_FILES = frozenset({"config.yml", "k3s_binary.yml", "cgroup_writable_config.yml"})
 # The keys of the host's Secret its .env needs; every other one is dropped unread.
 ENV_SECRETS = {"k3s-token": "github_runner_cluster_k3s_token", "mesh-join-key": "github_runner_cluster_host_mesh_join_key"}
 ETCD_LABEL = "node-role.kubernetes.io/etcd"
@@ -333,11 +335,12 @@ def inventory(document: Mapping[str, Any]) -> dict[str, Any]:
     return {GROUP: {"hosts": {document["host"]: variables}}}
 
 
-def extra_variables(document: Mapping[str, Any], apply: bool = False, secrets: Mapping[str, str] | None = None, restart: bool = False) -> dict[str, Any]:
+def extra_variables(document: Mapping[str, Any], apply: bool = False, secrets: Mapping[str, str] | None = None, restart: bool = False, part: str = "") -> dict[str, Any]:
     applying = {"github_runner_cluster_host_agent_applying": True} if apply else {}
     given = {ENV_SECRETS[key]: _unsafe(value) for key, value in (secrets or {}).items()}
     restarting = {"github_runner_cluster_host_agent_restarting": True} if restart else {}
-    return {"github_runner_cluster_host_state": _unsafe(dict(document)), **applying, **restarting, **given}
+    chosen = {"github_runner_cluster_host_agent_part": part} if part else {}
+    return {"github_runner_cluster_host_state": _unsafe(dict(document)), **applying, **restarting, **chosen, **given}
 
 
 def ansible_command(configuration: Mapping[str, Any], hosts: Path, extra: Path, apply: bool = False) -> list[str]:
@@ -388,7 +391,7 @@ def _report(document: Mapping[str, Any], result: str, would_change: Sequence[str
     }
 
 
-def run_play(document: Mapping[str, Any], configuration: Mapping[str, Any], check: bool, extra_environment: Mapping[str, str] | None = None, secrets: Mapping[str, str] | None = None, restart: bool = False) -> tuple[list[dict[str, Any]], int]:
+def run_play(document: Mapping[str, Any], configuration: Mapping[str, Any], check: bool, extra_environment: Mapping[str, str] | None = None, secrets: Mapping[str, str] | None = None, restart: bool = False, part: str = "") -> tuple[list[dict[str, Any]], int]:
     """Run the per-host part for the published state, in check mode unless check is False, and return the callback's records and the exit status.
 
     :raises subprocess.TimeoutExpired: after killing the run's whole process group, so that nothing of it goes on writing.
@@ -398,7 +401,7 @@ def run_play(document: Mapping[str, Any], configuration: Mapping[str, Any], chec
         hosts, extra, records = work / "inventory.json", work / "extra.json", work / "records.json"
         hosts.write_text(json.dumps(inventory(document)))
         extra.touch(mode=0o600)
-        extra.write_text(json.dumps(extra_variables(document, apply=not check, secrets=secrets, restart=restart)))
+        extra.write_text(json.dumps(extra_variables(document, apply=not check, secrets=secrets, restart=restart, part=part)))
         identity = _as_user(configuration)
         if identity:
             hand_over(work, [hosts, extra], identity["user"], identity["group"])
@@ -447,10 +450,17 @@ def apply_enabled(configuration: Mapping[str, Any], document: Mapping[str, Any])
 def apply_blockers(document: Mapping[str, Any], records: Sequence[Mapping[str, Any]]) -> list[str]:
     """Return why this host must be left to a run of site.yml, one sentence each: it needs a step that reads or acts through other hosts, or one an apply does not make."""
     variables, node = document["variables"], document["node"]
-    if node["native"]:
-        return ["a native node is reported on and not applied to yet"]
     changed = {record["file"] for record in records if record["changed"]}
     blockers = []
+    if node["native"]:
+        # A native worker's files are its own: what moves etcd or a Docker host's network is not its concern.
+        if node["inventory_role"] != "agent":
+            blockers.append("a native server is switched and restarted only by a run of site.yml")
+        if "headscale" in document:
+            blockers.append("this host runs the Headscale server or standby, which the mesh step sets up across hosts")
+        if "host_part_native.yml" in changed:
+            blockers.append("the writable-cgroup runtime is removed only by a run of site.yml, which takes the Node's label off first")
+        return blockers
     if "headscale" in document:
         blockers.append("this host runs the Headscale server or standby, which the mesh step sets up across hosts")
     if variables.get("github_runner_cluster_etcd_lan_address") or any(peer.get("etcd_lan_address") for peer in document["peers"]):
@@ -755,6 +765,19 @@ def restart_pending(records: Sequence[Mapping[str, Any]]) -> bool:
     return any(record["changed"] and record["file"] == "restart_pending.yml" for record in records)
 
 
+def _wanted_version(document: Mapping[str, Any], configuration: Mapping[str, Any]) -> str:
+    """Return the k3s version a recreate or restart would bring the node to: a Docker node's from the .env that names it, a native node's from its own setting or the installed role's default."""
+    if not document["node"]["native"]:
+        env = Path(configuration["project_dir"]) / ".env"
+        return next((line.split("=", 1)[1] for line in env.read_text().splitlines() if line.startswith("K3S_VERSION=")), "")
+    own = document["variables"].get("github_runner_cluster_k3s_version")
+    if own:
+        return str(own)
+    defaults = Path(configuration["collections_path"]) / "ansible_collections" / "exadev" / "github_runner" / "roles" / "github_runner_cluster" / "defaults" / "main.yml"
+    found = re.search(r'^github_runner_cluster_k3s_tested_version: "([^"]+)"$', defaults.read_text(), re.MULTILINE)
+    return found.group(1) if found else ""
+
+
 def restart_refusals(document: Mapping[str, Any], configuration: Mapping[str, Any], cluster: Cluster, directory: Path) -> list[str]:
     """Return why this node's container must not be recreated now, one sentence each; whatever cannot be read is a reason."""
     nodes = cluster.nodes()
@@ -767,14 +790,14 @@ def restart_refusals(document: Mapping[str, Any], configuration: Mapping[str, An
     reasons = []
     if own.get("spec", {}).get("unschedulable") and not (directory / CORDON_MARKER).exists():
         reasons.append("the node was cordoned by someone else")
-    if document["node"]["eligible"] and document["cluster"].get("role_controller"):
+    # A native host's part is read from its role file again by the run made while the Lease is held, and every switch of it holds that Lease.
+    if document["node"]["eligible"] and document["cluster"].get("role_controller") and not document["node"]["native"]:
         reasons.append("the role controller switches this host's containers")
     for node in nodes:
         mark = (node["metadata"].get("annotations") or {}).get(RESTART_ANNOTATION, "")
         if mark and node["metadata"]["name"] != name:
             reasons.append(f"a recreate of {node['metadata']['name']} is under way or failed ({mark.split(':')[0]})")
-    env = Path(configuration["project_dir"]) / ".env"
-    wanted = next((line.split("=", 1)[1] for line in env.read_text().splitlines() if line.startswith("K3S_VERSION=")), "")
+    wanted = _wanted_version(document, configuration)
     listed = "".join(f"\n{node['metadata']['name']} {node['status']['nodeInfo']['kubeletVersion']} {'true' if (node['metadata'].get('labels') or {}).get('node-role.kubernetes.io/control-plane') == 'true' else ''}" for node in nodes)
     running = own["status"]["nodeInfo"]["kubeletVersion"]
     server = (own["metadata"].get("labels") or {}).get("node-role.kubernetes.io/control-plane") == "true"
@@ -835,6 +858,29 @@ def _touched(directory: Path) -> bool:
     return marker.exists() and marker.read_text() == "touched"
 
 
+class NativeShell(NodeShell):
+    """NodeShell for a native node, whose k3s runs on the host: its own kubectl with the kubelet's kubeconfig, as root."""
+
+    def __init__(self, configuration: Mapping[str, Any]) -> None:
+        super().__init__(configuration, "")
+        self._since = ""
+
+    def _kubectl(self, *arguments: str) -> str:
+        done = subprocess.run([*self.configuration["kubectl"], *arguments], env=_environment(self.configuration), cwd="/", stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=REQUEST_TIMEOUT_SECONDS * 2, check=False)
+        if done.returncode != 0:
+            raise OSError(f"kubectl failed: {(done.stderr.strip().splitlines() or ['no message'])[-1][:300]}")
+        return done.stdout.strip()
+
+    def mark(self, value: str) -> None:
+        if value.startswith("applying"):
+            # The host's own clock, which the kubelet's heartbeat is stamped with, read before the run that restarts k3s.
+            self._since = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+        super().mark(value)
+
+    def started(self) -> str:
+        return self._since
+
+
 def tidy(directory: Path, shell: NodeShell) -> None:
     """Lift a cordon and mark this agent left. One whose container was never touched is lifted at once, and the apply it interrupted is tried again; one that was touched stays while its failed apply does, until a run of site.yml has converged the host."""
     marker = directory / CORDON_MARKER
@@ -851,21 +897,26 @@ def _outcome(state: str, reasons: Sequence[str] = ()) -> dict[str, Any]:
     return {"state": state, "reasons": list(reasons)}
 
 
-def apply(document: Mapping[str, Any], report: Mapping[str, Any], records: Sequence[Mapping[str, Any]], directory: Path, cluster: Cluster, run: Callable[[Mapping[str, Any]], tuple[list[dict[str, Any]], int]], wait: Callable[[float], None] = time.sleep, env_secrets: Mapping[str, str] | None = None, restart: tuple[Mapping[str, Any], NodeShell, Callable[[], tuple[list[dict[str, Any]], int]]] | None = None) -> dict[str, Any]:
+def apply(document: Mapping[str, Any], report: Mapping[str, Any], records: Sequence[Mapping[str, Any]], directory: Path, cluster: Cluster, run: Callable[[Mapping[str, Any]], tuple[list[dict[str, Any]], int]], wait: Callable[[float], None] = time.sleep, env_secrets: Mapping[str, str] | None = None, restart: tuple[Mapping[str, Any], NodeShell, Callable[[], tuple[list[dict[str, Any]], int]]] | None = None, prepare: Callable[[], list[str]] | None = None) -> dict[str, Any]:
     """Apply the per-host part that report and records, a check run's, say would change, and return the outcome.
 
     One host applies at a time: the fleet-regrade Lease is held for the run, and the cluster must be healthy before and after. A refusal or an unhealthy cluster before the apply writes nothing and is tried again at the next run. Once the apply starts, a failure leaves the Lease to expire and FAILURE_MARKER in directory, and that desired state is not applied again. An agent told to stop gives the Lease back, since the run stopping it needs it, and keeps the marker.
+
+    A native node's k3s takes up its files at any restart, so nothing is written until the node is cordoned and empty of runner pods: start writes and restarts together, after prepare has fetched what needs the network. Without the restart setting nothing is written.
     """
     if report["result"] not in ("would_change", "no_change_in_evaluated_parts"):
         return _outcome("refused", [f"the check run's result is {report['result']}"])
+    native = document["node"]["native"]
     pending = restart is not None and restart_pending(records)
     if not any(record["changed"] for record in records):
         return _outcome("nothing_to_apply")
     blockers = apply_blockers(document, records)
     if blockers:
         return _outcome("refused", blockers)
-    if not pending and not any(record["changed"] and record["file"] in APPLIED_FILES for record in records):
+    if not pending and not any(record["changed"] and record["file"] in (NATIVE_APPLIED_FILES if native else APPLIED_FILES) for record in records):
         return _outcome("nothing_to_apply")
+    if native and restart is None:
+        return _outcome("refused", [f"a native node's files are written only with its restart: set {RESTART_SETTING}"])
     marker = directory / FAILURE_MARKER
     digest = hashlib.sha256(json.dumps([document, env_secrets or {}], sort_keys=True).encode()).hexdigest()
     if marker.exists() and json.loads(marker.read_text())["digest"] == digest:
@@ -889,10 +940,10 @@ def apply(document: Mapping[str, Any], report: Mapping[str, Any], records: Seque
         if not started:
             cluster.release(holder)
     try:
-        applied, returncode = run(document)
+        applied, returncode = ([], 0) if native else run(document)
         outcome = summarise(document, applied, returncode)
         reasons = [f"failed: {name}" for name in outcome["failed"]]
-        if not reasons:
+        if not reasons and not native:
             reasons = cluster.unhealthy()
             for _ in range(HEALTH_SETTLE_ATTEMPTS):
                 if not reasons:
@@ -907,9 +958,9 @@ def apply(document: Mapping[str, Any], report: Mapping[str, Any], records: Seque
     if reasons:
         return _outcome("failed", reasons)
     state = "applied"
-    if restart is not None and restart_pending(applied):
+    if restart is not None and (native or restart_pending(applied)):
         configuration, shell, start = restart
-        refusals = restart_refusals(document, configuration, cluster, directory)
+        refusals = restart_refusals(document, configuration, cluster, directory) or (prepare() if prepare is not None else [])
         if refusals:
             state, reasons, touched = "waiting", refusals, False
         else:
@@ -995,12 +1046,16 @@ def main() -> int:
         report, records = check(document, configuration, secrets=env_secrets)
         if apply_enabled(configuration, document):
             cluster = Cluster(document, configuration, credential)
-            restart = None
+            restart, prepare = None, None
             if restart_enabled(configuration, document):
-                shell = NodeShell(configuration, running_container(configuration))
+                shell = NativeShell(configuration) if document["node"]["native"] else NodeShell(configuration, running_container(configuration))
                 tidy(directory, shell)
                 restart = (configuration, shell, lambda: run_play(document, configuration, check=False, secrets=env_secrets, restart=True))
-            report["apply"] = apply(document, report, records, directory, cluster, lambda published: run_play(published, configuration, check=False, secrets=env_secrets), env_secrets=env_secrets, restart=restart)
+                if document["node"]["native"]:
+                    def prepare() -> list[str]:
+                        fetched, returncode = run_play(document, configuration, check=False, part="host_stage_native.yml")
+                        return [] if returncode == 0 and not any(record["failed"] for record in fetched) else ["the k3s release binary could not be fetched"]
+            report["apply"] = apply(document, report, records, directory, cluster, lambda published: run_play(published, configuration, check=False, secrets=env_secrets), env_secrets=env_secrets, restart=restart, prepare=prepare)
     except (AgentError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
         # Only the agent's own messages are safe to repeat; another error's text may quote what was read.
         reason = str(error) if isinstance(error, AgentError) else type(error).__name__

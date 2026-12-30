@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import os
+import shutil
+import subprocess
 import unittest
 from pathlib import Path
 from typing import Any
@@ -10,7 +14,7 @@ from unittest import mock
 
 import yaml
 
-from test_host_agent import TASKS, Evaluation, agent, cross_host, flatten, included, state, tree
+from test_host_agent import ROOT, TASKS, Evaluation, agent, cross_host, flatten, included, state, tree
 
 SECRETS = {"k3s-token": "sentinel-k3s-token", "mesh-join-key": "sentinel-join-key"}
 
@@ -98,8 +102,54 @@ class NativeReportTest(Evaluation):
         report, _ = self.check_native()
         self.assertEqual(report["result"], "failed")
 
-    def test_it_is_never_applied_to(self) -> None:
-        self.assertTrue(agent.apply_blockers(self.document(), []))
+    def systemctl(self) -> Path:
+        log = self.work / "systemctl.log"
+        stub = self.work / "bin" / "systemctl"
+        stub.write_text(f"#!/bin/sh\necho \"$*\" >> {log}\n")
+        stub.chmod(0o755)
+        return log
+
+    def test_a_restart_run_writes_the_files_restarts_the_unit_and_clears_the_marker(self) -> None:
+        log = self.systemctl()
+        with mock.patch.dict("os.environ", {"DOCKER_LOG": str(self.log)}):
+            records, returncode = agent.run_play(self.document(), self.configuration, check=False, secrets=SECRETS, restart=True, extra_environment={"DOCKER_LOG": str(self.log)})
+        self.assertEqual((returncode, [record["task"] for record in records if record["failed"]]), (0, []), records)
+        self.assertEqual((self.node / "config" / "token").read_text(), SECRETS["k3s-token"])
+        # The actuator's scripts are placed for the first time here, so its watcher is restarted onto them.
+        self.assertEqual(log.read_text().splitlines(), ["daemon-reload", "try-restart fleet-role-actuator", "restart k3s-agent"])
+        self.assertFalse(list((self.node / "data").glob("fleet-restart-pending-*")))
+        report, records = self.check_native()
+        self.assertEqual(report["result"], "no_change_in_evaluated_parts", report)
+
+    def test_without_a_restart_run_nothing_is_written(self) -> None:
+        before = tree(self.node)
+        with mock.patch.dict("os.environ", {"DOCKER_LOG": str(self.log)}):
+            _, returncode = agent.run_play(self.document(), self.configuration, check=False, secrets=SECRETS, extra_environment={"DOCKER_LOG": str(self.log)})
+        self.assertNotEqual(returncode, 0)
+        self.assertEqual(tree(self.node), before)
+
+    def test_the_agent_s_files_are_the_ones_a_run_of_the_role_writes(self) -> None:
+        self.systemctl()
+        inventory = self.work / "site.json"
+        host = {"github_runner_cluster_tailnet_domain": "example.ts.net", **self.variables, "ansible_become": False}
+        members = {"server-a": {"github_runner_cluster_tailnet_domain": "example.ts.net"}, "server-b": {"github_runner_cluster_tailnet_domain": "example.ts.net"}, "server-c": {"github_runner_cluster_tailnet_domain": "example.ts.net"}, "agent-a": {**host, "github_runner_cluster_node_role": "agent"}}
+        inventory.write_text(json.dumps({"github_runner_cluster": {"hosts": members}}))
+        extra = self.work / "site-extra.json"
+        extra.write_text(json.dumps({"parity_host": "agent-a", "github_runner_cluster_k3s_token": SECRETS["k3s-token"], "github_runner_cluster_tailscale_join_key": SECRETS["mesh-join-key"]}))
+        environment = {**os.environ, "ANSIBLE_COLLECTIONS_PATH": str(ROOT / "playbooks" / "collections")}
+        playbook = shutil.which(os.environ.get("ANSIBLE_PLAYBOOK", "ansible-playbook")) or "ansible-playbook"
+        done = subprocess.run([playbook, "-i", str(inventory), str(ROOT / "tests" / "host_state" / "render_native_site.yml"), "-e", f"@{extra}"], env=environment, capture_output=True, text=True, check=False)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        document = self.document()
+        document.update(host="agent-a", node_name="agent-a")
+        document["node"].update(address="agent-a.example.ts.net", server_url="https://server-a.example.ts.net:6443", tls_sans=[f"server-{name}.example.ts.net" for name in "abc"], peer_server_urls=[f"https://server-{name}.example.ts.net:6443" for name in "abc"])
+        document["peers"] = [{"host": f"server-{name}", "node_name": f"server-{name}", "address": f"server-{name}.example.ts.net", "role": "server", "eligible": False, "native": False} for name in "abc"]
+        document["cluster"]["servers"] = [{"node_name": f"server-{name}", "address": f"server-{name}.example.ts.net"} for name in "abc"]
+        document["api_candidates"] = document["cluster"]["servers"]
+        with mock.patch.dict("os.environ", {"DOCKER_LOG": str(self.log)}):
+            _, records = agent.check(document, {**self.configuration, "host": "agent-a", "node_name": "agent-a"}, secrets=SECRETS, extra_environment={"DOCKER_LOG": str(self.log)})
+        written = [record["task"] for record in records if record["changed"] and record["file"] == "config.yml" and "waiting for a restart" not in record["task"]]
+        self.assertEqual(written, [])
 
     def test_an_install_written_before_native_support_still_annotates_through_its_container(self) -> None:
         report = agent.summarise(state(), [], returncode=0)
