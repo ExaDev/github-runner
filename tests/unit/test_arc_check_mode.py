@@ -28,7 +28,7 @@ _SPEC.loader.exec_module(k8s_api)
 # Kinds that live in no namespace, so their creation cannot be refused for a missing one.
 CLUSTER_SCOPED = {"ClusterRole", "ClusterRoleBinding", "CustomResourceDefinition", "Namespace", "Node", "PriorityClass"}
 # Tasks whose definition is a lookup or a loop variable that only ever holds cluster-scoped objects.
-CLUSTER_SCOPED_TASKS = {"Platform: create the priority class for the platform's own pods", "ARC CRDs: apply them"}
+CLUSTER_SCOPED_TASKS = {"Platform: create the priority class for the platform's own pods", "Platform: create the priority class of the runner pods room is held for","ARC CRDs: apply them"}
 
 BUILTIN_NAMESPACES = ["default", "kube-node-lease", "kube-public", "kube-system"]
 

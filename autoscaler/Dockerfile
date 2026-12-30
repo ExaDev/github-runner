@@ -23,9 +23,11 @@ COPY scripts/autoscaler-pack.jq /app/scripts/autoscaler-pack.jq
 COPY scripts/autoscaler-usage.jq /app/scripts/autoscaler-usage.jq
 COPY scripts/autoscaler-quantity.jq /app/scripts/autoscaler-quantity.jq
 COPY scripts/autoscaler-node.jq /app/scripts/autoscaler-node.jq
+COPY scripts/hold-room.sh /app/scripts/hold-room.sh
+COPY scripts/hold-room.jq /app/scripts/hold-room.jq
 COPY scripts/psi-reporter.sh /app/scripts/psi-reporter.sh
 COPY scripts/node-cache-pruner.sh /app/scripts/node-cache-pruner.sh
-RUN chmod +x /app/loop.sh /app/scripts/autoscaler.sh /app/scripts/psi-reporter.sh /app/scripts/node-cache-pruner.sh
+RUN chmod +x /app/loop.sh /app/scripts/autoscaler.sh /app/scripts/hold-room.sh /app/scripts/psi-reporter.sh /app/scripts/node-cache-pruner.sh
 
 WORKDIR /app
 ENTRYPOINT ["/app/loop.sh"]
