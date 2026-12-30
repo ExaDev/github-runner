@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import base64
 import datetime
+import email.utils
 import hashlib
 import importlib.util
 import json
@@ -41,14 +42,20 @@ MAX_PROBLEMS = 20
 # The Lease outlasts the longest apply and the health checks either side of it.
 LEASE_SECONDS = 2 * RUN_TIMEOUT_SECONDS
 APPLY_SETTING = "github_runner_cluster_host_agent_apply"
+RESTART_SETTING = "github_runner_cluster_host_agent_restart"
+# Set on this host's Node around a recreate, so that no other host recreates its own while one is under way or has failed.
+RESTART_ANNOTATION = "github-runner.exadev.com/host-agent-restart"
+# Written before this agent cordons its node, so that it only ever lifts a cordon of its own.
+CORDON_MARKER = "cordoned"
+POLL_SECONDS = 15
 # The task files whose changes an apply makes: files a node's container reads when it is next started or recreated, so writing them restarts nothing.
-APPLIED_FILES = frozenset({"project_files.yml", "node_files.yml", "env_file.yml"})
+APPLIED_FILES = frozenset({"project_files.yml", "node_files.yml", "env_file.yml", "node_password.yml"})
 # The keys of the host's Secret its .env needs; every other one is dropped unread.
 ENV_SECRETS = {"k3s-token": "github_runner_cluster_k3s_token", "mesh-join-key": "github_runner_cluster_host_mesh_join_key"}
 ETCD_LABEL = "node-role.kubernetes.io/etcd"
 # Written before an apply and removed after a successful one, so that a failed or killed apply of a desired state is never repeated.
 FAILURE_MARKER = "apply-failed.json"
-Send = Callable[[str, str, str, str, bytes | None], tuple[int, bytes]]
+Send = Callable[[str, str, str, str, bytes | None], tuple[Any, ...]]
 # How long an apply waits for the cluster to read healthy again, and how often it looks, so that one unanswered read does not mark it failed.
 HEALTH_SETTLE_ATTEMPTS = 10
 HEALTH_SETTLE_INTERVAL_SECONDS = 30
@@ -77,7 +84,6 @@ NOT_EVALUATED_FILES = {
     "compose_files_in_use.yml": "the Compose files a command can name",
     "fleet_role_move.yml": "the move of the role directory into its volume",
     "docker_role_record.yml": "the recorded role",
-    "node_password.yml": "the node password's volume",
     "mesh/main.yml": "the mesh and its join key",
     "start_servers.yml": "the server's containers, started one server at a time",
     "start_agent.yml": "the agent's container",
@@ -232,21 +238,21 @@ def read_credential(path: Path, owner: int = 0) -> dict[str, str]:
     return {"token": str(credential["token"]), "ca": str(credential["ca"])}
 
 
-def https_send(method: str, url: str, token: str, ca: str, body: bytes | None = None) -> tuple[int, bytes]:
-    """Return the status and body of a request of url with the bearer token, trusting only ca (base64 PEM). A status that reports an error is returned, not raised; OSError means no answer."""
+def https_send(method: str, url: str, token: str, ca: str, body: bytes | None = None) -> tuple[int, bytes, str]:
+    """Return the status, body and Date header of a request of url with the bearer token, trusting only ca (base64 PEM). A status that reports an error is returned, not raised; OSError means no answer."""
     context = ssl.create_default_context(cadata=base64.b64decode(ca).decode())
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/json", **({"Content-Type": "application/json"} if body is not None else {})}
     request = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
         with urllib.request.urlopen(request, context=context, timeout=REQUEST_TIMEOUT_SECONDS) as response:
-            return response.status, response.read()
+            return response.status, response.read(), response.headers.get("Date", "")
     except urllib.error.HTTPError as error:
-        return error.code, error.read()
+        return error.code, error.read(), error.headers.get("Date", "")
 
 
 def https_get(url: str, token: str, ca: str) -> bytes:
     """Return the body of a GET of url, as https_send makes it; OSError when it did not answer 200."""
-    status, body = https_send("GET", url, token, ca)
+    status, body, _ = https_send("GET", url, token, ca)
     if status != 200:
         raise OSError(f"HTTP {status}")
     return body
@@ -289,10 +295,11 @@ def inventory(document: Mapping[str, Any]) -> dict[str, Any]:
     return {GROUP: {"hosts": {document["host"]: variables}}}
 
 
-def extra_variables(document: Mapping[str, Any], apply: bool = False, secrets: Mapping[str, str] | None = None) -> dict[str, Any]:
+def extra_variables(document: Mapping[str, Any], apply: bool = False, secrets: Mapping[str, str] | None = None, restart: bool = False) -> dict[str, Any]:
     applying = {"github_runner_cluster_host_agent_applying": True} if apply else {}
     given = {ENV_SECRETS[key]: _unsafe(value) for key, value in (secrets or {}).items()}
-    return {"github_runner_cluster_host_state": _unsafe(dict(document)), **applying, **given}
+    restarting = {"github_runner_cluster_host_agent_restarting": True} if restart else {}
+    return {"github_runner_cluster_host_state": _unsafe(dict(document)), **applying, **restarting, **given}
 
 
 def ansible_command(configuration: Mapping[str, Any], hosts: Path, extra: Path, apply: bool = False) -> list[str]:
@@ -343,7 +350,7 @@ def _report(document: Mapping[str, Any], result: str, would_change: Sequence[str
     }
 
 
-def run_play(document: Mapping[str, Any], configuration: Mapping[str, Any], check: bool, extra_environment: Mapping[str, str] | None = None, secrets: Mapping[str, str] | None = None) -> tuple[list[dict[str, Any]], int]:
+def run_play(document: Mapping[str, Any], configuration: Mapping[str, Any], check: bool, extra_environment: Mapping[str, str] | None = None, secrets: Mapping[str, str] | None = None, restart: bool = False) -> tuple[list[dict[str, Any]], int]:
     """Run the per-host part for the published state, in check mode unless check is False, and return the callback's records and the exit status.
 
     :raises subprocess.TimeoutExpired: after killing the run's whole process group, so that nothing of it goes on writing.
@@ -353,7 +360,7 @@ def run_play(document: Mapping[str, Any], configuration: Mapping[str, Any], chec
         hosts, extra, records = work / "inventory.json", work / "extra.json", work / "records.json"
         hosts.write_text(json.dumps(inventory(document)))
         extra.touch(mode=0o600)
-        extra.write_text(json.dumps(extra_variables(document, apply=not check, secrets=secrets)))
+        extra.write_text(json.dumps(extra_variables(document, apply=not check, secrets=secrets, restart=restart)))
         identity = _as_user(configuration)
         if identity:
             hand_over(work, [hosts, extra], identity["user"], identity["group"])
@@ -421,15 +428,15 @@ def apply_blockers(document: Mapping[str, Any], records: Sequence[Mapping[str, A
     return blockers
 
 
-def _guard(configuration: Mapping[str, Any]) -> Any:
-    """Return the installed collection's cluster_guard module, whose Lease protocol the role follows. The agent's Python has no Ansible, of which the module needs only an exception class."""
-    path = Path(configuration["collections_path"]) / "ansible_collections" / "exadev" / "github_runner" / "plugins" / "filter" / "cluster_guard.py"
+def _guard(configuration: Mapping[str, Any], name: str = "cluster_guard") -> Any:
+    """Return a filter module of the installed collection, whose Lease protocol and version rules the role follows. The agent's Python has no Ansible, of which they need only an exception class."""
+    path = Path(configuration["collections_path"]) / "ansible_collections" / "exadev" / "github_runner" / "plugins" / "filter" / f"{name}.py"
     if importlib.util.find_spec("ansible") is None:
         errors = types.ModuleType("ansible.errors")
         errors.AnsibleFilterError = ValueError  # type: ignore[attr-defined]
         sys.modules.setdefault("ansible", types.ModuleType("ansible"))
         sys.modules.setdefault("ansible.errors", errors)
-    spec = importlib.util.spec_from_file_location("host_agent_cluster_guard", path)
+    spec = importlib.util.spec_from_file_location(f"host_agent_{name}", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -446,7 +453,8 @@ class Cluster:
         """Return the answer of the first API that gives one; status 0 when none does."""
         for base in self.configuration["api_urls"]:
             try:
-                return self.send(method, base + path, self.credential["token"], self.credential["ca"], None if body is None else json.dumps(body).encode())
+                status, answer = self.send(method, base + path, self.credential["token"], self.credential["ca"], None if body is None else json.dumps(body).encode())[:2]
+                return status, answer
             except OSError:
                 continue
         return 0, b""
@@ -468,10 +476,10 @@ class Cluster:
         status, _ = self._request("POST" if verb == "create" else "PUT", path, manifest)
         return status in (200, 201)
 
-    def claim(self, holder: str) -> str:
+    def claim(self, holder: str, seconds: int = LEASE_SECONDS) -> str:
         """Take the Lease as holder, and return "" when taken, else why not."""
         now = datetime.datetime.now(datetime.timezone.utc).timestamp()
-        claim = _guard(self.configuration).cluster_lease_claim(self._lease_read(), holder, now, LEASE_SECONDS, self.configuration["lease_name"], self.configuration["lease_namespace"])
+        claim = _guard(self.configuration).cluster_lease_claim(self._lease_read(), holder, now, seconds, self.configuration["lease_name"], self.configuration["lease_namespace"])
         if claim["state"] == "held":
             return f"the {self.configuration['lease_name']} Lease is held by {claim['holder']}"
         if not claim["verb"]:
@@ -489,7 +497,7 @@ class Cluster:
     def _etcd_healthy(self, address: str) -> bool:
         url = f"https://{address}:{self.document['cluster']['api_port']}/readyz/etcd"
         try:
-            status, body = self.send("GET", url, self.credential["token"], self.credential["ca"], None)
+            status, body = self.send("GET", url, self.credential["token"], self.credential["ca"], None)[:2]
         except OSError:
             return False
         return status == 200 and body.strip() == b"ok"
@@ -518,30 +526,185 @@ class Cluster:
         return reasons
 
 
+    def nodes(self) -> list[dict[str, Any]] | None:
+        status, body = self._request("GET", "/api/v1/nodes")
+        return json.loads(body)["items"] if status == 200 else None
+
+    def unsettled(self, window: int) -> list[str]:
+        """Return why another voter's k3s has not run long enough to lose this one's vote, one sentence each. k3s is one process, so its API server's own start is k3s's; the age is told from the same answer's Date, so no two clocks are compared. Whatever cannot be read is a reason."""
+        nodes = self.nodes()
+        if nodes is None:
+            return ["the cluster's nodes could not be read"]
+        addresses = {peer["node_name"]: peer["address"] for peer in self.document["peers"]}
+        reasons = []
+        for node in nodes:
+            name = node["metadata"]["name"]
+            if name == self.document["node_name"] or (node["metadata"].get("labels") or {}).get(ETCD_LABEL) != "true":
+                continue
+            url = f"https://{addresses.get(name, '')}:{self.document['cluster']['api_port']}/metrics"
+            try:
+                status, body, date = self.send("GET", url, self.credential["token"], self.credential["ca"], None)
+                started = next(float(line.split()[1]) for line in body.decode().splitlines() if line.startswith("process_start_time_seconds "))
+                age = email.utils.parsedate_to_datetime(date).timestamp() - started
+            except (OSError, ValueError, TypeError, StopIteration):
+                reasons.append(f"when k3s last started on {name} cannot be read")
+                continue
+            if status != 200 or age < window:
+                reasons.append(f"k3s on {name} has run for less than {window} seconds")
+        return reasons
+
+
+class NodeShell:
+    """What a restart does to this host's own node, through the node's container with its own kubelet credential, which the API lets change its own Node only."""
+
+    def __init__(self, configuration: Mapping[str, Any], container: str) -> None:
+        self.configuration, self.container = configuration, container
+
+    def _docker(self, *arguments: str) -> str:
+        done = subprocess.run(["docker", *arguments], env=_environment(self.configuration), cwd="/", stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=REQUEST_TIMEOUT_SECONDS * 2, check=False, **_as_user(self.configuration))
+        if done.returncode != 0:
+            raise OSError(f"docker {arguments[0]} failed")
+        return done.stdout.strip()
+
+    def _kubectl(self, *arguments: str) -> str:
+        return self._docker("exec", self.container, "kubectl", f"--kubeconfig={KUBELET_KUBECONFIG}", *arguments)
+
+    def cordon(self, on: bool) -> None:
+        self._kubectl("cordon" if on else "uncordon", self.configuration["node_name"])
+
+    def runner_pods(self) -> int:
+        """Return how many ARC runner pods on this node have not finished."""
+        listed = json.loads(self._kubectl("get", "pods", "--all-namespaces", "--selector", "actions-ephemeral-runner=True", "--field-selector", f"spec.nodeName={self.configuration['node_name']}", "--output", "json"))
+        return sum(pod["status"].get("phase") not in ("Succeeded", "Failed") for pod in listed["items"])
+
+    def heartbeat(self) -> str:
+        return self._kubectl("get", "lease", "--namespace", "kube-node-lease", self.configuration["node_name"], "--output", "jsonpath={.spec.renewTime}")
+
+    def started(self) -> str:
+        return self._docker("inspect", "--format", "{{.State.StartedAt}}", self.container)
+
+    def mark(self, value: str) -> None:
+        """Set RESTART_ANNOTATION on this node, or remove it for an empty value."""
+        self._kubectl("annotate", "node", self.configuration["node_name"], f"{RESTART_ANNOTATION}={value}" if value else f"{RESTART_ANNOTATION}-", "--overwrite")
+
+
+def restart_enabled(configuration: Mapping[str, Any], document: Mapping[str, Any]) -> bool:
+    """Whether to recreate the node's container too: apply_enabled, and both the install and the published state set the restart setting."""
+    return apply_enabled(configuration, document) and configuration.get("restart") is True and document["variables"].get(RESTART_SETTING) is True
+
+
+def restart_pending(records: Sequence[Mapping[str, Any]]) -> bool:
+    return any(record["changed"] and record["file"] == "restart_pending.yml" for record in records)
+
+
+def restart_refusals(document: Mapping[str, Any], configuration: Mapping[str, Any], cluster: Cluster, directory: Path) -> list[str]:
+    """Return why this node's container must not be recreated now, one sentence each; whatever cannot be read is a reason."""
+    nodes = cluster.nodes()
+    if nodes is None:
+        return ["the cluster's nodes could not be read"]
+    name = document["node_name"]
+    own = next((node for node in nodes if node["metadata"]["name"] == name), None)
+    if own is None:
+        return ["this host's node is not in the cluster's node list"]
+    reasons = []
+    if own.get("spec", {}).get("unschedulable") and not (directory / CORDON_MARKER).exists():
+        reasons.append("the node was cordoned by someone else")
+    if document["node"]["eligible"] and document["cluster"].get("role_controller"):
+        reasons.append("the role controller switches this host's containers")
+    for node in nodes:
+        mark = (node["metadata"].get("annotations") or {}).get(RESTART_ANNOTATION, "")
+        if mark and node["metadata"]["name"] != name:
+            reasons.append(f"a recreate of {node['metadata']['name']} is under way or failed ({mark.split(':')[0]})")
+    env = Path(configuration["project_dir"]) / ".env"
+    wanted = next((line.split("=", 1)[1] for line in env.read_text().splitlines() if line.startswith("K3S_VERSION=")), "")
+    listed = "".join(f"\n{node['metadata']['name']} {node['status']['nodeInfo']['kubeletVersion']} {'true' if (node['metadata'].get('labels') or {}).get('node-role.kubernetes.io/control-plane') == 'true' else ''}" for node in nodes)
+    running = own["status"]["nodeInfo"]["kubeletVersion"]
+    server = (own["metadata"].get("labels") or {}).get("node-role.kubernetes.io/control-plane") == "true"
+    reasons += _guard(configuration, "cluster_versions").cluster_k3s_version_change_blockers(wanted, name, f"k3s version {running}", [{"item": "api", "rc": 0, "stdout": "running" + listed}], "server" if server else "agent")
+    if (own["metadata"].get("labels") or {}).get(ETCD_LABEL) == "true":
+        reasons += cluster.unsettled(int(configuration["stability_window_seconds"]))
+    return reasons
+
+
+def _until(ready: Callable[[], bool], seconds: int, wait: Callable[[float], None]) -> bool:
+    for _ in range(seconds // POLL_SECONDS + 1):
+        try:
+            if ready():
+                return True
+        except OSError:
+            pass
+        wait(POLL_SECONDS)
+    return False
+
+
+def recreate(configuration: Mapping[str, Any], cluster: Cluster, shell: NodeShell, directory: Path, digest: str, start: Callable[[], tuple[list[dict[str, Any]], int]], wait: Callable[[float], None]) -> tuple[str, list[str], bool]:
+    """Recreate this node's container: cordon, wait for its runner pods, mark, start, wait until it is back. Return the outcome's state, its reasons and whether the node was touched, from which point the Lease must not be given back on failure."""
+    marker = directory / CORDON_MARKER
+    marker.touch()
+    touched = False
+    try:
+        shell.cordon(True)
+        if not _until(lambda: shell.runner_pods() == 0, int(configuration["runner_wait_seconds"]), wait):
+            return "waiting", ["runner pods are still running on this node"], False
+        unhealthy = cluster.unhealthy()
+        if unhealthy:
+            return "waiting", unhealthy, False
+        shell.mark(f"applying:{digest[:12]}")
+        touched = True
+        records, returncode = start()
+        failed = [record["task"] for record in records if record["failed"]]
+        if returncode != 0 or failed:
+            return "failed", [f"failed: {name}" for name in failed] or ["the recreate did not complete"], True
+        started = shell.started()[:19]
+        if not _until(lambda: shell.heartbeat()[:19] > started and not cluster.unhealthy(), int(configuration["ready_seconds"]), wait):
+            return "failed", ["the node did not come back healthy"], True
+        shell.mark("")
+        shell.cordon(False)
+        marker.unlink()
+        return "restarted", [], True
+    finally:
+        # Before the container is touched, any way out leaves the node schedulable again.
+        if not touched and marker.exists():
+            shell.cordon(False)
+            marker.unlink()
+
+
+def tidy(directory: Path, shell: NodeShell) -> None:
+    """Lift a cordon and mark this agent left, once no failed apply holds them: a run of site.yml has converged the host, or the agent stopped before touching it."""
+    if (directory / CORDON_MARKER).exists() and not (directory / FAILURE_MARKER).exists():
+        shell.mark("")
+        shell.cordon(False)
+        (directory / CORDON_MARKER).unlink()
+
+
 def _outcome(state: str, reasons: Sequence[str] = ()) -> dict[str, Any]:
     return {"state": state, "reasons": list(reasons)}
 
 
-def apply(document: Mapping[str, Any], report: Mapping[str, Any], records: Sequence[Mapping[str, Any]], directory: Path, cluster: Cluster, run: Callable[[Mapping[str, Any]], tuple[list[dict[str, Any]], int]], wait: Callable[[float], None] = time.sleep, env_secrets: Mapping[str, str] | None = None) -> dict[str, Any]:
+def apply(document: Mapping[str, Any], report: Mapping[str, Any], records: Sequence[Mapping[str, Any]], directory: Path, cluster: Cluster, run: Callable[[Mapping[str, Any]], tuple[list[dict[str, Any]], int]], wait: Callable[[float], None] = time.sleep, env_secrets: Mapping[str, str] | None = None, restart: tuple[Mapping[str, Any], NodeShell, Callable[[], tuple[list[dict[str, Any]], int]]] | None = None) -> dict[str, Any]:
     """Apply the per-host part that report and records, a check run's, say would change, and return the outcome.
 
     One host applies at a time: the fleet-regrade Lease is held for the run, and the cluster must be healthy before and after. A refusal or an unhealthy cluster before the apply writes nothing and is tried again at the next run. Once the apply starts, a failure leaves the Lease to expire and FAILURE_MARKER in directory, and that desired state is not applied again. An agent told to stop gives the Lease back, since the run stopping it needs it, and keeps the marker.
     """
     if report["result"] not in ("would_change", "no_change_in_evaluated_parts"):
         return _outcome("refused", [f"the check run's result is {report['result']}"])
+    pending = restart is not None and restart_pending(records)
     if not any(record["changed"] for record in records):
         return _outcome("nothing_to_apply")
     blockers = apply_blockers(document, records)
     if blockers:
         return _outcome("refused", blockers)
-    if not any(record["changed"] and record["file"] in APPLIED_FILES for record in records):
+    if not pending and not any(record["changed"] and record["file"] in APPLIED_FILES for record in records):
         return _outcome("nothing_to_apply")
     marker = directory / FAILURE_MARKER
     digest = hashlib.sha256(json.dumps([document, env_secrets or {}], sort_keys=True).encode()).hexdigest()
     if marker.exists() and json.loads(marker.read_text())["digest"] == digest:
         return _outcome("held_after_failure", ["an apply of this desired state failed; it is not tried again until the state changes or site.yml is run"])
     holder = f"host-agent/{document['node_name']}/{secrets.token_hex(10)}"
-    refusal = cluster.claim(holder)
+    seconds = LEASE_SECONDS
+    if restart is not None:
+        seconds += int(restart[0]["runner_wait_seconds"]) + int(restart[0]["ready_seconds"])
+    refusal = cluster.claim(holder, seconds)
     if refusal:
         return _outcome("waiting", [refusal])
     started = False
@@ -572,9 +735,29 @@ def apply(document: Mapping[str, Any], report: Mapping[str, Any], records: Seque
         reasons = [f"the apply did not complete ({type(error).__name__})"]
     if reasons:
         return _outcome("failed", reasons)
+    state = "applied"
+    if restart is not None and restart_pending(applied):
+        configuration, shell, start = restart
+        refusals = restart_refusals(document, configuration, cluster, directory)
+        if refusals:
+            state, reasons, touched = "waiting", refusals, False
+        else:
+            try:
+                state, reasons, touched = recreate(configuration, cluster, shell, directory, digest, start, wait)
+            except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
+                state, reasons, touched = "failed", [f"the recreate did not complete ({type(error).__name__})"], (directory / CORDON_MARKER).exists()
+            except Terminated:
+                # The cordon marker survives only once the container was touched.
+                if not (directory / CORDON_MARKER).exists():
+                    cluster.release(holder)
+                raise
+        if state == "failed":
+            if touched:
+                shell.mark(f"failed:{digest[:12]}")
+            return _outcome("failed", reasons)
     marker.unlink()
     cluster.release(holder)
-    return _outcome("applied")
+    return _outcome(state, reasons)
 
 
 def annotate_command(configuration: Mapping[str, Any], container: str, report: Mapping[str, Any]) -> list[str]:
@@ -626,7 +809,13 @@ def main() -> int:
         report, records = check(document, configuration, secrets=env_secrets)
         if apply_enabled(configuration, document):
             cluster = Cluster(document, configuration, credential)
-            report["apply"] = apply(document, report, records, directory, cluster, lambda published: run_play(published, configuration, check=False, secrets=env_secrets), env_secrets=env_secrets)
+            restart = None
+            if restart_enabled(configuration, document):
+                container = configuration["node_containers"][0 if document["node"]["inventory_role"] == "server" else 1]
+                shell = NodeShell(configuration, container)
+                tidy(directory, shell)
+                restart = (configuration, shell, lambda: run_play(document, configuration, check=False, secrets=env_secrets, restart=True))
+            report["apply"] = apply(document, report, records, directory, cluster, lambda published: run_play(published, configuration, check=False, secrets=env_secrets), env_secrets=env_secrets, restart=restart)
     except (AgentError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
         # Only the agent's own messages are safe to repeat; another error's text may quote what was read.
         reason = str(error) if isinstance(error, AgentError) else type(error).__name__

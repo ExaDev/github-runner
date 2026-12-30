@@ -43,10 +43,14 @@ class FakeApi:
         self.unhealthy_etcd: set[str] = set()
         self.conflict = False
         self.lease_status = 0
+        # Seconds since the epoch at which each voter's k3s started: a day before the Date every answer carries.
+        self.started = 1798545600.0
         self.requests: list[tuple[str, str]] = []
 
     def __call__(self, method: str, url: str, token: str, ca: str, body: bytes | None = None) -> tuple[int, bytes]:
         self.requests.append((method, url))
+        if url.endswith("/metrics"):
+            return 200, f"process_start_time_seconds {self.started}\n".encode(), "Wed, 30 Dec 2026 12:00:00 GMT"
         if url.endswith("/readyz/etcd"):
             host = url.split("//")[1].split(":")[0]
             return (500, b"etcd failed") if host in self.unhealthy_etcd else (200, b"ok")
@@ -379,6 +383,188 @@ class EnvTest(Evaluation):
         self.assertEqual((project / ".env").read_text(), "K3S_TOKEN=old\n")
 
 
+def change_restart() -> dict[str, Any]:
+    return change("restart_pending.yml", "Report that the container would be recreated")
+
+
+class FakeShell:
+    """This host's node as the agent reaches it through its container."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.pods = 0
+        self.beat = "2999-01-01T00:00:00.000000Z"
+
+    def cordon(self, on: bool) -> None:
+        self.calls.append("cordon" if on else "uncordon")
+
+    def runner_pods(self) -> int:
+        return self.pods
+
+    def heartbeat(self) -> str:
+        return self.beat
+
+    def started(self) -> str:
+        return "2026-12-30T12:00:00.000000000Z"
+
+    def mark(self, value: str) -> None:
+        self.calls.append(f"mark {value.split(':')[0]}")
+
+
+class RestartTest(ApplyTest):
+    """The recreate that follows an apply where Compose's configuration changed."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        project = self.directory / "project"
+        project.mkdir()
+        (project / ".env").write_text("K3S_VERSION=v1.34.1-k3s1\n")
+        self.settings.update(restart=True, project_dir=str(project), runner_wait_seconds=30, ready_seconds=30, stability_window_seconds=900)
+        for item in self.api.nodes:
+            item["status"]["nodeInfo"] = {"kubeletVersion": "v1.34.1+k3s1"}
+            item["metadata"]["labels"]["node-role.kubernetes.io/control-plane"] = "true" if item["metadata"]["name"].startswith("server") else ""
+        self.shell = FakeShell()
+        self.starts = 0
+        self.start_code = 0
+
+    def start(self) -> tuple[list[dict[str, Any]], int]:
+        self.starts += 1
+        return [change("restart.yml")], self.start_code
+
+    def restart(self, document: dict[str, Any] | None = None) -> dict[str, Any]:
+        document = document or enabled_state(**{"github_runner_cluster_host_agent_restart": True})
+        cluster = agent.Cluster(document, self.settings, CREDENTIAL, send=self.api)
+        records = [change_restart()]
+
+        def write(_: Mapping[str, Any]) -> tuple[list[dict[str, Any]], int]:
+            return records, 0
+
+        outcome: dict[str, Any] = agent.apply(document, agent.summarise(document, records, returncode=0), records, self.directory, cluster, write, wait=lambda _: None, restart=(self.settings, self.shell, self.start))
+        return outcome
+
+    def test_it_needs_the_apply_setting_and_its_own_in_both_places(self) -> None:
+        both = enabled_state(github_runner_cluster_host_agent_restart=True)
+        self.assertTrue(agent.restart_enabled({"apply": True, "restart": True}, both))
+        for settings, document in (({"apply": True}, both), ({"restart": True}, both), ({"apply": True, "restart": True}, enabled_state())):
+            self.assertFalse(agent.restart_enabled(settings, document))
+
+    def test_it_cordons_marks_starts_and_gives_everything_back(self) -> None:
+        outcome = self.restart()
+        self.assertEqual(outcome["state"], "restarted", outcome)
+        self.assertEqual(self.shell.calls, ["cordon", "mark applying", "mark ", "uncordon"])
+        self.assertEqual((self.starts, self.api.holder), (1, ""))
+        self.assertFalse((self.directory / "cordoned").exists())
+
+    def test_runner_pods_that_do_not_finish_leave_the_node_as_it_was(self) -> None:
+        self.shell.pods = 1
+        outcome = self.restart()
+        self.assertEqual(outcome["state"], "waiting", outcome)
+        self.assertEqual((self.shell.calls, self.starts, self.api.holder), (["cordon", "uncordon"], 0, ""))
+        self.shell.pods = 0
+        self.assertEqual(self.restart()["state"], "restarted", "a refused recreate is found again")
+
+    def test_it_refuses_before_touching_the_node(self) -> None:
+        def cordoned(api: FakeApi) -> None:
+            api.nodes[0]["spec"] = {"unschedulable": True}
+
+        def peer(state_: str) -> Any:
+            return lambda api: api.nodes[2]["metadata"].__setitem__("annotations", {agent.RESTART_ANNOTATION: f"{state_}:abc"})
+
+        def young(api: FakeApi) -> None:
+            api.started = 1798631900.0
+
+        def newer(api: FakeApi) -> None:
+            api.nodes[0]["status"]["nodeInfo"]["kubeletVersion"] = "v1.35.0+k3s1"
+
+        for name, setup in (("cordoned by someone else", cordoned), ("a peer applying", peer("applying")), ("a peer failed", peer("failed")), ("a voter that just started", young), ("a downgrade", newer)):
+            with self.subTest(name):
+                self.setUp()
+                setup(self.api)
+                outcome = self.restart()
+                self.assertEqual(outcome["state"], "waiting", outcome)
+                self.assertEqual((self.shell.calls, self.starts, self.api.holder), ([], 0, ""))
+
+    def test_an_unreadable_start_time_refuses(self) -> None:
+        send = self.api.__call__
+
+        def no_metrics(method: str, url: str, token: str, ca: str, body: bytes | None = None) -> tuple[Any, ...]:
+            return (403, b"", "") if url.endswith("/metrics") else send(method, url, token, ca, body)
+
+        document = enabled_state()
+        cluster = agent.Cluster(document, self.settings, CREDENTIAL, send=no_metrics)
+        self.assertTrue(cluster.unsettled(900))
+
+    def test_a_node_that_does_not_come_back_keeps_the_lease_and_stays_marked(self) -> None:
+        self.shell.beat = "2000-01-01T00:00:00.000000Z"
+        outcome = self.restart()
+        self.assertEqual(outcome["state"], "failed", outcome)
+        self.assertEqual(self.shell.calls, ["cordon", "mark applying", "mark failed"])
+        self.assertNotEqual(self.api.holder, "")
+        self.assertTrue(self.marker().exists() and (self.directory / "cordoned").exists())
+        agent.tidy(self.directory, self.shell)
+        self.assertTrue((self.directory / "cordoned").exists(), "held while the failure stands")
+        self.marker().unlink()
+        agent.tidy(self.directory, self.shell)
+        self.assertEqual(self.shell.calls[-2:], ["mark ", "uncordon"])
+
+    def test_termination_gives_the_lease_back_only_before_the_container_is_touched(self) -> None:
+        def stop() -> Any:
+            raise agent.Terminated()
+
+        self.shell.runner_pods = stop  # type: ignore[method-assign]
+        with self.assertRaises(agent.Terminated):
+            self.restart()
+        self.assertEqual((self.shell.calls, self.api.holder), (["cordon", "uncordon"], ""))
+        self.setUp_again()
+        self.start = stop  # type: ignore[method-assign]
+        with self.assertRaises(agent.Terminated):
+            self.restart()
+        self.assertNotEqual(self.api.holder, "")
+        self.assertTrue((self.directory / "cordoned").exists())
+
+    def setUp_again(self) -> None:
+        self.api.lease = None
+        self.marker().unlink(missing_ok=True)
+        self.shell = FakeShell()
+
+
+# The base class's own tests run once, in ApplyTest.
+for _name in [name for name in dir(ApplyTest) if name.startswith("test_")]:
+    setattr(RestartTest, _name, None)
+
+
+# A running server container made from one configuration, while Compose now renders another, which `up` accepts.
+RECREATE_DOCKER = APPLY_DOCKER.replace('''case "$1 $2" in
+''', '''case "$*" in
+  *"config --hash"*) echo "k3s new-hash"; exit 0 ;;
+  *"up --detach"*) exit 0 ;;
+  *com.docker.compose.config-hash*) echo old-hash; exit 0 ;;
+  "volume ls"*k3s-node*) echo github-runner_k3s-node; exit 0 ;;
+esac
+case "$1 $2" in
+  "ps --all") case "$*" in *k3s-agent*) echo "" ;; *) echo running ;; esac ;;
+''', 1)
+
+
+class RecreateTaskTest(Evaluation):
+    """The tasks that find a container Compose would recreate, and recreate it."""
+
+    def run_part(self, restart: bool) -> list[dict[str, Any]]:
+        (self.work / "bin" / "docker").write_text(RECREATE_DOCKER)
+        (self.work / "home" / ".github-runner" / "k3s").mkdir(exist_ok=True)
+        with mock.patch.dict("os.environ", {"DOCKER_LOG": str(self.log)}):
+            records, returncode = agent.run_play(enabled_state(), self.configuration, check=False, restart=restart, extra_environment={"DOCKER_LOG": str(self.log)})
+        self.assertEqual((returncode, [record["task"] for record in records if record["failed"]]), (0, []), records)
+        return records
+
+    def test_a_changed_configuration_is_reported_and_only_a_restart_run_starts_compose(self) -> None:
+        self.assertTrue(agent.restart_pending(self.run_part(restart=False)))
+        self.assertFalse([call for call in self.calls() if "up --detach" in call])
+        self.run_part(restart=True)
+        [up] = [call for call in self.calls() if "up --detach" in call]
+        self.assertIn("--profile server", up)
+
+
 class InstallTest(unittest.TestCase):
     def test_the_install_writes_the_setting_and_clears_a_failed_apply(self) -> None:
         text = (TASKS / "host_agent_install.yml").read_text()
@@ -392,6 +578,7 @@ class InstallTest(unittest.TestCase):
 for _name in [name for name in dir(Evaluation) if name.startswith("test_")]:
     setattr(PerHostApplyTest, _name, None)
     setattr(EnvTest, _name, None)
+    setattr(RecreateTaskTest, _name, None)
 del Evaluation
 
 
