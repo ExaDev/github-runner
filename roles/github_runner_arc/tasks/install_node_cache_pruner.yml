@@ -84,14 +84,17 @@
 
     - name: "Node cache: the namespaces its RBAC lives in"
       kubernetes.core.k8s:
-        definition: >-
-          [{% for namespace in ([github_runner_arc_platform_namespace] + (github_runner_arc_fleet.profiles | map(attribute='namespace') | list)) | unique %}{{
-            {'apiVersion': 'v1', 'kind': 'Namespace', 'metadata': {'name': namespace}} | to_json
-          }}{{ ',' if not loop.last }}{% endfor %}]
+        definition: "{{ github_runner_arc_definitions | from_json }}"
       register: github_runner_arc_api_call
       until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
       retries: "{{ github_runner_arc_api_retries }}"
       delay: "{{ github_runner_arc_api_delay }}"
+      vars:
+        # Built as JSON and parsed: ansible-core 2.19 and later leave a templated string a string.
+        github_runner_arc_definitions: >-
+          [{% for namespace in ([github_runner_arc_platform_namespace] + (github_runner_arc_fleet.profiles | map(attribute='namespace') | list)) | unique %}{{
+          {'apiVersion': 'v1', 'kind': 'Namespace', 'metadata': {'name': namespace}} | to_json
+          }}{{ ',' if not loop.last }}{% endfor %}]
 
     - name: "Node cache: the pruner's manifests"
       ansible.builtin.set_fact:
