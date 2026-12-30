@@ -1,0 +1,26 @@
+---
+# Writes one host's .env as site.yml does (the facts tasks/main.yml's own task files set, then its own "Template .env" task, taken from that file by the test), for tests/unit/test_host_agent_env_parity.py. What a run measures on the host, the link's medium and a Colima node's storage bound, is passed as `measured`.
+- name: Write the node's .env as a run of the role does
+  hosts: "{{ parity_host }}"
+  connection: local
+  gather_facts: true
+  tasks:
+    - name: Work out the topology
+      ansible.builtin.include_role:
+        name: exadev.github_runner.github_runner_cluster
+        tasks_from: topology.yml
+
+    - name: Take the role the inventory gives, and what the run measured
+      ansible.builtin.set_fact:
+        github_runner_cluster_docker_role: "{{ github_runner_cluster_effective_node_role }}"
+        github_runner_cluster_link: "{{ measured.link }}"
+        github_runner_cluster_colima_storage: "{{ measured.storage }}"
+
+    - name: Publish the mesh's join key and control server
+      ansible.builtin.include_role:
+        name: exadev.github_runner.github_runner_cluster
+        tasks_from: mesh/tailscale.yml
+        public: true
+
+    - name: Run the role's own task that writes .env
+      ansible.builtin.include_tasks: "{{ env_task }}"
