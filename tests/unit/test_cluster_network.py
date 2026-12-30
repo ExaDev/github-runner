@@ -112,7 +112,7 @@ class ComposeFileListTest(unittest.TestCase):
         self.assertEqual(files, ["docker-compose.yml", "docker-compose.mesh.yml", "compose.extra.yml", "docker-compose.host-network.yml"])
 
     def test_the_role_copies_the_host_network_file_to_the_host(self) -> None:
-        tasks = (ROOT / "roles" / "github_runner_cluster" / "tasks" / "main.yml").read_text()
+        tasks = (ROOT / "roles" / "github_runner_cluster" / "tasks" / "project_files.yml").read_text()
         self.assertIn("{src: docker-compose.host-network.yml, mode: \"0644\"}", tasks)
 
 

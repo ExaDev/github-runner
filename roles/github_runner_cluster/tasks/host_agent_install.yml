@@ -112,7 +112,7 @@
         argv: "{{ item.argv }}"
         creates: "{{ item.creates }}"
       loop:
-        - argv: ["{{ github_runner_cluster_host_agent_venv_python }}", -m, venv, "{{ github_runner_cluster_host_agent_dir }}/venv-{{ github_runner_cluster_host_agent_ansible_core_version }}"]
+        - argv: ["{{ github_runner_cluster_host_agent_venv_python or ansible_facts['python']['executable'] }}", -m, venv, "{{ github_runner_cluster_host_agent_dir }}/venv-{{ github_runner_cluster_host_agent_ansible_core_version }}"]
           creates: "{{ github_runner_cluster_host_agent_dir }}/venv-{{ github_runner_cluster_host_agent_ansible_core_version }}/bin/pip"
         - argv: ["{{ github_runner_cluster_host_agent_dir }}/venv-{{ github_runner_cluster_host_agent_ansible_core_version }}/bin/pip", install, --quiet, --prefer-binary, "ansible-core=={{ github_runner_cluster_host_agent_ansible_core_version }}"]
           creates: "{{ github_runner_cluster_host_agent_dir }}/venv-{{ github_runner_cluster_host_agent_ansible_core_version }}/bin/ansible-playbook"  # ansible-path-ok: the agent's own virtualenv on the host
