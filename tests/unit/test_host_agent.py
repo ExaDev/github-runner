@@ -252,6 +252,8 @@ ALLOWED_UNDER_CHECK = {
     "docker_context.yml": {"Read how the host chooses its Docker daemon"},
     "fleet_role_volume.yml": {"Read which of those files the fleet-role volume holds"},
     "docker_role.yml": {"Read the role this host's role file records", "Read which of this host's node containers run"},
+    "node_password.yml": {"Read whether this node's password volume exists and whether its container does"},
+    "restart_pending.yml": {"Read the configuration hash this node's container was made from", "Read the configuration hash Compose renders now"},
     "node_files.yml": {"Write the containerd template into the node-files volume", "Write the entrypoint into the node-files volume"},
 }
 CROSS_HOST = re.compile(r"delegate_to|delegate_facts|hostvars|groups\[|\bgroups\.|ansible_play_hosts|ansible_play_batch|run_once|add_host")

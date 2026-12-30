@@ -614,6 +614,8 @@ github_runner_cluster_k3s_binary: "{{ github_runner_cluster_native_bin_dir }}/k3
 github_runner_cluster_host_agent: false
 # Let the host agent apply its host's configuration: the Compose files, k3s build context and node entrypoint only, under the fleet-regrade Lease and between health checks (docs/host-agent.md). It starts and restarts nothing. It takes effect where both a run of site.yml installed the agent with it and the published desired state carries it, so false in the inventory turns it off at the next reconciler pass. A YAML boolean.
 github_runner_cluster_host_agent_apply: false
+# With the apply setting, also let the agent recreate its node's container where a change needs it: under the fleet-regrade Lease, with the node cordoned and empty of runner pods, one host at a time (docs/host-agent.md). Set the same way, a YAML boolean.
+github_runner_cluster_host_agent_restart: false
 github_runner_cluster_host_agent_namespace: "{{ github_runner_arc_host_state_namespace | default('github-runner-hosts') }}"
 # Root's own directory, in no place Homebrew makes writable by another user, since the launchd or systemd unit runs what is in it as root.
 github_runner_cluster_host_agent_dir: "{{ '/Library/github-runner-host-agent' if ansible_facts['system'] == 'Darwin' else '/usr/local/lib/github-runner-host-agent' }}"
