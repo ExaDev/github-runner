@@ -1,3 +1,9 @@
+## [4.24.0](https://github.com/ExaDev/github-runner/compare/v4.23.0...v4.24.0) (2026-12-30)
+
+### Features
+
+* **cluster:** let the host agent take up a newer release from GitHub ([600a874](https://github.com/ExaDev/github-runner/commit/600a874421d1355b5d4e98b01926c7eb60f6b72a)), closes [ExaDev/github-runner#465](https://github.com/ExaDev/github-runner/issues/465)
+
 ## [4.23.0](https://github.com/ExaDev/github-runner/compare/v4.22.0...v4.23.0) (2026-12-30)
 
 ### Features
