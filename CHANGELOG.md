@@ -1,3 +1,20 @@
+## [4.21.0](https://github.com/ExaDev/github-runner/compare/v4.20.2...v4.21.0) (2026-12-30)
+
+### Features
+
+* **arc:** grant hosts that apply their state the access an apply needs ([97d5107](https://github.com/ExaDev/github-runner/commit/97d5107c6cee167c18c46c92b2474170dadade97)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** let the host agent apply its files under the regrade Lease ([c9316d5](https://github.com/ExaDev/github-runner/commit/c9316d53dbcbfd66160a9f24da29aeaff1a5820c)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+
+### Bug Fixes
+
+* **cluster:** keep the role and ARC task rules with the host agent steps ([d6e13ab](https://github.com/ExaDev/github-runner/commit/d6e13ab3912a47c032fbfb0b6eaf381b5410cb18)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** stop the host agent for a site.yml run ([9f6eb38](https://github.com/ExaDev/github-runner/commit/9f6eb38160f0ea33bc51686a7879f76bb27d2977)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+
+### Tests
+
+* **cluster:** check the lease protocol on the agent's own Python ([e81e9fa](https://github.com/ExaDev/github-runner/commit/e81e9fa8a37a6d312dafbccc195975647cab1759)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** list the host agent apply switch among the declared defaults ([bdfd7dd](https://github.com/ExaDev/github-runner/commit/bdfd7dd69a613a2b057aa74736e4ac9e7c4b35f1)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+
 ## [4.20.2](https://github.com/ExaDev/github-runner/compare/v4.20.1...v4.20.2) (2026-12-30)
 
 ### Bug Fixes
