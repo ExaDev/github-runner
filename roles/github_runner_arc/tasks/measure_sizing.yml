@@ -1,7 +1,7 @@
 ---
-# Included with `github_runner_arc_measure` set to an expanded profile whose sizing is measured (see plugins/filter/arc.py's arc_measured_max_runners): from install_scale_set_profile.yml for an ordinary profile, where the result becomes the release's maxRunners, and from install_platform.yml for the autoscaled one, where it becomes the autoscaler's ceiling. Reads every Node and every running Pod, so the kubeconfig needs cluster-wide read access to both; read-only, so it also runs under --check. The result is recorded under the profile's label in github_runner_arc_measured_sizing.
+# Included with `github_runner_arc_measures` set to the expanded profiles whose sizing is measured (see plugins/filter/arc.py's arc_measured_max_runners): from install_scale_sets.yml for ordinary profiles, where the result becomes each release's maxRunners, and from install_platform.yml for the autoscaled one, where it becomes the autoscaler's ceiling. Reads every Node and every running Pod once, so the kubeconfig needs cluster-wide read access to both; read-only, so it also runs under --check. The result is recorded under the profile's label in github_runner_arc_measured_sizing.
 
-- name: Read the nodes for {{ github_runner_arc_measure.label }}
+- name: Read the nodes
   kubernetes.core.k8s_info:
     kind: Node
   register: github_runner_arc_measure_nodes
@@ -9,7 +9,7 @@
   retries: "{{ github_runner_arc_api_retries }}"
   delay: "{{ github_runner_arc_api_delay }}"
 
-- name: Read the pods that still hold requests for {{ github_runner_arc_measure.label }}
+- name: Read the pods that still hold requests
   kubernetes.core.k8s_info:
     kind: Pod
     field_selectors:
@@ -21,7 +21,7 @@
   delay: "{{ github_runner_arc_api_delay }}"
 
 # The same nodeSelector the runner pods get (scale-set-overlay.yaml.j2), and the pods of every scale set in the fleet left out, so that runners already running never lower the ceiling they are sized by.
-- name: Work out how many runners fit on the eligible nodes for {{ github_runner_arc_measure.label }}
+- name: Work out how many runners fit on the eligible nodes
   ansible.builtin.set_fact:
     github_runner_arc_measured_sizing: >-
       {{
@@ -35,13 +35,21 @@
                 github_runner_arc_fleet.profiles | map(attribute='namespace') | list,
                 github_runner_arc_measure.tolerations)})
       }}
+  loop: "{{ github_runner_arc_measures }}"
+  loop_control:
+    loop_var: github_runner_arc_measure
+    label: "{{ github_runner_arc_measure.label }}"
 
-- name: Fail when the runner ceiling cannot be measured for {{ github_runner_arc_measure.label }}
+- name: Fail when a runner ceiling cannot be measured
   ansible.builtin.fail:
     msg: "{{ github_runner_arc_measure.label }}: {{ github_runner_arc_measured_sizing[github_runner_arc_measure.label].errors | join('; ') }}"
   when: github_runner_arc_measured_sizing[github_runner_arc_measure.label].errors | length > 0
+  loop: "{{ github_runner_arc_measures }}"
+  loop_control:
+    loop_var: github_runner_arc_measure
+    label: "{{ github_runner_arc_measure.label }}"
 
-- name: Report the measured runner ceiling for {{ github_runner_arc_measure.label }}
+- name: Report the measured runner ceilings
   ansible.builtin.debug:
     msg:
       max_runners: "{{ github_runner_arc_measured.max_runners }}"
@@ -50,3 +58,7 @@
       skipped_nodes: "{{ github_runner_arc_measured.skipped_nodes }}"
   vars:
     github_runner_arc_measured: "{{ github_runner_arc_measured_sizing[github_runner_arc_measure.label] }}"
+  loop: "{{ github_runner_arc_measures }}"
+  loop_control:
+    loop_var: github_runner_arc_measure
+    label: "{{ github_runner_arc_measure.label }}"

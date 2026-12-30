@@ -2252,7 +2252,7 @@ _FINISHED_RUNNER_PHASES = ("Succeeded", "Failed")
 def arc_departed_scale_sets(namespaces: Sequence[Mapping[str, Any]], profiles: Sequence[Mapping[str, Any]], labels: Mapping[str, str], release_annotation: str, protected: Sequence[str]) -> dict[str, Any]:
     """Return the scale sets whose profiles have left the inventory, from the namespaces the role marked as a scale set's own, and the reasons any marked namespace cannot be acted on.
 
-    The role marks a scale set's namespace on every run that installs the profile (install_scale_set_profile.yml): it carries every one of labels, and release_annotation names the release installed there. A namespace is departed when it carries the whole marker and no profile of the cluster maps to it: profiles holds every host's, not this host's alone, so one host never removes a scale set another installs. A namespace without the whole marker is never departed, however its name looks, so one whose profile left before the role first marked it is never touched.
+    The role marks a scale set's namespace on every run that installs the profile (install_scale_sets.yml): it carries every one of labels, and release_annotation names the release installed there. A namespace is departed when it carries the whole marker and no profile of the cluster maps to it: profiles holds every host's, not this host's alone, so one host never removes a scale set another installs. A namespace without the whole marker is never departed, however its name looks, so one whose profile left before the role first marked it is never touched.
 
     Invariants, each refused loudly rather than skipped: a protected namespace (Kubernetes' own, the controller's, the platform's, the registry cache's) is never departed, even marked; a marker without a release is an error, since what to remove would be a guess.
 
@@ -2442,6 +2442,82 @@ def arc_node_taint_patches(nodes: Sequence[Mapping[str, Any]], desired: Mapping[
     return {"patches": patches, "missing": missing}
 
 
+def arc_render_scale_set(values: Mapping[str, Any], profile: Mapping[str, Any], settings: Mapping[str, Any]) -> dict[str, Any]:
+    """Make everything one scale set installs from its base values, so the role renders a profile in one step instead of one task per addition.
+
+    The additions run in this order, each on the values the one before it left, and the first that reports errors ends the render: the capabilities (arc_capability_pod), the Node preload beside their job-started hooks (arc_node_preload), the registry cache's wiring (arc_registry_cache_pod), the dind sidecar's externals copy moved into the capability store (arc_capability_store_externals), the work volume's medium (arc_work_volume), the role's runner environment (arc_runner_env) and last the anti-affinity that keeps the scope's runner pods apart (arc_runner_spread). The capabilities come after the values file and the overlay are merged, since they append to lists a values-file merge would replace; the registry cache comes before the externals copy and the work volume, since its dind wiring adds containers and a work volume of its own; the runner environment comes after everything that may already have set a variable, which keeps its value.
+
+    Args:
+        values: the profile's values file with the role's overlay merged over it. profile: the expanded profile (arc_profiles). settings: the role's settings the additions read, as tasks/render_scale_set_values.yml builds them; an empty store, registry_cache or preload means none.
+
+    Returns:
+        A dict with ``errors`` (each prefixed with the profile's label), ``values`` (the release's values), ``job_started`` (the job-started ConfigMap's data), ``registry_cache_wired``, ``registry_cache_data`` (the registry cache ConfigMap's data, empty when the pods do not use the cache) and ``configmaps`` (every ConfigMap the runner pods may mount, as ``name`` and ``data``; the role creates one with data and removes one without). With errors, only ``errors`` is meaningful.
+    """
+    store = (settings["store"] or None) if profile["capability_store"] else None
+
+    def refused(render: Mapping[str, Any]) -> dict[str, Any]:
+        return {"errors": [f"{profile['label']}: {error}" for error in render["errors"]], "values": {}, "job_started": {}, "registry_cache_wired": False, "registry_cache_data": {}, "configmaps": []}
+
+    capability = arc_capability_pod(
+        values, profile["capabilities"], settings["capabilities"], settings["tool_cache_path"], settings["sysroot_path"],
+        settings["node_cache_path"], arc_node_cache_dir(settings["node_cache_host_path"], profile["namespace"], profile["release"]),
+        settings["runner_uid"], settings["runner_gid"], settings["hooks_dir"], settings["hooks_configmap"], store)
+    if capability["errors"]:
+        return refused(capability)
+    # The dispatcher the runner runs comes from the role's own file, beside the profile's tool paths and hook scripts.
+    hooks = {**capability["hooks"], "job-started.sh": settings["job_started_script"]} if capability["hooks"] else {}
+    preload = arc_node_preload(capability["values"], hooks, settings["preload"] or None, settings["hooks_dir"], settings["hooks_configmap"], settings["preload_file"])
+    if preload["errors"]:
+        return refused(preload)
+    rendered, wired = preload["values"], False
+    if settings["registry_cache"]:
+        cache = arc_registry_cache_pod(rendered, settings["registry_cache"], settings["runner_image"], settings["registry_cache_configmap"], settings["buildx_config_dir"])
+        if cache["errors"]:
+            return refused(cache)
+        rendered, wired = cache["values"], bool(cache["wired"])
+    for add in (
+        lambda current: arc_capability_store_externals(current, store, settings["runner_uid"], settings["runner_gid"]),
+        lambda current: arc_work_volume(current, profile["work_volume_medium"], profile["work_volume_size_limit"]),
+        lambda current: arc_runner_env(current, settings["runner_env"]),
+        lambda current: arc_runner_spread(current, profile["scope"], settings["runner_spread"], settings["scope_label"], settings["namespace_labels"]),
+    ):
+        render = add(rendered)
+        if render["errors"]:
+            return refused(render)
+        rendered = render["values"]
+    registry_data = arc_registry_cache_configmap(settings["registry_cache"]) if wired else {}
+    return {
+        "errors": [],
+        "values": rendered,
+        "job_started": preload["data"],
+        "registry_cache_wired": wired,
+        "registry_cache_data": registry_data,
+        "configmaps": [{"name": settings["hooks_configmap"], "data": preload["data"]}, {"name": settings["registry_cache_configmap"], "data": registry_data}],
+    }
+
+
+def arc_in_namespaces(definitions: Sequence[Mapping[str, Any]], pending: Sequence[str]) -> list[Mapping[str, Any]]:
+    """Return the definitions whose namespace is not one of pending, in order. A definition with no namespace is kept.
+
+    Check mode creates no namespace, and kubernetes.core runs it as a server-side dry run that refuses an object in a namespace that does not exist, ending the whole call. The role leaves those objects out of the call and reports them as to be created.
+    """
+    return [definition for definition in definitions if definition["metadata"].get("namespace") not in set(pending)]
+
+
+def arc_stale_listeners(listeners: Sequence[Mapping[str, Any]], runner_sets: Sequence[Mapping[str, Any]], profiles: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Return the AutoscalingListeners of profiles that point at an EphemeralRunnerSet that no longer exists, as definitions to delete.
+
+    A Helm upgrade that changes the pod template renames the EphemeralRunnerSet, and the listener can be left pointing at the deleted name (docs/non-obvious-behaviour.md). A profile's listener is the first of listeners labelled with its release; listeners of other scale sets are left alone. listeners must be read before runner_sets, so a listener made between the two reads is never judged against a list older than itself.
+    """
+    existing = {(item["metadata"]["namespace"], item["metadata"]["name"]) for item in runner_sets}
+    stale = []
+    for profile in profiles:
+        listener = next((item for item in listeners if (item["metadata"].get("labels") or {}).get("actions.github.com/scale-set-name") == profile["release"]), None)
+        if listener is not None and (profile["namespace"], listener["spec"]["ephemeralRunnerSetName"]) not in existing:
+            stale.append({"apiVersion": "actions.github.com/v1alpha1", "kind": "AutoscalingListener", "metadata": {"name": listener["metadata"]["name"], "namespace": listener["metadata"]["namespace"]}})
+    return stale
+
+
 class FilterModule:
     """Registers the ARC role's filters with Ansible."""
 
@@ -2493,4 +2569,7 @@ class FilterModule:
             "arc_node_autoselection_attempt_timeout_errors": arc_node_autoselection_attempt_timeout_errors,
             "arc_node_taints_errors": arc_node_taints_errors,
             "arc_node_taint_patches": arc_node_taint_patches,
+            "arc_render_scale_set": arc_render_scale_set,
+            "arc_in_namespaces": arc_in_namespaces,
+            "arc_stale_listeners": arc_stale_listeners,
         }

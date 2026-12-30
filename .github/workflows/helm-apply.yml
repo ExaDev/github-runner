@@ -9,7 +9,7 @@ on:
     paths:
       - roles/github_runner_arc/tasks/main.yml
       - roles/github_runner_arc/tasks/install_controller.yml
-      - roles/github_runner_arc/tasks/install_scale_set_profile.yml
+      - roles/github_runner_arc/tasks/install_scale_sets.yml
       - plugins/filter/arc.py
       - tests/helm_apply/**
       - .github/workflows/helm-apply.yml

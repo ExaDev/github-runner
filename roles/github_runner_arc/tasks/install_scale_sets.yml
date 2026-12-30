@@ -1,0 +1,188 @@
+---
+# Included once per github_runner_arc_orgs entry from install_org.yml, with `org` set to it. Installs all of the entry's scale sets. Each kind of change is one kubernetes.core call over every profile's objects, and each value is rendered in one task over every profile, so a run costs one module call per scale set (its Helm release) rather than many tasks and calls per scale set. Each call applies every object on every run, so drift is corrected as before; the calls are retried through an API restart as a whole, which re-applies what already landed and changes nothing. Each profile gets its own namespace: the chart names some resources (the ServiceAccount, for one) after runnerScaleSetName rather than the release, so two releases in one namespace collide. Secrets are namespace-scoped, so each namespace needs its own copy of the org's.
+
+- name: List the scale sets of {{ org | exadev.github_runner.arc_scope }}
+  ansible.builtin.set_fact:
+    github_runner_arc_org_profiles: "{{ github_runner_arc_local.profiles | selectattr('scope', 'equalto', org | exadev.github_runner.arc_scope) | list }}"
+
+# Only for a profile that sets no max_runners of its own, which takes precedence; the autoscaled profile's measured sizing is its autoscaler's ceiling, measured in install_platform.yml.
+- name: Measure the eligible nodes' free capacity for {{ org | exadev.github_runner.arc_scope }}
+  ansible.builtin.include_tasks: measure_sizing.yml
+  vars:
+    github_runner_arc_measures: >-
+      {{
+        github_runner_arc_org_profiles | selectattr('sizing') | selectattr('sizing.measured')
+        | selectattr('max_runners', 'none') | rejectattr('autoscale') | list
+      }}
+  when: >-
+    github_runner_arc_org_profiles | selectattr('sizing') | selectattr('sizing.measured')
+    | selectattr('max_runners', 'none') | rejectattr('autoscale') | list | length > 0
+
+- name: Render the values of {{ org | exadev.github_runner.arc_scope }}
+  ansible.builtin.include_tasks: render_scale_set_values.yml
+  vars:
+    github_runner_arc_render_profiles: "{{ github_runner_arc_org_profiles }}"
+
+- name: List the objects of {{ org | exadev.github_runner.arc_scope }}
+  ansible.builtin.set_fact:
+    github_runner_arc_scale_set_objects: "{{ lookup('ansible.builtin.template', 'scale-set-objects.json.j2') | from_json }}"
+
+# The marker (vars/main.yml) is what lets a later run remove a scale set once its profile leaves the inventory (remove_departed_scale_sets.yml): it is applied on every run, so a namespace created before the role marked anything gets it on the first run that installs its profile, and that run removes nothing it lacked a marker for. A namespace whose profile left before then never carries it and is left alone.
+- name: Create and mark the namespaces of {{ org | exadev.github_runner.arc_scope }}
+  kubernetes.core.k8s:
+    definition: >-
+      [{% for profile in github_runner_arc_org_profiles %}{{
+        {'apiVersion': 'v1', 'kind': 'Namespace',
+         'metadata': {'name': profile.namespace, 'labels': github_runner_arc_scale_set_namespace_labels,
+                      'annotations': {github_runner_arc_scale_set_release_annotation: profile.release}}} | to_json
+      }}{{ ',' if not loop.last }}{% endfor %}]
+  when: github_runner_arc_org_profiles | length > 0
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
+
+- name: Create/update the Secrets of {{ org | exadev.github_runner.arc_scope }}
+  kubernetes.core.k8s:
+    definition: "{{ github_runner_arc_secrets | exadev.github_runner.arc_in_namespaces(github_runner_arc_pending_namespaces) }}"
+  no_log: true
+  when: github_runner_arc_secrets | exadev.github_runner.arc_in_namespaces(github_runner_arc_pending_namespaces) | length > 0
+  vars:
+    github_runner_arc_secrets: "{{ lookup('ansible.builtin.template', 'scale-set-secrets.json.j2') | from_json }}"
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
+
+# A Secret last written by `kubectl apply` keeps a copy of its earlier credential, such as a personal token, in this annotation, which neither the role's write nor the renewal's server-side apply replaces.
+- name: Remove any earlier credential kept in the pull Secrets' annotations of {{ org | exadev.github_runner.arc_scope }}
+  kubernetes.core.k8s:
+    state: patched
+    merge_type: merge
+    definition: >-
+      [{% for profile in github_runner_arc_org_profiles %}{{
+        {'apiVersion': 'v1', 'kind': 'Secret',
+         'metadata': {'name': github_runner_arc_image_pull_secret_name, 'namespace': profile.namespace,
+                      'annotations': {'kubectl.kubernetes.io/last-applied-configuration': none}}} | to_json
+      }}{{ ',' if not loop.last }}{% endfor %}]
+  no_log: true
+  when:
+    - github_runner_arc_manage_image_pull_secret | bool and github_runner_arc_image_pull_secret_source == 'app'
+    - github_runner_arc_org_profiles | length > 0
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
+
+# With no pull Secret in use nothing references one, so a pull Secret an earlier run wrote (and the credential it holds) is removed rather than left behind. The renewals are removed below too, since they renew only an App-sourced Secret.
+- name: Remove any pull Secret no longer in use of {{ org | exadev.github_runner.arc_scope }}
+  kubernetes.core.k8s:
+    state: absent
+    definition: >-
+      [{% for profile in github_runner_arc_org_profiles %}{{
+        {'apiVersion': 'v1', 'kind': 'Secret', 'metadata': {'name': github_runner_arc_image_pull_secret_name, 'namespace': profile.namespace}} | to_json
+      }}{{ ',' if not loop.last }}{% endfor %}]
+  # The deleted Secret's data is the credential, and a --diff shows it.
+  no_log: true
+  when:
+    - not (github_runner_arc_pull_secret_in_use | bool)
+    - github_runner_arc_org_profiles | length > 0
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
+
+# The ConfigMaps the profiles' runner pods mount (the job-started hook, the scripts it runs and the Node preload the role's NODE_OPTIONS requires, and the hosts.toml files the dind container mounts with the BuildKit configuration the runner container mounts, for a profile whose pods use the registry cache), the pull Secret renewal, the runner reaper and the job peak grant. Each runner pod mounts its ConfigMaps when it starts, so a change reaches the next job without a Helm upgrade restarting anything. A ConfigMap with no data, and the objects of a feature that is off, are removed by the task after, so a profile that drops its last hook, turns the cache off or stops running Docker leaves nothing behind.
+- name: Create/update the scale sets' objects of {{ org | exadev.github_runner.arc_scope }}
+  kubernetes.core.k8s:
+    definition: "{{ github_runner_arc_scale_set_objects.present | exadev.github_runner.arc_in_namespaces(github_runner_arc_pending_namespaces) }}"
+  when: github_runner_arc_scale_set_objects.present | exadev.github_runner.arc_in_namespaces(github_runner_arc_pending_namespaces) | length > 0
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
+
+- name: Remove what the scale sets no longer use of {{ org | exadev.github_runner.arc_scope }}
+  kubernetes.core.k8s:
+    state: absent
+    definition: "{{ github_runner_arc_scale_set_objects.absent }}"
+  when: github_runner_arc_scale_set_objects.absent | length > 0
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
+
+- name: Report what check mode cannot dry run for {{ org | exadev.github_runner.arc_scope }}, its namespace not existing yet
+  ansible.builtin.debug:
+    msg: "{{ github_runner_arc_unchecked | map(attribute='kind') | zip(github_runner_arc_unchecked | map(attribute='metadata.namespace'), github_runner_arc_unchecked | map(attribute='metadata.name')) | map('join', '/') | list }}"
+  changed_when: true
+  when: ansible_check_mode and github_runner_arc_unchecked | length > 0
+  vars:
+    github_runner_arc_unchecked: >-
+      {{
+        (github_runner_arc_scale_set_objects.present + (lookup('ansible.builtin.template', 'scale-set-secrets.json.j2') | from_json))
+        | selectattr('metadata.namespace', 'in', github_runner_arc_pending_namespaces) | list
+      }}
+
+- name: Install/upgrade the scale-set releases of {{ org | exadev.github_runner.arc_scope }}
+  # runnerScaleSetName is set to the release name in github_runner_arc_scale_set_set_values, over any values file: it is the scale set's registration identity on GitHub, so two releases sharing it make the second one's listener crash-loop registering a duplicate. scaleSetLabels is the pooling mechanism instead: an extra label every profile's runners carry alongside their own unique one, so runs-on: <label> matches every profile sharing it. A profile sets its own runs_on_label to stay out of the shared pool, or scale_set_labels to choose the whole list (empty sets none, leaving jobs to target the release name).
+  kubernetes.core.helm:
+    name: "{{ profile.release }}"
+    chart_ref: oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set
+    chart_version: "{{ github_runner_arc_scaleset_chart_version | default(omit) }}"
+    release_namespace: "{{ profile.namespace }}"
+    # Rendered on the control node by render_scale_set_values.yml: the profile's values, the role's overlay and the profile's capabilities.
+    values: "{{ github_runner_arc_rendered[profile.label]['values'] }}"
+    # vars/main.yml says what is set this way and why.
+    set_values: "{{ github_runner_arc_scale_set_set_values }}"
+    # On Helm 4, server-side apply with conflicts forced: the role's values win over a field another manager changed since the last upgrade, and only for the fields the chart sets, so a manager's other fields stay its own. Without forcing, the upgrade fails on such a field: the autoscaler patches maxRunners and so becomes its manager, and an upgrade setting a different value would fail rather than restore the values file's floor. server_side is set explicitly because Helm refuses --force-conflicts when its default (auto) picks client-side apply for a release first installed that way, so such a release moves to server-side apply on its next upgrade. On Helm 3 neither option is passed: below Helm 4 the module refuses server_side in any form and force_conflicts when it is true, and both are omitted rather than passed as false.
+    server_side: "{{ 'true' if github_runner_arc_helm_server_side | bool else omit }}"
+    force_conflicts: "{{ true if github_runner_arc_helm_server_side | bool else omit }}"
+  loop: "{{ github_runner_arc_org_profiles }}"
+  loop_control:
+    loop_var: profile
+    label: "{{ profile.label }}"
+  # For a release that already exists, kubernetes.core.helm runs helm diff to decide whether to upgrade whenever the diff plugin is installed, in check mode or not. By default helm-diff renders the chart with helm template, which has no cluster access, so a chart that calls lookup (the scale-set chart looks up the controller's Deployment) fails the task before it upgrades anything. The variable makes helm-diff render through helm upgrade --dry-run instead (--dry-run=server on a Helm that has it), so the role works whatever the caller's environment holds.
+  environment:
+    HELM_DIFF_USE_UPGRADE_DRY_RUN: "true"
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
+
+- name: Note whether this run changed a release of {{ org | exadev.github_runner.arc_scope }}
+  # install_org.yml runs an autoscaler pass only for a scope noted here.
+  ansible.builtin.set_fact:
+    github_runner_arc_upgraded_scopes: "{{ github_runner_arc_upgraded_scopes | default([]) + ([org | exadev.github_runner.arc_scope] if github_runner_arc_api_call.results | selectattr('changed') | list | length > 0 else []) }}"
+
+# A Helm upgrade that changes the pod template renames the EphemeralRunnerSet the release owns (it carries a spec-hash suffix). The AutoscalingListener should follow the rename but can be left pointing at the deleted name, crash-looping on every patch while the scale set's queue goes unserviced; see docs/non-obvious-behaviour.md. Deleting the stale listener makes the controller recreate it against the EphemeralRunnerSet that exists now. The listeners are read first (arc_stale_listeners says why).
+- name: Find the AutoscalingListeners
+  kubernetes.core.k8s_info:
+    api_version: actions.github.com/v1alpha1
+    kind: AutoscalingListener
+    namespace: "{{ github_runner_arc_controller_namespace }}"
+  register: github_runner_arc_listeners
+  until: github_runner_arc_listeners is not failed or github_runner_arc_listeners is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
+
+- name: Find the EphemeralRunnerSets
+  kubernetes.core.k8s_info:
+    api_version: actions.github.com/v1alpha1
+    kind: EphemeralRunnerSet
+  register: github_runner_arc_runner_sets
+  until: github_runner_arc_runner_sets is not failed or github_runner_arc_runner_sets is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"
+
+- name: Delete stale listeners of {{ org | exadev.github_runner.arc_scope }} so the controller recreates them
+  kubernetes.core.k8s:
+    state: absent
+    definition: "{{ github_runner_arc_stale }}"
+  when: github_runner_arc_stale | length > 0
+  vars:
+    github_runner_arc_stale: "{{ github_runner_arc_listeners.resources | exadev.github_runner.arc_stale_listeners(github_runner_arc_runner_sets.resources, github_runner_arc_org_profiles) }}"
+  register: github_runner_arc_api_call
+  until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
+  retries: "{{ github_runner_arc_api_retries }}"
+  delay: "{{ github_runner_arc_api_delay }}"

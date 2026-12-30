@@ -685,13 +685,11 @@
   delay: "{{ github_runner_arc_api_delay }}"
 
 - name: "Platform: measure the autoscaled pool's ceiling from the eligible nodes"
-  # arc_profiles already rejects more than one autoscaled profile setting sizing, so at most one iteration of this loop ever runs its task.
+  # arc_profiles already rejects more than one autoscaled profile setting sizing, so this is at most one profile.
   ansible.builtin.include_tasks: measure_sizing.yml
-  loop: "{{ github_runner_arc_fleet.autoscaled }}"
-  loop_control:
-    loop_var: github_runner_arc_measure
-    label: "{{ github_runner_arc_measure.label }}"
-  when: github_runner_arc_measure.sizing is not none and github_runner_arc_measure.sizing.measured
+  vars:
+    github_runner_arc_measures: "{{ github_runner_arc_fleet.autoscaled | selectattr('sizing') | selectattr('sizing.measured') | list }}"
+  when: github_runner_arc_fleet.autoscaled | selectattr('sizing') | selectattr('sizing.measured') | list | length > 0
 
 - name: "Platform: fail when the autoscaler's floor is above its measured ceiling"
   ansible.builtin.fail:
