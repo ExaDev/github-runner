@@ -1,3 +1,14 @@
+## [4.26.0](https://github.com/ExaDev/github-runner/compare/v4.25.0...v4.26.0) (2026-12-30)
+
+### Features
+
+* **cluster:** let the host agent apply and restart a native agent node ([1b88278](https://github.com/ExaDev/github-runner/commit/1b8827861797b80761f75f482f2fa72e071f6269)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+
+### Tests
+
+* **cluster:** ignore the version read fact gathering makes of systemctl ([7399069](https://github.com/ExaDev/github-runner/commit/739906901deb50f286c196fc609910ea12cf1fa4)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **cluster:** restart a real native agent through the host agent's own code ([e8e6a21](https://github.com/ExaDev/github-runner/commit/e8e6a21d14db396a6be5081916c4b7b82f063cb5)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+
 ## [4.25.0](https://github.com/ExaDev/github-runner/compare/v4.24.1...v4.25.0) (2026-12-30)
 
 ### Features
