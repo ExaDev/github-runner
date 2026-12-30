@@ -50,7 +50,7 @@ def main():
             log.write(json.dumps({"module": MODULE, "params": {key: value for key, value in params.items() if value is not None}}) + "\\n")
     if MODULE == "k8s_info":
         namespaces = json.loads(os.environ["STUB_NAMESPACES"]) if params["kind"] == "Namespace" else []
-        module.exit_json(changed=False, resources=[{"metadata": {"name": name}} for name in namespaces if params["name"] in (None, name)])
+        module.exit_json(changed=False, resources=[{"metadata": {"name": name}, "status": {"phase": "Active"}} for name in namespaces if params["name"] in (None, name)])
     if MODULE == "helm_info":
         module.exit_json(changed=False, status={})
     if MODULE != "k8s":

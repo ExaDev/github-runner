@@ -30,17 +30,20 @@
 # The marker (vars/main.yml) is what lets a later run remove a scale set once its profile leaves the inventory (remove_departed_scale_sets.yml): it is applied on every run, so a namespace created before the role marked anything gets it on the first run that installs its profile, and that run removes nothing it lacked a marker for. A namespace whose profile left before then never carries it and is left alone.
 - name: Create and mark the namespaces of {{ org | exadev.github_runner.arc_scope }}
   kubernetes.core.k8s:
-    definition: >-
-      [{% for profile in github_runner_arc_org_profiles %}{{
-        {'apiVersion': 'v1', 'kind': 'Namespace',
-         'metadata': {'name': profile.namespace, 'labels': github_runner_arc_scale_set_namespace_labels,
-                      'annotations': {github_runner_arc_scale_set_release_annotation: profile.release}}} | to_json
-      }}{{ ',' if not loop.last }}{% endfor %}]
+    definition: "{{ github_runner_arc_definitions | from_json }}"
   when: github_runner_arc_org_profiles | length > 0
   register: github_runner_arc_api_call
   until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
   retries: "{{ github_runner_arc_api_retries }}"
   delay: "{{ github_runner_arc_api_delay }}"
+  vars:
+    # Built as JSON and parsed: ansible-core 2.19 and later leave a templated string a string.
+    github_runner_arc_definitions: >-
+      [{% for profile in github_runner_arc_org_profiles %}{{
+      {'apiVersion': 'v1', 'kind': 'Namespace',
+      'metadata': {'name': profile.namespace, 'labels': github_runner_arc_scale_set_namespace_labels,
+      'annotations': {github_runner_arc_scale_set_release_annotation: profile.release}}} | to_json
+      }}{{ ',' if not loop.last }}{% endfor %}]
 
 - name: Create/update the Secrets of {{ org | exadev.github_runner.arc_scope }}
   kubernetes.core.k8s:
@@ -59,12 +62,7 @@
   kubernetes.core.k8s:
     state: patched
     merge_type: merge
-    definition: >-
-      [{% for profile in github_runner_arc_org_profiles %}{{
-        {'apiVersion': 'v1', 'kind': 'Secret',
-         'metadata': {'name': github_runner_arc_image_pull_secret_name, 'namespace': profile.namespace,
-                      'annotations': {'kubectl.kubernetes.io/last-applied-configuration': none}}} | to_json
-      }}{{ ',' if not loop.last }}{% endfor %}]
+    definition: "{{ github_runner_arc_definitions | from_json }}"
   no_log: true
   when:
     - github_runner_arc_manage_image_pull_secret | bool and github_runner_arc_image_pull_secret_source == 'app'
@@ -73,15 +71,20 @@
   until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
   retries: "{{ github_runner_arc_api_retries }}"
   delay: "{{ github_runner_arc_api_delay }}"
+  vars:
+    # Built as JSON and parsed: ansible-core 2.19 and later leave a templated string a string.
+    github_runner_arc_definitions: >-
+      [{% for profile in github_runner_arc_org_profiles %}{{
+      {'apiVersion': 'v1', 'kind': 'Secret',
+      'metadata': {'name': github_runner_arc_image_pull_secret_name, 'namespace': profile.namespace,
+      'annotations': {'kubectl.kubernetes.io/last-applied-configuration': none}}} | to_json
+      }}{{ ',' if not loop.last }}{% endfor %}]
 
 # With no pull Secret in use nothing references one, so a pull Secret an earlier run wrote (and the credential it holds) is removed rather than left behind. The renewals are removed below too, since they renew only an App-sourced Secret.
 - name: Remove any pull Secret no longer in use of {{ org | exadev.github_runner.arc_scope }}
   kubernetes.core.k8s:
     state: absent
-    definition: >-
-      [{% for profile in github_runner_arc_org_profiles %}{{
-        {'apiVersion': 'v1', 'kind': 'Secret', 'metadata': {'name': github_runner_arc_image_pull_secret_name, 'namespace': profile.namespace}} | to_json
-      }}{{ ',' if not loop.last }}{% endfor %}]
+    definition: "{{ github_runner_arc_definitions | from_json }}"
   # The deleted Secret's data is the credential, and a --diff shows it.
   no_log: true
   when:
@@ -91,6 +94,12 @@
   until: github_runner_arc_api_call is not failed or github_runner_arc_api_call is not exadev.github_runner.k8s_api_transient
   retries: "{{ github_runner_arc_api_retries }}"
   delay: "{{ github_runner_arc_api_delay }}"
+  vars:
+    # Built as JSON and parsed: ansible-core 2.19 and later leave a templated string a string.
+    github_runner_arc_definitions: >-
+      [{% for profile in github_runner_arc_org_profiles %}{{
+      {'apiVersion': 'v1', 'kind': 'Secret', 'metadata': {'name': github_runner_arc_image_pull_secret_name, 'namespace': profile.namespace}} | to_json
+      }}{{ ',' if not loop.last }}{% endfor %}]
 
 # The ConfigMaps the profiles' runner pods mount (the job-started hook, the scripts it runs and the Node preload the role's NODE_OPTIONS requires, and the hosts.toml files the dind container mounts with the BuildKit configuration the runner container mounts, for a profile whose pods use the registry cache), the pull Secret renewal, the runner reaper and the job peak grant. Each runner pod mounts its ConfigMaps when it starts, so a change reaches the next job without a Helm upgrade restarting anything. A ConfigMap with no data, and the objects of a feature that is off, are removed by the task after, so a profile that drops its last hook, turns the cache off or stops running Docker leaves nothing behind.
 - name: Create/update the scale sets' objects of {{ org | exadev.github_runner.arc_scope }}
