@@ -12,9 +12,11 @@ import datetime
 import email.utils
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import pwd
+import re
 import secrets
 import shutil
 import signal
@@ -22,6 +24,7 @@ import ssl
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import types
@@ -48,6 +51,14 @@ RESTART_ANNOTATION = "github-runner.exadev.com/host-agent-restart"
 # Written before this agent cordons its node, so that it only ever lifts a cordon of its own.
 CORDON_MARKER = "cordoned"
 POLL_SECONDS = 15
+UPDATE_SETTING = "github_runner_cluster_host_agent_update"
+# Where a release is downloaded from. The repository is fixed here, in the installed agent: the cluster names a version, never a source.
+RELEASE_URL = "https://github.com/ExaDev/github-runner/releases/download/v{version}/exadev-github_runner-{version}.tar.gz"
+RELEASE_VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
+# Raised when a release's agent needs something of configuration.json that an older install did not write, so that such a release waits for site.yml.
+CONFIGURATION_PROTOCOL = 1
+# Far above what the collection's archive holds; a bound on what root will read into memory and write.
+MAX_RELEASE_BYTES = 50 * 1024 * 1024
 # The task files whose changes an apply makes: files a node's container reads when it is next started or recreated, so writing them restarts nothing.
 APPLIED_FILES = frozenset({"project_files.yml", "node_files.yml", "env_file.yml", "node_password.yml"})
 # The keys of the host's Secret its .env needs; every other one is dropped unread.
@@ -596,6 +607,113 @@ def running_container(configuration: Mapping[str, Any]) -> str:
     raise AgentError("no node container runs on this host")
 
 
+def update_enabled(configuration: Mapping[str, Any], document: Mapping[str, Any]) -> bool:
+    """Whether to take up a new release: both the install and the published state set it, each as a boolean."""
+    return configuration.get("update") is True and document.get("variables", {}).get(UPDATE_SETTING) is True
+
+
+def download(url: str) -> bytes:
+    """Return the body of url over HTTPS, verified against the system's certificate authorities, refusing a redirect away from HTTPS and anything larger than MAX_RELEASE_BYTES."""
+    with urllib.request.urlopen(url, context=ssl.create_default_context(), timeout=REQUEST_TIMEOUT_SECONDS) as response:
+        if not response.geturl().startswith("https://"):
+            raise AgentError("the release download left HTTPS")
+        body: bytes = response.read(MAX_RELEASE_BYTES + 1)
+    if len(body) > MAX_RELEASE_BYTES:
+        raise AgentError("the release is larger than the agent accepts")
+    return body
+
+
+def unpack(archive: bytes, destination: Path) -> None:
+    """Unpack a collection archive into destination, which must not exist: regular files and directories only, each inside destination, writable by their owner alone."""
+    destination.mkdir(mode=0o755)
+    total = 0
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+        for member in tar:
+            parts = Path(member.name).parts
+            if Path(member.name).is_absolute() or ".." in parts or not (member.isfile() or member.isdir()):
+                raise AgentError("the release holds a link, a device or a path outside itself")
+            total += member.size
+            if total > MAX_RELEASE_BYTES:
+                raise AgentError("the release is larger than the agent accepts")
+            target = destination.joinpath(*parts)
+            if member.isdir():
+                target.mkdir(mode=0o755, parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+            source = tar.extractfile(member)
+            assert source is not None
+            target.write_bytes(source.read())
+            target.chmod(0o755 if member.mode & 0o100 else 0o644)
+    for directory in (destination, *destination.rglob("*")):
+        if directory.is_dir():
+            directory.chmod(0o755)
+
+
+def _replace(path: Path, content: bytes) -> None:
+    staged = path.with_name(f".{path.name}.new")
+    staged.write_bytes(content)
+    staged.chmod(0o644)
+    staged.replace(path)
+
+
+def update(configuration: Mapping[str, Any], version: str, directory: Path, fetch: Callable[[str], bytes] = download, trusted: Callable[[Path], list[str]] | None = None) -> None:
+    """Replace this install's copy of the role, its agent and configuration with release version's.
+
+    The release comes from the repository's GitHub release over HTTPS, never from the cluster, which only names the version; an older one than the installed is refused, so the cluster cannot put back a release with a known fault. Everything is unpacked and checked beside the current install, which stays whole until the last file is moved into place.
+
+    :raises AgentError: why the release was not taken up; nothing of the current install has changed.
+    """
+    current = str(configuration["collection_version"])
+    wanted, installed = RELEASE_VERSION.fullmatch(version), RELEASE_VERSION.fullmatch(current)
+    if wanted is None or installed is None:
+        raise AgentError("the published or installed version is not a release's")
+    if [int(part) for part in wanted.groups()] <= [int(part) for part in installed.groups()]:
+        raise AgentError(f"release {version} is not newer than the installed {current}; only site.yml goes back")
+    releases = directory / "releases"
+    releases.mkdir(mode=0o755, exist_ok=True)
+    staged, final = releases / f".{version}", releases / version
+    for stale in (staged, final):
+        shutil.rmtree(stale, ignore_errors=True)
+    try:
+        collection = staged / "ansible_collections" / "exadev" / "github_runner"
+        collection.parent.mkdir(mode=0o755, parents=True)
+        for parent in (staged, staged / "ansible_collections", collection.parent):
+            parent.chmod(0o755)
+        unpack(fetch(RELEASE_URL.format(version=version)), collection)
+        manifest = json.loads((collection / "MANIFEST.json").read_text())["collection_info"]
+        role = collection / "roles" / "github_runner_cluster"
+        agent_file = role / "files" / "host_agent" / "agent.py"
+        if manifest["version"] != version or not agent_file.is_file():
+            raise AgentError("the download is not that release of the collection")
+        text = agent_file.read_text()
+        protocol = re.search(r"^CONFIGURATION_PROTOCOL = (\d+)$", text, re.MULTILINE)
+        if protocol is None or int(protocol.group(1)) != CONFIGURATION_PROTOCOL:
+            raise AgentError("the release's agent needs a configuration only site.yml writes")
+        # It has to start on this host's interpreter before it takes this one's place.
+        if subprocess.run([sys.executable, "-I", str(agent_file), "check-trust", "--path", "/"], capture_output=True, timeout=REQUEST_TIMEOUT_SECONDS, check=False).returncode != 0:
+            raise AgentError("the release's agent does not start on this host")
+        problems = (trusted or (lambda tree: untrusted(trees=[str(tree)])))(staged)
+        if problems:
+            raise AgentError("the unpacked release could be changed by another user")
+        staged.rename(final)
+    except (OSError, tarfile.TarError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
+        raise AgentError(f"the release could not be taken up ({type(error).__name__})") from error
+    finally:
+        shutil.rmtree(staged, ignore_errors=True)
+    collections = final
+    source = collections / "ansible_collections" / "exadev" / "github_runner"
+    host_agent = source / "roles" / "github_runner_cluster" / "files" / "host_agent"
+    (directory / "callback_plugins").mkdir(mode=0o755, exist_ok=True)
+    for plugin in (host_agent / "callback_plugins").glob("*.py"):
+        _replace(directory / "callback_plugins" / plugin.name, plugin.read_bytes())
+    _replace(directory / "agent.py", (host_agent / "agent.py").read_bytes())
+    changed = {**configuration, "collection_version": version, "collections_path": str(collections), "playbook": str(source / "playbooks" / "host_agent.yml")}
+    _replace(directory / "configuration.json", (json.dumps(changed, indent=2) + "\n").encode())
+    for old in releases.iterdir():
+        if old != final:
+            shutil.rmtree(old, ignore_errors=True)
+
+
 def restart_enabled(configuration: Mapping[str, Any], document: Mapping[str, Any]) -> bool:
     """Whether to recreate the node's container too: apply_enabled, and both the install and the published state set the restart setting."""
     return apply_enabled(configuration, document) and configuration.get("restart") is True and document["variables"].get(RESTART_SETTING) is True
@@ -835,6 +953,10 @@ def main() -> int:
     try:
         credential = read_credential(directory / "credential.json")
         document, env_secrets = read_state(configuration, credential)
+        if update_enabled(configuration, document) and document["collection_version"] != configuration["collection_version"]:
+            update(configuration, str(document["collection_version"]), directory)
+            # Run the release's own agent from the start; its configuration now names that release, so this happens once.
+            os.execv(sys.executable, [sys.executable, "-I", str(directory / "agent.py")])
         report, records = check(document, configuration, secrets=env_secrets)
         if apply_enabled(configuration, document):
             cluster = Cluster(document, configuration, credential)
