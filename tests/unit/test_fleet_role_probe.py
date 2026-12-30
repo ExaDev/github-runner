@@ -684,11 +684,14 @@ class LateTest(ProbeCase):
         self.assertGreaterEqual(self.newest()["late_ms"], 0)
 
     def test_a_probe_that_is_not_run_for_a_while_reads_that_long(self) -> None:
-        # A stopped process is one the scheduler does not run, which is what an overloaded host does to it. The reading lasts an election timeout, so a longer one leaves room to stop it in the middle.
+        # A stopped process is one the scheduler does not run, which is what an overloaded host does to it. The reading lasts an election timeout, so it is stopped only once the trace shows it pausing: a loaded host can take any time to get that far.
         timeout_ms, stopped_s = 6000, 0.5
         env = {**os.environ, "ELECTION_TIMEOUT_MS": str(timeout_ms), "NODE_LINK": str(NODE_LINK), "FLEET_REGRADE_CORE": str(REGRADE_CORE)}
-        with subprocess.Popen([str(SCRIPT), "check", "late"], env=env, stdout=subprocess.PIPE, text=True, start_new_session=True) as process:
-            time.sleep(timeout_ms / 1000 / 2)
+        with tempfile.NamedTemporaryFile(mode="w+") as trace, subprocess.Popen(["bash", "-x", str(SCRIPT), "check", "late"], env=env, stdout=subprocess.PIPE, stderr=trace, text=True, start_new_session=True) as process:
+            deadline = time.monotonic() + 60
+            while "read -r -t 0.010" not in Path(trace.name).read_text():
+                self.assertLess(time.monotonic(), deadline, "the probe never paused")
+                time.sleep(0.01)
             os.killpg(process.pid, signal.SIGSTOP)
             time.sleep(stopped_s)
             os.killpg(process.pid, signal.SIGCONT)
