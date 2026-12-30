@@ -365,6 +365,13 @@ class EnvTest(Evaluation):
         self.assertEqual((written["K3S_IMAGE_GC_HIGH_PERCENT"], written["K3S_STORAGE_CEILING_GIB"]), ("40", "123"))
         self.assertIn("github-runner.exadev.com/link=wired", written["K3S_NODE_LABELS"])
 
+    def test_an_env_the_agent_wrote_reads_as_unchanged(self) -> None:
+        self.bootstrapped("K3S_IMAGE_MAXIMUM_GC_AGE=24h\nK3S_NODE_LABELS=github-runner.exadev.com/link=wifi\n")
+        document = enabled_state(github_runner_cluster_voter_eligible=True)
+        self.assertEqual(self.write(document)["K3S_IMAGE_MAXIMUM_GC_AGE"], "24h")
+        _, records = agent.check(document, self.configuration, secrets=SECRETS, extra_environment={"DOCKER_LOG": str(self.log)})
+        self.assertNotIn("env_file.yml", {record["file"] for record in records if record["changed"]})
+
     def test_a_check_run_reports_the_env_and_writes_nothing(self) -> None:
         project = self.bootstrapped()
         _, records = agent.check(state(), self.configuration, secrets=SECRETS, extra_environment={"DOCKER_LOG": str(self.log)})
