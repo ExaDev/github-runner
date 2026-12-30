@@ -1,0 +1,12 @@
+---
+# Fails unless only root can change what the host agent runs, for tasks/host_agent_install.yml.
+
+- name: Refuse what another user could change in the agent's directory, its interpreter or the way to its unit
+  # The agent makes the same check each time it starts. Run with the Python Ansible already runs this host's modules with, never the one being judged. A failure ends the run before a credential or unit is written.
+  become: true
+  ansible.builtin.script:
+    cmd: >-
+      host_agent/agent.py check-trust --tree {{ github_runner_cluster_host_agent_dir | quote }}
+      --path {{ github_runner_cluster_host_agent_interpreter | quote }} --path {{ github_runner_cluster_host_agent_unit_dir | quote }}
+    executable: "{{ ansible_facts['python']['executable'] }}"
+  changed_when: false

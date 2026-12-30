@@ -493,7 +493,7 @@ class InterpreterTest(unittest.TestCase):
         self.assertEqual(set(pins), {"aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"})
         for triple, checksum in pins.items():
             self.assertRegex(checksum, r"^[0-9a-f]{64}$", triple)
-        text = (TASKS / "host_agent_install.yml").read_text()
+        text = (TASKS / "host_agent_pins.yml").read_text()
         for triple in pins:
             self.assertIn(triple, text)
 
@@ -509,25 +509,65 @@ class InterpreterTest(unittest.TestCase):
             self.assertIn("github_runner_cluster_host_agent_interpreter", (ROLE / "templates" / template).read_text(), template)
 
     def test_the_virtualenv_is_replaced_when_its_interpreter_is(self) -> None:
-        [facts] = [task["ansible.builtin.set_fact"] for task in self.tasks if "github_runner_cluster_host_agent_venv" in task.get("ansible.builtin.set_fact", {})]
+        [facts] = [task["ansible.builtin.set_fact"] for task in yaml.safe_load((TASKS / "host_agent_pins.yml").read_text()) if "github_runner_cluster_host_agent_venv" in task.get("ansible.builtin.set_fact", {})]
         self.assertIn("python_version", facts["github_runner_cluster_host_agent_venv"])
         self.assertIn("python_release", facts["github_runner_cluster_host_agent_venv"])
 
     def test_nothing_runs_from_the_directory_as_root_nor_is_trusted_before_it_is_checked(self) -> None:
-        checks = [index for index, task in enumerate(self.tasks) if "check-trust" in str(task.get("ansible.builtin.script", ""))]
+        checks = [index for index, task in enumerate(self.tasks) if task.get("ansible.builtin.include_tasks") == "host_agent_check.yml"]
         self.assertEqual(len(checks), 2, "before the interpreter runs pip, and after")
-        for index in checks:
-            self.assertNotIn("failed_when", self.tasks[index])
-            self.assertNotIn("ignore_errors", self.tasks[index])
+        [check] = yaml.safe_load((TASKS / "host_agent_check.yml").read_text())
+        self.assertIn("check-trust", check["ansible.builtin.script"]["cmd"])
+        for tolerated in ("failed_when", "ignore_errors", "when"):
+            self.assertNotIn(tolerated, check)
         first, last = checks
         self.assertLess(first, self.names.index("Make the agent's virtualenv and install ansible-core in it"))
-        for name in ("Write the agent's credential, root's alone to read", "Write the launchd daemon", "Write the systemd service and timer"):
+        for name in ("Apply this host's token Secret", "Read the token and the cluster's CA, once the token controller has filled them", "Write the agent's credential, root's alone to read", "Write the launchd daemon", "Write the systemd service and timer"):
             self.assertLess(last, self.names.index(name))
+
+
+class InstallTasksRunTest(unittest.TestCase):
+    """The install's own task files, run by ansible-playbook as the current user (ansible_become overrides become)."""
+
+    def setUp(self) -> None:
+        self.work = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.work)
+
+    def play(self, tasks: list[dict[str, Any]], **variables: Any) -> subprocess.CompletedProcess[str]:
+        playbook = self.work / "play.yml"
+        playbook.write_text(json.dumps([{"hosts": "all", "gather_facts": True, "tasks": tasks}]))
+        extra = self.work / "extra.json"
+        extra.write_text(json.dumps({"ansible_become": False, "ansible_python_interpreter": "{{ ansible_playbook_python }}", "github_runner_cluster_host_agent_dir": str(self.work / "agent"), "github_runner_cluster_host_agent_unit_dir": str(self.work / "units"), **variables}))
+        env = {**os.environ, "ANSIBLE_COLLECTIONS_PATH": str(ROOT / "playbooks" / "collections")}
+        command = [shutil.which(os.environ.get("ANSIBLE_PLAYBOOK", "ansible-playbook")) or "ansible-playbook", "-i", "localhost,", "-c", "local", str(playbook), "-e", f"@{extra}"]
+        return subprocess.run(command, env=env, capture_output=True, text=True, check=False)
+
+    def include(self, name: str) -> dict[str, Any]:
+        return {"ansible.builtin.include_role": {"name": "exadev.github_runner.github_runner_cluster", "tasks_from": name}}
+
+    def test_the_pins_resolve_to_this_platform_s_interpreter(self) -> None:
+        show = {"ansible.builtin.debug": {"msg": "got {{ github_runner_cluster_host_agent_interpreter }} {{ github_runner_cluster_host_agent_venv }}"}}
+        done = self.play([self.include("host_agent_pins.yml"), show], github_runner_cluster_host_agent_ansible_core_version="9.9")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        version, release = InterpreterTest.PINS["github_runner_standalone_python_version"], InterpreterTest.PINS["github_runner_standalone_python_release"]
+        self.assertIn(f"got {self.work}/agent/python-{version}-{release}/bin/python3 venv-9.9-python-{version}-{release}", done.stdout)
+
+    def test_an_untrusted_agent_directory_fails_the_play_before_anything_after_the_check(self) -> None:
+        if os.getuid() == 0:
+            self.skipTest("needs a directory root does not own")
+        for name in ("agent", "units"):
+            (self.work / name).mkdir()
+        later = self.work / "credential.json"
+        write = {"ansible.builtin.copy": {"content": "x", "dest": str(later)}}
+        done = self.play([self.include("host_agent_check.yml"), write], github_runner_cluster_host_agent_interpreter=sys.executable)
+        self.assertNotEqual(done.returncode, 0, done.stdout)
+        self.assertIn("Refusing to run", done.stdout)
+        self.assertFalse(later.exists())
 
 
 class InstallTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.tasks = [task for name in ("host_agent.yml", "host_agent_install.yml") for task in flatten(yaml.safe_load((TASKS / name).read_text()))]
+        self.tasks = [task for name in ("host_agent.yml", "host_agent_install.yml", "host_agent_pins.yml") for task in flatten(yaml.safe_load((TASKS / name).read_text()))]
 
     def test_it_is_off_by_default(self) -> None:
         self.assertIs(DEFAULTS["github_runner_cluster_host_agent"], False)
