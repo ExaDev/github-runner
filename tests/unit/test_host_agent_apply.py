@@ -89,6 +89,7 @@ class ApplyTest(unittest.TestCase):
         self.directory = Path(tempfile.mkdtemp())
         self.api = FakeApi()
         self.waits: list[float] = []
+        self.secrets: dict[str, str] = {}
         self.settings = configuration(self.directory, apply=True, collections_path=str(ROOT / "playbooks" / "collections"), lease_name="fleet-regrade", lease_namespace="kube-system")
         self.play = Play(self.api)
 
@@ -97,7 +98,7 @@ class ApplyTest(unittest.TestCase):
         cluster = agent.Cluster(document, self.settings, CREDENTIAL, send=self.api)
         records = [change()] if records is None else records
         check = agent.summarise(document, records, returncode=0)
-        outcome: dict[str, Any] = agent.apply(document, check, records, self.directory, cluster, self.play, wait=self.waits.append)
+        outcome: dict[str, Any] = agent.apply(document, check, records, self.directory, cluster, self.play, wait=self.waits.append, env_secrets=self.secrets)
         return outcome
 
     def marker(self) -> Path:
@@ -184,6 +185,14 @@ class ApplyTest(unittest.TestCase):
         self.assertEqual(self.apply()["state"], "failed")
         self.assertTrue(self.waits)
         self.assertLess(agent.RUN_TIMEOUT_SECONDS + sum(self.waits), agent.LEASE_SECONDS)
+
+    def test_a_changed_secret_is_a_new_desired_state(self) -> None:
+        self.play = Play(self.api, returncode=2)
+        self.assertEqual(self.apply()["state"], "failed")
+        self.api.lease = None
+        self.play = Play(self.api)
+        self.secrets = {"k3s-token": "another"}
+        self.assertEqual(self.apply()["state"], "applied")
 
     def test_a_server_asks_its_own_etcd_over_loopback(self) -> None:
         self.apply()
@@ -321,6 +330,48 @@ class PerHostApplyTest(Evaluation):
         self.assertLessEqual({"project_files.yml", "node_files.yml"}, {record["file"] for record in records if record["changed"]})
 
 
+SECRETS = {"k3s-token": "sentinel-k3s-token", "mesh-join-key": "sentinel-join-key"}
+
+
+class EnvTest(Evaluation):
+    """The node's .env, as the per-host part evaluates and writes it."""
+
+    def bootstrapped(self, env: str = "K3S_TOKEN=old\n") -> Path:
+        project = self.work / "home" / ".github-runner"
+        (project / "k3s").mkdir(exist_ok=True)
+        (project / ".env").write_text(env)
+        return project
+
+    def write(self, document: dict[str, Any]) -> dict[str, str]:
+        (self.work / "bin" / "docker").write_text(APPLY_DOCKER)
+        with mock.patch.dict("os.environ", {"DOCKER_LOG": str(self.log)}):
+            records, returncode = agent.run_play(document, self.configuration, check=False, secrets=SECRETS, extra_environment={"DOCKER_LOG": str(self.log)})
+        self.assertEqual((returncode, [record["task"] for record in records if record["failed"]]), (0, []), records)
+        self.assertNotIn("sentinel", json.dumps(records))
+        text = (self.work / "home" / ".github-runner" / ".env").read_text()
+        return dict(line.split("=", 1) for line in text.splitlines() if line and not line.startswith("#"))
+
+    def test_env_is_written_from_the_state_and_the_host_s_secret(self) -> None:
+        project = self.bootstrapped()
+        written = self.write(enabled_state())
+        self.assertEqual((written["K3S_TOKEN"], written["K3S_VPN_AUTH_JOIN_KEY"]), ("sentinel-k3s-token", "sentinel-join-key"))
+        self.assertEqual((written["K3S_NODE_NAME"], written["K3S_TLS_SAN_LIST"]), ("server-a", "server-a"))
+        self.assertEqual(written["COMPOSE_FILE"], str(project / "docker-compose.yml"))
+        self.assertEqual((project / ".env").stat().st_mode & 0o777, 0o600)
+
+    def test_what_only_a_run_of_site_yml_measures_is_kept_from_the_env_it_wrote(self) -> None:
+        self.bootstrapped("K3S_IMAGE_GC_HIGH_PERCENT=40\nK3S_IMAGE_GC_LOW_PERCENT=30\nK3S_EVICTION_AVAILABLE=9Gi\nK3S_STORAGE_CEILING_GIB=123\nK3S_NODE_LABELS=a=b github-runner.exadev.com/link=wired\n")
+        written = self.write(enabled_state(github_runner_cluster_voter_eligible=True))
+        self.assertEqual((written["K3S_IMAGE_GC_HIGH_PERCENT"], written["K3S_STORAGE_CEILING_GIB"]), ("40", "123"))
+        self.assertIn("github-runner.exadev.com/link=wired", written["K3S_NODE_LABELS"])
+
+    def test_a_check_run_reports_the_env_and_writes_nothing(self) -> None:
+        project = self.bootstrapped()
+        _, records = agent.check(state(), self.configuration, secrets=SECRETS, extra_environment={"DOCKER_LOG": str(self.log)})
+        self.assertIn("env_file.yml", {record["file"] for record in records if record["changed"]})
+        self.assertEqual((project / ".env").read_text(), "K3S_TOKEN=old\n")
+
+
 class InstallTest(unittest.TestCase):
     def test_the_install_writes_the_setting_and_clears_a_failed_apply(self) -> None:
         text = (TASKS / "host_agent_install.yml").read_text()
@@ -333,6 +384,7 @@ class InstallTest(unittest.TestCase):
 # The base class's own tests belong to test_host_agent.
 for _name in [name for name in dir(Evaluation) if name.startswith("test_")]:
     setattr(PerHostApplyTest, _name, None)
+    setattr(EnvTest, _name, None)
 del Evaluation
 
 

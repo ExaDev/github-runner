@@ -66,7 +66,7 @@ def state(**variables: Any) -> dict[str, Any]:
         "host": "server-a",
         "node_name": "server-a",
         "variables": {"github_runner_cluster_tailnet_domain": "example.ts.net", **variables},
-        "node": {"address": "server-a.example.ts.net", "inventory_role": "server", "role_authority": "inventory", "bootstrap": True, "server_url": "", "tls_sans": ["server-a"], "native": False, "eligible": False},
+        "node": {"address": "server-a.example.ts.net", "inventory_role": "server", "role_authority": "inventory", "bootstrap": True, "server_url": "", "tls_sans": ["server-a"], "peer_server_urls": ["https://server-b.example.ts.net:6443"], "native": False, "eligible": False},
         "cluster": {"mesh": "tailscale", "datastore": "etcd", "api_port": 6443, "bootstrap": "server-a", "servers": [{"node_name": "server-a", "address": "server-a.example.ts.net"}, {"node_name": "server-b", "address": "server-b.example.ts.net"}]},
         "api_candidates": [{"node_name": "server-b", "address": "server-b.example.ts.net"}],
         "peers": [
@@ -204,15 +204,16 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(list(inventory["github_runner_cluster"]["hosts"]), ["server-a"])
         self.assertNotIn("server-b.example.ts.net", json.dumps(inventory))
 
-    def test_only_the_host_s_own_secret_is_read_and_only_its_state_is_kept(self) -> None:
+    def test_only_the_host_s_own_secret_is_read_and_only_what_env_needs_is_kept(self) -> None:
         requests: list[tuple[str, str]] = []
-        secret = {"data": {"state.json": b64(json.dumps(state())), "k3s-token": b64(K3S_TOKEN), "mesh-join-key": b64(JOIN_KEY)}}
+        secret = {"data": {"state.json": b64(json.dumps(state())), "k3s-token": b64(K3S_TOKEN), "mesh-join-key": b64(JOIN_KEY), "headscale-api-key": b64("sentinel-api-key")}}
 
         def fetch(url: str, token: str, ca: str) -> bytes:
             requests.append((url, token))
             return json.dumps(secret).encode()
 
-        document = agent.read_state(configuration(Path("/nowhere")), {"token": TOKEN, "ca": b64("ca")}, fetch=fetch)
+        document, secrets = agent.read_state(configuration(Path("/nowhere")), {"token": TOKEN, "ca": b64("ca")}, fetch=fetch)
+        self.assertEqual(secrets, {"k3s-token": K3S_TOKEN, "mesh-join-key": JOIN_KEY})
         self.assertEqual(requests, [("https://127.0.0.1:6443/api/v1/namespaces/github-runner-hosts/secrets/host-state-server-a", TOKEN)])
         self.assertNotIn("sentinel", json.dumps(document))
 
