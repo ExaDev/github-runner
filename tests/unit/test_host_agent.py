@@ -249,6 +249,9 @@ class AgentTest(unittest.TestCase):
 
 # What a task of the per-host part may run although check mode would not stop it, each a read. A script taking --check is listed with the text that passes it.
 ALLOWED_UNDER_CHECK = {
+    "colima_size_check.yml": {"Read the size of the profile's VM"},
+    "host_network_state.yml": {"Read whether the node's container runs, and on which network"},
+    "runtime_kind.yml": {"Read the Docker host of the Colima profile's context"},
     "docker_context.yml": {"Read how the host chooses its Docker daemon"},
     "fleet_role_volume.yml": {"Read which of those files the fleet-role volume holds"},
     "docker_role.yml": {"Read the role this host's role file records", "Read which of this host's node containers run"},
