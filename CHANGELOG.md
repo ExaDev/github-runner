@@ -1,3 +1,25 @@
+## [3.39.1](https://github.com/ExaDev/github-runner/compare/v3.39.0...v3.39.1) (2026-12-31)
+
+### Bug Fixes
+
+* **arc:** end task names with their templates ([22f19f2](https://github.com/ExaDev/github-runner/commit/22f19f2b075eb0927fc139d9179a4cfa31482e7f))
+* **arc:** pass the batched calls lists, not the text of lists ([f53a431](https://github.com/ExaDev/github-runner/commit/f53a431b3670bad255a6319a6b9e8ab18e78b0c3))
+
+### Performance Improvements
+
+* **arc:** apply scale sets in batches so a pass costs what its releases cost ([11b9857](https://github.com/ExaDev/github-runner/commit/11b98578aa56d44cb26a1fb04e93fef8941e9b67)), closes [ExaDev/github-runner#434](https://github.com/ExaDev/github-runner/issues/434)
+* **arc:** nominate runner pods in one call for every scale set ([a9e07b4](https://github.com/ExaDev/github-runner/commit/a9e07b41695f97da44e5652555a2e70c4605ecb4))
+
+### Documentation
+
+* **arc:** name the files that now install scale sets ([813af45](https://github.com/ExaDev/github-runner/commit/813af450f7e69c3e9fb9fc12ffe7436a063ac7b7))
+
+### Tests
+
+* **arc:** measure what a pass costs per scale set ([657a8eb](https://github.com/ExaDev/github-runner/commit/657a8ebad40c815d33bc0a09362e0c2d1fb34577))
+* **arc:** read batched calls object by object and keep the deploy Lease ([4a6b256](https://github.com/ExaDev/github-runner/commit/4a6b25681383b29e03c09ae7accfc1a2bf6c8e9b))
+* **autoscaler:** render the RBAC tasks that build their objects from a filter ([111766a](https://github.com/ExaDev/github-runner/commit/111766ace189613c7f0d1b57ea70fbe25c39806c))
+
 ## [3.39.0](https://github.com/ExaDev/github-runner/compare/v3.38.0...v3.39.0) (2026-12-30)
 
 ### Features
