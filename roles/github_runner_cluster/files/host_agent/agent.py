@@ -481,7 +481,8 @@ def apply_blockers(document: Mapping[str, Any], records: Sequence[Mapping[str, A
 def _guard(configuration: Mapping[str, Any], name: str = "cluster_guard") -> Any:
     """Return a filter module of the installed collection, whose Lease protocol and version rules the role follows. The agent's Python has no Ansible, of which they need only an exception class."""
     path = Path(configuration["collections_path"]) / "ansible_collections" / "exadev" / "github_runner" / "plugins" / "filter" / f"{name}.py"
-    if importlib.util.find_spec("ansible") is None:
+    # Asked once: find_spec refuses the stand-in an earlier call has put in place.
+    if "ansible" not in sys.modules and importlib.util.find_spec("ansible") is None:
         errors = types.ModuleType("ansible.errors")
         errors.AnsibleFilterError = ValueError  # type: ignore[attr-defined]
         sys.modules.setdefault("ansible", types.ModuleType("ansible"))
