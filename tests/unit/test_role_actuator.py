@@ -1076,8 +1076,10 @@ class DockerRoleSetupTest(unittest.TestCase):
         return environment.get_template(template).render(**self.VALUES)
 
     def test_the_role_places_every_script_the_docker_actuator_runs(self) -> None:
-        tasks = yaml.safe_load((ROLE / "tasks" / "role_actuator_docker.yml").read_text())
-        place = next(task for task in tasks[-1]["block"] if task["name"] == "Place the role actuator's image build context and scripts")
+        setup = yaml.safe_load((ROLE / "tasks" / "role_actuator_docker.yml").read_text())[-1]["block"]
+        self.assertIn("role_actuator_files.yml", [task.get("ansible.builtin.include_tasks") for task in setup])
+        tasks = yaml.safe_load((ROLE / "tasks" / "role_actuator_files.yml").read_text())
+        place = next(task for task in tasks if task["name"] == "Place the role actuator's image build context and scripts")
         placed = {Path(item["src"]).name for item in place["loop"]}
         actuator = (FILES / "role" / "fleet-role-actuator.sh").read_text() + (FILES / "role" / "fleet-role-actuator-docker.sh").read_text()
         sourced = {name.replace("$FLEET_ROLE_ACTUATOR", "docker") for name in re.findall(r'\. "\$lib/([^"]+)"', actuator)}
