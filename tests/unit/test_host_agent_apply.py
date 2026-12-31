@@ -31,7 +31,7 @@ def change(file: str = "project_files.yml", task: str = "Place the files") -> di
 
 def node(name: str, ready: bool = True, voter: bool = True) -> dict[str, Any]:
     labels = {ETCD_LABEL: "true"} if voter else {}
-    return {"metadata": {"name": name, "labels": labels}, "status": {"conditions": [{"type": "Ready", "status": "True" if ready else "False"}]}}
+    return {"metadata": {"name": name, "labels": labels}, "status": {"conditions": [{"type": "Ready", "status": "True" if ready else "False"}, *([{"type": "EtcdIsVoter", "status": "True"}] if voter else [])]}}
 
 
 class FakeApi:
@@ -238,7 +238,7 @@ class ApplyTest(unittest.TestCase):
             "Colima memory reserve": (enabled_state(github_runner_cluster_colima_memory_reserved_gib=4), [change()]),
             "regrade files": (enabled_state(), [change(), change("regrade_files.yml")]),
             "a role directory to move": (enabled_state(), [change(), change("host_part.yml")]),
-            "Compose files on a host the role controller switches": (eligible, [change()]),
+            "the role actuator's files": (eligible, [change(), change("role_actuator_files.yml")]),
         }
         for name, (document, records) in cases.items():
             with self.subTest(name):
@@ -411,6 +411,18 @@ class FakeShell:
     def mark(self, value: str) -> None:
         self.calls.append(f"mark {value.split(':')[0]}")
 
+    def refresh(self) -> None:
+        pass
+
+    def etcd(self) -> dict[str, Any]:
+        return {"id": "abc", "has_leader": True, "is_learner": False, "known_members": 3, "active_peers": 2}
+
+    def restarted(self, at: str) -> None:
+        self.calls.append("restarted")
+
+
+THIRD_SERVER = {"host": "server-c", "node_name": "server-c", "address": "server-c.example.ts.net", "role": "server", "eligible": False, "native": False}
+
 
 class RestartTest(ApplyTest):
     """The recreate that follows an apply where Compose's configuration changed."""
@@ -421,6 +433,7 @@ class RestartTest(ApplyTest):
         project.mkdir()
         (project / ".env").write_text("K3S_VERSION=v1.34.1-k3s1\n")
         self.settings.update(restart=True, project_dir=str(project), runner_wait_seconds=30, ready_seconds=30, stability_window_seconds=900)
+        self.api.nodes.append(node("server-c"))
         for item in self.api.nodes:
             item["status"]["nodeInfo"] = {"kubeletVersion": "v1.34.1+k3s1"}
             item["metadata"]["labels"]["node-role.kubernetes.io/control-plane"] = "true" if item["metadata"]["name"].startswith("server") else ""
@@ -434,6 +447,7 @@ class RestartTest(ApplyTest):
 
     def restart(self, document: dict[str, Any] | None = None) -> dict[str, Any]:
         document = document or enabled_state(**{"github_runner_cluster_host_agent_restart": True})
+        document["peers"].append(THIRD_SERVER)
         cluster = agent.Cluster(document, self.settings, CREDENTIAL, send=self.api)
         records = [change_restart()]
 
@@ -502,10 +516,10 @@ class RestartTest(ApplyTest):
         self.assertEqual(self.shell.calls, ["cordon", "mark applying", "mark failed"])
         self.assertNotEqual(self.api.holder, "")
         self.assertTrue(self.marker().exists() and (self.directory / "cordoned").exists())
-        agent.tidy(self.directory, self.shell)
+        self.tidy()
         self.assertTrue((self.directory / "cordoned").exists(), "held while the failure stands")
         self.marker().unlink()
-        agent.tidy(self.directory, self.shell)
+        self.tidy()
         self.assertEqual(self.shell.calls[-2:], ["mark ", "uncordon"])
 
     def test_termination_gives_the_lease_back_only_before_the_container_is_touched(self) -> None:
@@ -540,7 +554,7 @@ class RestartTest(ApplyTest):
     def test_a_node_cordoned_by_an_agent_that_died_before_touching_it_is_freed(self) -> None:
         (self.directory / "cordoned").write_text("cordoned")
         self.marker().write_text("{}")
-        agent.tidy(self.directory, self.shell)
+        self.tidy()
         self.assertEqual(self.shell.calls, ["mark ", "uncordon"])
         self.assertFalse(self.marker().exists() or (self.directory / "cordoned").exists())
 
@@ -556,6 +570,9 @@ class RestartTest(ApplyTest):
         self.shell.mark = refuse  # type: ignore[method-assign]
         outcome = self.restart()
         self.assertEqual((outcome["state"], outcome["reasons"]), ("failed", ["the node did not come back healthy"]))
+
+    def tidy(self) -> None:
+        agent.tidy(self.directory, self.shell, agent.Cluster(enabled_state(), self.settings, CREDENTIAL, send=self.api))
 
     def setUp_again(self) -> None:
         self.api.lease = None
@@ -588,7 +605,7 @@ class RecreateTaskTest(Evaluation):
         (self.work / "bin" / "docker").write_text(RECREATE_DOCKER)
         (self.work / "home" / ".github-runner" / "k3s").mkdir(exist_ok=True)
         with mock.patch.dict("os.environ", {"DOCKER_LOG": str(self.log)}):
-            records, returncode = agent.run_play(enabled_state(), self.configuration, check=False, restart=restart, extra_environment={"DOCKER_LOG": str(self.log)})
+            records, returncode = agent.run_play(enabled_state(), self.configuration, check=False, restart=restart, part="host_restart.yml" if restart else "", extra_environment={"DOCKER_LOG": str(self.log)})
         self.assertEqual((returncode, [record["task"] for record in records if record["failed"]]), (0, []), records)
         return records
 
@@ -617,6 +634,7 @@ class NativeApplyTest(RestartTest):
     def native_state(self, **variables: Any) -> dict[str, Any]:
         document = enabled_state(github_runner_cluster_host_agent_restart=True, github_runner_cluster_k3s_version="v1.34.1-k3s1", **variables)
         document["node"].update(native=True, inventory_role="agent")
+        document["peers"].append(THIRD_SERVER)
         return document
 
     def native(self, document: dict[str, Any] | None = None, records: list[dict[str, Any]] | None = None, with_restart: bool = True) -> dict[str, Any]:
