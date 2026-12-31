@@ -1,3 +1,9 @@
+## [3.39.2](https://github.com/ExaDev/github-runner/compare/v3.39.1...v3.39.2) (2026-12-31)
+
+### Bug Fixes
+
+* **cluster:** finish a removed server that has no way to the API ([2d52b52](https://github.com/ExaDev/github-runner/commit/2d52b52a55e58ce340f2a8f19f620833d79b84b8)), closes [#288](https://github.com/ExaDev/github-runner/issues/288)
+
 ## [3.39.1](https://github.com/ExaDev/github-runner/compare/v3.39.0...v3.39.1) (2026-12-31)
 
 ### Bug Fixes
