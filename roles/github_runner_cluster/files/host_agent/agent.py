@@ -143,6 +143,10 @@ class Terminated(BaseException):
     """The agent was told to stop, as a run of site.yml does before it writes what an apply writes."""
 
 
+class TerminatedReplacing(Terminated):
+    """Told to stop once the node's container was being replaced: the Lease is left to expire, since a member may be away."""
+
+
 class NoAnswer(OSError):
     """A request through the node's container that got no whole answer. Its message holds nothing that was sent or read."""
 
@@ -1278,11 +1282,11 @@ def apply(document: Mapping[str, Any], report: Mapping[str, Any], records: Seque
     if restart is not None:
         # What a recreate adds before the Lease is taken again: the fetch of a native node's binary and the wait for runner pods.
         seconds += RUN_TIMEOUT_SECONDS + int(restart[0]["runner_wait_seconds"])
-    refusal = cluster.claim(holder, seconds)
-    if refusal:
-        return _outcome("waiting", [refusal])
     recorded = None
     try:
+        refusal = cluster.claim(holder, seconds)
+        if refusal:
+            return _outcome("waiting", [refusal])
         if switch is not None:
             try:
                 recorded = switch.take()
@@ -1290,6 +1294,12 @@ def apply(document: Mapping[str, Any], report: Mapping[str, Any], records: Seque
                 cluster.release(holder)
                 return _outcome("waiting", [str(error)])
         return _apply_held(document, records, directory, cluster, run, wait, digest, holder, seconds, restart, prepare, stage if deferred and not native else None, deferred, recorded)
+    except TerminatedReplacing:
+        raise
+    except Terminated:
+        # Wherever it was told to stop, no container has gone, and the run stopping it needs the Lease.
+        cluster.release(holder)
+        raise
     finally:
         if switch is not None:
             switch.release()
@@ -1319,9 +1329,6 @@ def _apply_held(document: Mapping[str, Any], records: Sequence[Mapping[str, Any]
                     break
                 wait(HEALTH_SETTLE_INTERVAL_SECONDS)
                 reasons = cluster.unhealthy()
-    except Terminated:
-        cluster.release(holder)
-        raise
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
         reasons = [f"the apply did not complete ({type(error).__name__})"]
     if reasons:
@@ -1334,8 +1341,13 @@ def _apply_held(document: Mapping[str, Any], records: Sequence[Mapping[str, Any]
             # A switch of the host's role may have ended since the container was looked for.
             shell.refresh()
             refusals = restart_refusals(document, configuration, cluster, directory, shell, recorded)
-            if not refusals and _is_voter(document, cluster):
-                member = shell.etcd()
+            if not refusals:
+                # Which checks a recreate must pass afterwards rests on this, so a list that cannot be read refuses.
+                nodes = cluster.nodes()
+                if nodes is None:
+                    refusals = [cluster.unread]
+                elif any(node["metadata"]["name"] == document["node_name"] and _labels(node).get(ETCD_LABEL) == "true" for node in nodes):
+                    member = shell.etcd()
             # A native node's binary is fetched before the cordon; which images a Docker node needs, its files say once they are written.
             if native and not refusals and prepare is not None:
                 refusals = prepare()
@@ -1359,10 +1371,9 @@ def _apply_held(document: Mapping[str, Any], records: Sequence[Mapping[str, Any]
                 state, reasons, touched = recreate(configuration, cluster, shell, directory, digest, start, wait, recheck, stage=stage, fetch=None if native else prepare, back=back if member else None, document=None if native else document)
             except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
                 state, reasons, touched = "failed", [f"the recreate did not complete ({type(error).__name__})"], _touched(directory)
-            except Terminated:
-                # Nothing was taken away until the container was touched, and the run stopping the agent needs the Lease.
-                if not (directory / CORDON_MARKER).exists() or (directory / CORDON_MARKER).read_text() != TOUCHED:
-                    cluster.release(holder)
+            except Terminated as stopped:
+                if (directory / CORDON_MARKER).exists() and (directory / CORDON_MARKER).read_text() == TOUCHED:
+                    raise TerminatedReplacing from stopped
                 raise
         if state == "failed":
             if touched:
@@ -1375,10 +1386,6 @@ def _apply_held(document: Mapping[str, Any], records: Sequence[Mapping[str, Any]
     marker.unlink()
     cluster.release(holder)
     return _outcome(state, reasons)
-
-
-def _is_voter(document: Mapping[str, Any], cluster: Cluster) -> bool:
-    return any(node["metadata"]["name"] == document["node_name"] and _labels(node).get(ETCD_LABEL) == "true" for node in cluster.nodes() or [])
 
 
 def annotate_command(configuration: Mapping[str, Any], container: str, report: Mapping[str, Any]) -> list[str]:
