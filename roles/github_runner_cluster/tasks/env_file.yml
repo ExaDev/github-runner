@@ -1,13 +1,8 @@
 ---
 # The node's .env as the host agent works it out (tasks/host_part.yml), from the published state, the two secrets the agent passes in and what only a run of site.yml measures on the host (the link's medium, a Colima node's storage bound), kept from the .env that run wrote. A host with no .env has not been set up by one, and a mesh whose control server the state does not name cannot be evaluated: both are left alone.
 
-- name: Read the .env the last run of the role wrote
-  ansible.builtin.slurp:
-    src: "{{ github_runner_cluster_dir }}/.env"
-  register: github_runner_cluster_env_present
-  failed_when: false
-  # It holds the join token and the mesh key.
-  no_log: true
+- name: Take what only a run of site.yml measures from the .env it wrote
+  ansible.builtin.include_tasks: env_kept.yml
 
 - name: Evaluate .env where it can be worked out
   when:
@@ -24,24 +19,6 @@
         github_runner_cluster_api_port: "{{ github_runner_cluster_host_state.cluster.api_port }}"
         github_runner_cluster_datastore: "{{ github_runner_cluster_host_state.cluster.datastore }}"
       no_log: true
-
-    - name: Keep the link's medium the last run read
-      ansible.builtin.set_fact:
-        github_runner_cluster_link: >-
-          {{ (github_runner_cluster_env_present.content | b64decode)
-             | regex_findall('(?m)^K3S_NODE_LABELS=.*' ~ (github_runner_cluster_link_label | regex_escape) ~ '=([a-z]+)') | first | default('unknown') }}
-
-    - name: Keep the storage bound the last run derived for this node
-      ansible.builtin.set_fact:
-        github_runner_cluster_colima_storage:
-          # None where the host backs the whole disk, which can still leave the kubelet an image age.
-          ceiling_gib: "{{ (github_runner_cluster_env_present.content | b64decode) | regex_findall('(?m)^K3S_STORAGE_CEILING_GIB=([0-9]+)$') | first | default(none) }}"
-          kubelet_env: >-
-            {{ dict((github_runner_cluster_env_present.content | b64decode)
-                    | regex_findall('(?m)^(K3S_IMAGE_GC_HIGH_PERCENT|K3S_IMAGE_GC_LOW_PERCENT|K3S_EVICTION_AVAILABLE|K3S_IMAGE_MAXIMUM_GC_AGE)=(.*)$')) }}
-      when:
-        - not github_runner_cluster_kubelet_settings_set | bool
-        - (github_runner_cluster_env_present.content | b64decode) is search('(?m)^K3S_(STORAGE_CEILING_GIB|IMAGE_MAXIMUM_GC_AGE)=')
 
     - name: Template .env for this node
       ansible.builtin.template:
