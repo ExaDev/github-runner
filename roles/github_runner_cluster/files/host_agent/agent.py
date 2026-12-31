@@ -143,6 +143,10 @@ class Terminated(BaseException):
     """The agent was told to stop, as a run of site.yml does before it writes what an apply writes."""
 
 
+class NoAnswer(OSError):
+    """A request through the node's container that got no whole answer. Its message holds nothing that was sent or read."""
+
+
 class AgentError(Exception):
     """A failure the report states. Its message never holds a value read from a Secret."""
 
@@ -329,7 +333,7 @@ class Route:
                     raise
         container = self.find()
         if not container:
-            raise OSError("no direct connection, and no node container to go through")
+            raise NoAnswer("no direct connection, and no node container to go through")
         answer = self.tunnel(container, method, url, token, ca, body)
         self.tunnelled.add(server)
         return answer
@@ -344,7 +348,7 @@ class Route:
             response = connection.getresponse()
             return response.status, response.read(), response.headers.get("Date", "")
         except http.client.HTTPException as error:
-            raise OSError(f"the connection through {container} failed ({type(error).__name__})") from error
+            raise NoAnswer(f"through {container}: {type(error).__name__}") from error
         finally:
             connection.close()
 
@@ -660,16 +664,22 @@ class Cluster:
 
     def __init__(self, document: Mapping[str, Any], configuration: Mapping[str, Any], credential: Mapping[str, str], send: Send = https_send) -> None:
         self.document, self.configuration, self.credential, self.send = document, configuration, credential, send
+        self.unanswered = self.unread = ""
 
     def _request(self, method: str, path: str, body: Mapping[str, Any] | None = None) -> tuple[int, bytes]:
-        """Return the answer of the first API that gives one; status 0 when none does."""
+        """Return the answer of the first API that gives one; status 0 when none does, with why in self.unanswered."""
+        failures = []
         for base in self.configuration["api_urls"]:
             try:
                 status, answer = self.send(method, base + path, self.credential["token"], self.credential["ca"], None if body is None else json.dumps(body).encode())[:2]
                 return status, answer
-            except OSError:
-                continue
+            except OSError as error:
+                failures.append(f"{base}: {type(error).__name__}{f' ({error})' if isinstance(error, NoAnswer) else ''}")
+        self.unanswered = "; ".join(failures)
         return 0, b""
+
+    def _unread(self, status: int) -> str:
+        return f"the cluster's nodes could not be read ({f'HTTP {status}' if status else self.unanswered})"
 
     def _lease_path(self, name: str = "") -> str:
         namespace = self.configuration["lease_namespace"]
@@ -734,7 +744,7 @@ class Cluster:
         """Return why the cluster is not fit for a step, one sentence each, and nothing when it is: this host's Node and every voter's are Ready, every voter's etcd answers, and no voter swap is under way. Voters are the Nodes labelled so now; where no role controller moves votes, the inventory's servers count too. Whatever cannot be read is a reason."""
         status, body = self._request("GET", "/api/v1/nodes")
         if status != 200:
-            return ["the cluster's nodes could not be read"]
+            return [self._unread(status)]
         nodes = {item["metadata"]["name"]: item for item in json.loads(body)["items"]}
         document, cluster = self.document, self.document["cluster"]
         voters = {name for name, item in nodes.items() if (item["metadata"].get("labels") or {}).get(ETCD_LABEL) == "true"}
@@ -756,14 +766,16 @@ class Cluster:
 
 
     def nodes(self) -> list[dict[str, Any]] | None:
+        """Return the cluster's Nodes, or None, with why in self.unread."""
         status, body = self._request("GET", "/api/v1/nodes")
+        self.unread = "" if status == 200 else self._unread(status)
         return json.loads(body)["items"] if status == 200 else None
 
     def unsettled(self, window: int) -> list[str]:
         """Return why another voter's k3s has not run long enough to lose this one's vote, one sentence each. k3s is one process, so its API server's own start is k3s's; the age is told from the same answer's Date, so no two clocks are compared. Whatever cannot be read is a reason."""
         nodes = self.nodes()
         if nodes is None:
-            return ["the cluster's nodes could not be read"]
+            return [self.unread]
         addresses = {peer["node_name"]: peer["address"] for peer in self.document["peers"]}
         reasons = []
         for node in nodes:
@@ -1039,7 +1051,7 @@ def restart_refusals(document: Mapping[str, Any], configuration: Mapping[str, An
     """Return why this node's container must not be recreated now, one sentence each; whatever cannot be read is a reason. recorded is what SwitchLock read, on a host the role controller may switch."""
     nodes = cluster.nodes()
     if nodes is None:
-        return ["the cluster's nodes could not be read"]
+        return [cluster.unread]
     name = document["node_name"]
     own = next((node for node in nodes if node["metadata"]["name"] == name), None)
     if own is None:
@@ -1337,7 +1349,7 @@ def _apply_held(document: Mapping[str, Any], records: Sequence[Mapping[str, Any]
                 def back(cluster: Cluster = cluster) -> list[str]:
                     now, nodes = shell.etcd(), cluster.nodes()
                     if nodes is None:
-                        return ["the cluster's nodes could not be read"]
+                        return [cluster.unread]
                     return voter_refusals(document, nodes, now) + ([] if now["id"] == member["id"] else ["this server came back as another etcd member"])
 
                 state, reasons, touched = recreate(configuration, cluster, shell, directory, digest, start, wait, recheck, stage=stage, fetch=None if native else prepare, back=back if member else None, document=None if native else document)
