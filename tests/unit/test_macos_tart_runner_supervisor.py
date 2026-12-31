@@ -306,20 +306,17 @@ class SupervisorTest(unittest.TestCase):
         self.assertLess(commands.index("job-over"), commands.index("stop"))
 
     def test_a_token_that_cannot_be_minted_at_the_recheck_never_reaches_the_job(self) -> None:
-        github = self.supervisor.github
         tokens = iter(["stub-token"])
 
         def mint() -> str:
             for token in tokens:
-                github._token_expires = 0
                 return token
             raise subprocess.CalledProcessError(1, "openssl")
 
-        github._token_provider = mint
-        try:
-            self.run_idle_runner([15, 15, 9])
-        except subprocess.CalledProcessError:
-            pass
+        self.supervisor.github = supervisor.GitHub(self.settings, token_provider=mint)
+        # Every request mints afresh, as one does once a long wait has outlived the cached token.
+        with mock.patch.object(supervisor, "TOKEN_REUSE_SECONDS", 0):
+            self.assertTrue(self.run_idle_runner([15, 15, 9]))
         commands = self.commands()
         self.assertIn("job-over", commands)
         self.assertLess(commands.index("job-over"), commands.index("stop"))
