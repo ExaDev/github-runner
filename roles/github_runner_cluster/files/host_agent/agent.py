@@ -449,7 +449,9 @@ def _as_user(configuration: Mapping[str, Any]) -> dict[str, Any]:
     user = pwd.getpwnam(configuration["user"])
     if user.pw_uid == os.geteuid():
         return {}
-    return {"user": user.pw_uid, "group": user.pw_gid, "extra_groups": os.getgrouplist(user.pw_name, user.pw_gid)}
+    # macOS lists more groups for a user than setgroups takes, and subprocess refuses the lot; the primary group comes first.
+    groups = os.getgrouplist(user.pw_name, user.pw_gid)[: os.sysconf("SC_NGROUPS_MAX")]
+    return {"user": user.pw_uid, "group": user.pw_gid, "extra_groups": groups}
 
 
 def _environment(configuration: Mapping[str, Any]) -> dict[str, str]:
