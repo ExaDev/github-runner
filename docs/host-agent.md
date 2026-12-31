@@ -51,7 +51,8 @@ The agent refuses, without touching the Lease, a host where:
 | a Colima memory, CPU or reserve setting is set | resizing drains through another server |
 | the regrade service's files or settings would change | only `site.yml` restarts the service to read them |
 | a role directory has still to move into its volume | the move is not part of the per-host path |
-| the host is voter-eligible with the role controller on, and Compose files or `.env` would change | the role actuator runs Compose with them |
+| the role controller is on, and the role actuator's scripts, settings or Compose file would change | only `site.yml` restarts the actuator to read them, and a swap would start k3s with the old list of Compose files |
+| the role controller may switch the host, Compose files or `.env` would change, and the restart setting is off | the actuator runs Compose with them (see [Servers and voter-eligible hosts](#servers-and-voter-eligible-hosts)) |
 
 Native nodes are not evaluated, so never applied. The result is under `apply` in `status.json`: `applied`, `nothing_to_apply`, `waiting` (Lease or health), `refused`, `failed` or `held_after_failure`, with its reasons.
 
@@ -61,12 +62,57 @@ The files an apply writes are those of the release the agent holds, and state fr
 
 `github_runner_cluster_host_agent_restart: true` (a YAML boolean, off by default, set and published like the apply setting, which it needs) also lets the agent recreate its node's container where Compose's configuration has changed. It runs `docker compose up` for the host's role, under the `fleet-regrade` Lease, one host at a time:
 
-1. It refuses while the node is cordoned by someone else, while another node is annotated `github-runner.exadev.com/host-agent-restart` as applying or failed, when the k3s version in `.env` breaks the upgrade path from what the cluster runs, on a voter-eligible host while the role controller is on, and, on a voter, while another voter's k3s has run for less than `github_runner_cluster_server_stability_window` seconds. That age is read from each voter's `/metrics`; what cannot be read refuses.
+1. It refuses while a [voter swap](role-controller.md#voter-swap) is in progress, while the node is cordoned by someone else, while another node is annotated `github-runner.exadev.com/host-agent-restart` as applying or failed, when the k3s version in `.env` breaks the upgrade path from what the cluster runs, and, on a voter, unless the [quorum conditions](#quorum-conditions) hold, which include while another voter's k3s has run for less than `github_runner_cluster_server_stability_window` seconds. That age is read from each voter's `/metrics`; what cannot be read refuses.
 2. It cordons its node and waits for the ARC runner pods on it to finish. If they do not within the runner wait, it uncordons and tries again at the next run. No job is cut.
 3. It checks the cluster's health again, annotates the node, recreates the container, and waits for a kubelet heartbeat later than the container's start with every voter healthy.
 4. It removes the annotation, uncordons and gives the Lease back.
 
 A recreate that fails leaves the node cordoned and annotated and the Lease to expire. No other host recreates its own node while the annotation stands. A run of `site.yml` on the host clears the failure; the agent's next run then lifts its own cordon and annotation. The reconciler also grants `get` on `/metrics` for this.
+
+## Servers and voter-eligible hosts
+
+A server's recreate takes an etcd member away, and with the role controller on, the host's role can change at run time. The same two settings cover these hosts, on Docker, with the conditions below. Whatever cannot be read refuses.
+
+### Never beside a voter swap
+
+- **The Lease.** The controller holds `fleet-regrade` for the whole of a swap and acts on no node without it; its actuators check it before every step. The agent holds it from before its checks until the node is back. Each write names the version it read, so only one of the two can take it.
+- **An expired Lease.** A controller that is down lets its Lease run out in the middle of a swap. The agent never takes a Lease that carries a swap's id or that the controller last held, however old. The controller resumes the swap, or a run of `site.yml` settles it.
+- **The Nodes.** Holding the Lease, the agent also refuses while any Node carries a swap's annotations or a request to remove an etcd member.
+- **The switch lock.** Finishing a demotion is the one step an actuator takes without the Lease. So the agent holds the actuator's own lock on the host, inside the actuator's container, while it works. The lock goes when the agent does.
+- **Its own cordon.** A cordon left by an agent that was killed is lifted only under the Lease and outside a swap, since the swap may have cordoned the same node.
+- **Afterwards.** The agent annotates its Node with the time it brought the node back. The controller decides on no swap until a window of samples has passed since, because the restart makes the host and its peers look unfit. A swap by command is not held back. The controller also refuses a candidate whose Node says an agent's recreate is under way or failed.
+
+### The role file decides
+
+The published state gives a host's inventory role, which a swap does not change. The agent reads the role file again while it holds the Lease and the lock, and refuses unless it agrees with the container that runs, with the Node's etcd label and with its `desired-role` label if it has one. A voter-eligible host with no role file, a server whose datastore is missing or holds k3s's tombstone, and an agent that still holds a server's datastore are refused too. The run that starts the container reads the role file once more and starts that role's service. The agent never writes the role file.
+
+Compose files and `.env` are written only once the node is cordoned and empty, in the same turn as the recreate, so that a swap does not start k3s from files no container has run with.
+
+### Quorum conditions
+
+All of these hold before the cordon, again after the wait for runner pods, and again just before the container is replaced:
+
+- There are at least three voters (or only one, without the role controller), and with the role controller on, exactly `github_runner_cluster_voters`.
+- Every Node with the etcd label is a voter: no learner, and no member being removed.
+- Every voter is Ready, its etcd answers, and none is at a regrade level.
+- Every other voter's k3s has run for the stability window.
+- This server's own etcd has a leader, is not a learner, knows exactly as many members as there are voters, and is connected to each of the others. A member whose Node is gone shows here.
+
+After the recreate the same conditions must hold, with the same etcd member id, on a kubelet heartbeat later than the container's start. Only then are the mark and the cordon lifted and the Lease given back. The next host then waits out the stability window.
+
+Images are fetched before the container is touched, so a registry that does not answer takes no member away.
+
+### When the node does not come back
+
+The other voters keep quorum, and nothing takes a second member away: the Node keeps its cordon and its `host-agent-restart` annotation, which stops every other host's agent, and the Lease is left to expire. That state is not applied again.
+
+- If the agent was killed while Compose was replacing the container, no node container may be left. The agent's next run starts the service the role file names, as a reboot of the host would. A member that was removed meanwhile does not rejoin, since the entrypoint idles on k3s's tombstone.
+- After the Lease expires, the role controller may swap the voter out like any other that is down.
+- A run of `site.yml` on the host converges it and clears the failure.
+
+### Reaching the other servers
+
+A Docker host may not be on the mesh itself, since Tailscale runs in the node's container. Where a direct connection fails, the agent connects through that container with `tailscale nc`. TLS still ends in the agent, so the container sees neither the token nor the answers.
 
 ## New releases
 
