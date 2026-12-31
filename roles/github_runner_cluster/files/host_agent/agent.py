@@ -307,8 +307,9 @@ class _Tunnel(http.client.HTTPSConnection):
             self.process = subprocess.Popen(self.command, stdin=theirs.fileno(), stdout=theirs.fileno(), stderr=subprocess.DEVNULL, env=self.environment, cwd="/", **self.identity)
         self.sock = self.context.wrap_socket(ours, server_hostname=self.host)
 
-    def close(self) -> None:
-        super().close()
+    def finish(self) -> None:
+        """Close the connection and end the command. Not part of close, which http.client calls as soon as it has the headers of an answer that ends the connection, with the body still to come."""
+        self.close()
         if self.process is not None:
             self.process.kill()
             self.process.wait()
@@ -350,7 +351,7 @@ class Route:
         except http.client.HTTPException as error:
             raise NoAnswer(f"through {container}: {type(error).__name__}") from error
         finally:
-            connection.close()
+            connection.finish()
 
 
 def https_get(url: str, token: str, ca: str, send: Send = https_send) -> bytes:
