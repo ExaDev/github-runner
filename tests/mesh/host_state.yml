@@ -1,0 +1,40 @@
+---
+# Publishes every test host's desired state and secrets, and the access of a host whose agent applies, for tests/mesh/run.sh's host_agent scenarios: composed by the cluster role's own tasks (tasks/desired_state.yml) and written from the ARC role's own templates, as tasks/publish_host_state.yml does, to `state_output` as manifests rather than applied, since the test reaches the API through a node's container. Takes `join_key`, the mesh join key the nodes' .env holds, and `state_version`.
+- name: Render the hosts' desired state
+  hosts: github_runner_cluster[0]
+  gather_facts: false
+  vars:
+    github_runner_arc_host_state_namespace: github-runner-hosts
+    github_runner_cluster_headscale_join_key: "{{ join_key }}"
+    templates: "{{ playbook_dir }}/../../roles/github_runner_arc/templates"
+  tasks:
+    - name: Compose each host's state
+      ansible.builtin.include_role:
+        name: exadev.github_runner.github_runner_cluster
+        tasks_from: desired_state
+      vars:
+        github_runner_cluster_desired_state_collection_version: "{{ state_version }}"
+
+    - name: Write the manifests
+      ansible.builtin.copy:
+        dest: "{{ state_output }}"
+        mode: "0600"
+        content: |
+          ---
+          {{ {'apiVersion': 'v1', 'kind': 'Namespace', 'metadata': {'name': github_runner_arc_host_state_namespace}} | to_json }}
+          {% for host in github_runner_cluster_desired_state.hosts.values() %}
+          {% for kind in ['ServiceAccount', 'Secret', 'Role', 'RoleBinding'] %}
+          ---
+          {{ lookup('ansible.builtin.template', templates ~ '/host-state.yaml.j2', template_vars={'host_state': host, 'kind': kind}) }}
+          {% endfor %}
+          ---
+          {{ {'apiVersion': 'v1', 'kind': 'Secret', 'type': 'kubernetes.io/service-account-token',
+              'metadata': {'name': 'host-agent-' ~ host.node_name ~ '-token', 'namespace': github_runner_arc_host_state_namespace,
+                           'annotations': {'kubernetes.io/service-account.name': 'host-agent-' ~ host.node_name}}} | to_json }}
+          {% endfor %}
+          {% for kind in ['ClusterRole', 'ClusterRoleBinding', 'Role', 'RoleBinding'] %}
+          ---
+          {{ lookup('ansible.builtin.template', templates ~ '/host-agent-apply.yaml.j2',
+                    template_vars={'kind': kind, 'subjects': github_runner_cluster_desired_state.hosts | exadev.github_runner.cluster_apply_accounts(github_runner_arc_host_state_namespace),
+                                   'lease_namespace': 'kube-system', 'lease_name': 'fleet-regrade'}) }}
+          {% endfor %}

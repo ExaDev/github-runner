@@ -288,6 +288,12 @@ EOF
     # A scenario runs the role again within minutes of starting the cluster, so every server has only just started; recreate_a_joined_server checks the role's default window refuses that, and the rest run with a window of a second.
     echo "        github_runner_cluster_server_stability_window: 1"
     if [ "${role_controller:-0}" = 1 ]; then echo "        github_runner_cluster_role_controller: true"; fi
+    # The host_agent scenarios' settings, and the one whose change the agent rolls out: it is in every node's .env, and Compose recreates a node's container for it.
+    if [ -n "${host_agent_log_size:-}" ]; then
+      echo "        github_runner_cluster_host_agent_apply: true"
+      echo "        github_runner_cluster_host_agent_restart: true"
+      echo "        github_runner_cluster_container_log_max_size: ${host_agent_log_size}"
+    fi
     # The test cluster is throwaway: the role must not install a login item that starts the host's Colima profile.
     echo "        github_runner_cluster_runtime_autostart: false"
     if [ "$pin_context" = 1 ]; then
@@ -2304,6 +2310,243 @@ scenario_role_swap_refused() {
   role_status | jq -e '.swap == null and .request == null and .last_swap == null' >/dev/null || fail "a refused request left a swap or a request: $(role_status | jq -c '{swap, request, last_swap}')"
 }
 
+# --- The host agent applying to servers and voter-eligible hosts (the host_agent scenarios) ---
+
+# The release the published state and the agent both name; the agent refuses a state composed by another.
+state_version=0.0.0
+
+# Publishes every host's desired state with $1 as the size of a node container's log files, as a reconciler pass does after the fleet's repository changed. The hosts keep the .env they have.
+publish_host_state() {
+  local join_key index directory
+  host_agent_log_size=$1
+  write_inventory hosted
+  join_key=$(sed -n 's/^K3S_VPN_AUTH_JOIN_KEY=//p' "${work}/$(node_name 2)/.env")
+  [ -n "$join_key" ] || fail "$(node_name 2)'s .env holds no mesh join key"
+  log "Publishing every host's desired state with ${1} log files"
+  ansible_run -i "${work}/inventory.yml" "${repo_root}/tests/mesh/host_state.yml" -e "state_output=${work}/host-state.yaml" -e "state_version=${state_version}" -e "join_key=${join_key}" >"${work}/host-state.log" 2>&1 || {
+    tail -n 40 "${work}/host-state.log"
+    fail "the hosts' desired state could not be composed"
+  }
+  kubectl_on "$api_node" apply --server-side --force-conflicts -f - < "${work}/host-state.yaml" >/dev/null
+  for index in $(seq 1 "$node_count"); do
+    directory="${work}/agent-${index}"
+    mkdir -p "$directory"
+    if [ ! -s "${directory}/credential.json" ]; then
+      wait_for "$(node_name "$index")'s token" 60 write_agent_credential "$index"
+    fi
+  done
+}
+
+# Writes the credential of the agent of node $1, as tasks/host_agent_install.yml does.
+write_agent_credential() {
+  local secret
+  secret=$(kubectl_on "$api_node" --namespace github-runner-hosts get secret "host-agent-$(node_name "$1")-token" -o json </dev/null) || return 1
+  jq -e '.data.token and .data["ca.crt"]' >/dev/null <<< "$secret" || return 1
+  (umask 077 && jq -c '{token: (.data.token | @base64d), ca: .data["ca.crt"]}' <<< "$secret" > "${work}/agent-$1/credential.json")
+}
+
+# Runs the agent of node $1 once with the stability window $2, leaving its outcome in agent_outcome. Any more arguments go to tests/mesh/host_agent.py.
+agent_outcome=''
+run_agent() {
+  local index=$1 window=$2
+  shift 2
+  agent_outcome=$(STATE_VERSION="$state_version" ANSIBLE_PLAYBOOK="$ansible_playbook" python3 "${repo_root}/tests/mesh/host_agent.py" "${work}/agent-${index}" "$index" "$window" "$@" | tail -n 1) || true
+  echo "  $(node_name "$index"): ${agent_outcome}"
+}
+
+# Runs the agent of node $1 with the window $2 and fails unless the apply ended in the state $3 with a reason matching $4 (any, when empty).
+expect_agent() {
+  run_agent "$1" "$2"
+  jq -e --arg state "$3" --arg reason "${4:-}" '.state == $state and ($reason == "" or (.reasons | any(test($reason))))' >/dev/null <<< "$agent_outcome" || fail "the agent of $(node_name "$1") ended as ${agent_outcome}, not ${3}${4:+ for ${4}}"
+}
+
+# Prints when each node's container started, the node $1 left out: what a step on one node must not change.
+other_starts() {
+  local index name
+  for index in $(seq 1 "$node_count"); do
+    [ "$index" != "$1" ] || continue
+    for name in "grtest-node${index}-k3s" "grtest-node${index}-agent"; do
+      echo "${name} $(docker inspect --format '{{.State.StartedAt}}' "$name" 2>/dev/null || true)"
+    done
+  done
+}
+
+# The size of the log files the container $1 was made with.
+log_size_of() { docker inspect --format '{{index .HostConfig.LogConfig.Config "max-size"}}' "$1"; }
+
+# Whether the regrade Lease's holder begins with $1.
+lease_held_by() { [[ "$(kubectl_on "$api_node" get lease fleet-regrade --namespace kube-system -o 'jsonpath={.spec.holderIdentity}' 2>/dev/null </dev/null)" == "$1"* ]]; }
+
+# Runs the agent of node $1 with the container $2, and checks that it alone was recreated with the log files' size $3, as the same Node, with etcd's members and voters as they were, everything given back, and nothing left on the Node.
+expect_recreated() {
+  local index=$1 name=$2 size=$3 members starts before
+  members=$(etcd_member_ids "$api_node")
+  starts=$(other_starts "$index")
+  before=$(docker inspect --format '{{.State.StartedAt}}' "$name")
+  expect_agent "$index" 1 restarted
+  [ "$(docker inspect --format '{{.State.StartedAt}}' "$name")" != "$before" ] || fail "${name} was not recreated"
+  [ "$(log_size_of "$name")" = "$size" ] || fail "${name} runs with ${size} log files not in force: $(log_size_of "$name")"
+  [ "$(other_starts "$index")" = "$starts" ] || fail "another node's container was started again beside $(node_name "$index")'s"
+  [ "$(etcd_member_ids "$api_node")" = "$members" ] || fail "etcd's members changed: $(etcd_member_ids "$api_node") (was ${members})"
+  [ "$(voter_count)" = 3 ] || fail "expected three voters, got $(voter_count)"
+  lease_released || fail "the regrade Lease was not released"
+  node_untouched "$(node_name "$index")" || fail "$(node_name "$index") was left cordoned or marked"
+  [ -z "$(agent_mark "$index")" ] || fail "$(node_name "$index") still carries $(agent_mark "$index")"
+}
+
+# What the agent of node $1 has marked its Node with around a recreate.
+agent_mark() { kubectl_on "$api_node" get node "$(node_name "$1")" -o 'jsonpath={.metadata.annotations.github-runner\.exadev\.com/host-agent-restart}' </dev/null; }
+
+nodes_ready() { [ "$(kubectl_on "$api_node" get nodes --no-headers 2>/dev/null </dev/null | awk '$2 ~ /^Ready/' | wc -l | tr -d ' ')" = "$node_count" ]; }
+
+# The host agent on three Docker servers and a standby, every one eligible, with the role controller's settings and actuators on and the test acting as the controller: it changes nothing on hosts that match their state, refuses beside a swap (live, expired or marked on a Node), an actuator at work, a voter that is away and one that has just started, then recreates one voter after another and the standby with writes succeeding throughout. An agent killed over a voter's recreate is recovered by its next run, and holds up every other host until it is settled.
+scenario_host_agent() {
+  local starts writes stop writer lease_before holder
+  node_count=4
+  agent_from=4
+  role_controller=1
+  host_agent_log_size=100m
+  reset_environment
+  prepare_nodes hosted
+  write_inventory hosted
+  run_role
+  wait_for "the four nodes to be Ready" 600 nodes_ready
+  publish_host_state 100m
+
+  log "A host that matches its published state changes nothing, and the Headscale server's host is refused"
+  starts=$(other_starts 0)
+  expect_agent 2 1 nothing_to_apply
+  publish_host_state 50m
+  expect_agent 1 1 refused Headscale
+
+  log "Each refusal leaves the voter alone"
+  hold_swap_lease "20260101T000000Z-$(node_name 3)-$(node_name 4)" "$(node_name 3),$(node_name 4)"
+  expect_agent 2 1 waiting "voter swap"
+  kubectl_on 1 patch lease fleet-regrade --namespace kube-system --type merge --patch '{"spec": {"renewTime": "2026-01-01T00:00:00.000000Z"}}' >/dev/null
+  lease_before=$(kubectl_on 1 get lease fleet-regrade --namespace kube-system -o json </dev/null)
+  expect_agent 2 1 waiting "voter swap"
+  [ "$(kubectl_on 1 get lease fleet-regrade --namespace kube-system -o json </dev/null)" = "$lease_before" ] || fail "the agent changed a swap's expired Lease"
+  kubectl_on 1 delete lease fleet-regrade --namespace kube-system >/dev/null
+  kubectl_on 1 annotate node "$(node_name 3)" "${actuator_prefix}/role-swap=x" >/dev/null
+  expect_agent 2 1 waiting "$(node_name 3)"
+  kubectl_on 1 annotate node "$(node_name 3)" "${actuator_prefix}/role-swap-" >/dev/null
+  docker exec "$(node_name 2)-role-actuator-1" flock "${work}/$(node_name 2)/role/fleet-role.lock" sleep 600 &
+  holder=$!
+  sleep 5
+  expect_agent 2 1 waiting "role actuator is switching"
+  kill "$holder" 2>/dev/null || true
+  docker restart "$(node_name 2)-role-actuator-1" >/dev/null
+  in_volume "$(node_name 2)_fleet-role" 'cp /volume/role /volume/kept && printf agent > /volume/role'
+  run_agent 2 1
+  jq -e '.state != "restarted"' >/dev/null <<< "$agent_outcome" || fail "a server whose role file names the agent was recreated"
+  in_volume "$(node_name 2)_fleet-role" 'mv /volume/kept /volume/role'
+  expect_agent 2 1000000 waiting "has run for less than"
+  docker pause "$(container 3)" >/dev/null
+  expect_agent 2 1 waiting "$(node_name 3)"
+  docker unpause "$(container 3)" >/dev/null
+  wait_for "the four nodes to be Ready again" 300 nodes_ready
+  [ "$(other_starts 0)" = "$starts" ] || fail "a refusal started a node's container again"
+  lease_released || fail "a refusal left the regrade Lease held"
+
+  log "One voter after another is recreated, then the standby, with writes throughout"
+  writes="${work}/agent-writes.log"
+  stop="${work}/agent-stop"
+  rm -f "$stop"
+  write_throughout "$writes" "$stop" &
+  writer=$!
+  expect_recreated 2 grtest-node2-k3s 50m
+  [ -n "$(kubectl_on 1 get node "$(node_name 2)" -o 'jsonpath={.metadata.annotations.github-runner\.exadev\.com/host-agent-restarted}' </dev/null)" ] || fail "the agent did not record when it brought $(node_name 2) back"
+  expect_agent 3 900 waiting "$(node_name 2) has run for less than"
+  expect_recreated 3 grtest-node3-k3s 50m
+  expect_recreated 4 grtest-node4-agent 50m
+  expect_agent 2 1 nothing_to_apply
+
+  log "An agent killed over a voter's recreate leaves its container away: etcd keeps quorum and no other voter is touched"
+  publish_host_state 40m
+  starts=$(other_starts 3)
+  run_agent 3 1 killed
+  [ "$agent_outcome" = killed ] || fail "the agent was not killed over the recreate"
+  [ -z "$(docker_state grtest-node3-k3s)" ] || fail "$(node_name 3)'s container is still there"
+  expect_agent 2 1 waiting
+  [ "$(other_starts 3)" = "$starts" ] || fail "another node's container was started again while $(node_name 3) was away"
+
+  log "Its next run starts what its role file names; the node keeps its mark, which holds the other hosts, until the failure is settled"
+  run_agent 3 1
+  [ "$(docker_state grtest-node3-k3s)" = running ] || fail "$(node_name 3)'s container was not started again"
+  [ "$(log_size_of grtest-node3-k3s)" = 40m ] || fail "$(node_name 3)'s container was not started from its new files"
+  wait_for "the four nodes to be Ready" 600 nodes_ready
+  wait_for "$(node_name 3) to vote again" 300 node_is_voter "$(node_name 3)"
+  [[ "$(agent_mark 3)" == applying:* ]] || fail "$(node_name 3) carries '$(agent_mark 3)'"
+  # The dead agent's Lease outlasts this test; its run on the host is over, so its end is brought forward.
+  lease_held_by "host-agent/$(node_name 3)/" || fail "the killed agent's Lease is gone"
+  kubectl_on 1 patch lease fleet-regrade --namespace kube-system --type merge --patch '{"spec": {"renewTime": "2026-01-01T00:00:00.000000Z"}}' >/dev/null
+  expect_agent 2 1 waiting "$(node_name 3)"
+  # What a run of site.yml does once it has converged the host (tasks/host_agent_install.yml).
+  rm "${work}/agent-3/apply-failed.json"
+  expect_agent 3 1 nothing_to_apply
+  node_untouched "$(node_name 3)" || fail "$(node_name 3) is still cordoned"
+  expect_recreated 2 grtest-node2-k3s 40m
+  touch "$stop"
+  wait "$writer"
+  assert_writes_recovered "$writes" || fail "writes did not recover within a leader election"
+  [ "$(started_member_count)" = 3 ] || { etcd_members; fail "expected three started etcd members"; }
+}
+
+# The host agent beside the role controller's own voter swap: while a swap runs, the agents of a voter that stays and of the candidate wait and touch nothing; while the agent recreates a node, a swap is refused; and after the swap each of the two hosts is recreated as the role its role file names, which its published state's inventory role does not.
+scenario_host_agent_swap() {
+  local ids starts agent_run saw_swap=0
+  host_agent_log_size=100m
+  role_controller_cluster_up
+  deploy_role_controller "$swap_sample_seconds"
+  wait_for "the gates to hold with three voters" 900 role_status_is '(.gates | length == 0) and (.membership.voters | length == 3)'
+  publish_host_state 50m
+
+  request_swap "$(node_name 3)" "$(node_name 4)"
+  wait_for "the swap to begin" 120 lease_held_by fleet-role
+  starts=$(docker inspect --format '{{.State.StartedAt}}' "$(container 2)")
+  until role_status_is '.swap == null and .last_swap != null'; do
+    run_agent 2 1
+    # The swap can end while the agent looks, after which it may go ahead.
+    if lease_held_by fleet-role; then
+      saw_swap=$((saw_swap + 1))
+      jq -e '.state == "waiting"' >/dev/null <<< "$agent_outcome" || fail "the agent did not wait for the swap: ${agent_outcome}"
+      [ "$(docker inspect --format '{{.State.StartedAt}}' "$(container 2)")" = "$starts" ] || fail "$(node_name 2) was recreated during the swap"
+      # Once, near the start, so that it cannot still be looking when the swap ends.
+      if [ "$saw_swap" = 1 ]; then
+        run_agent 4 1
+        jq -e '.state == "waiting"' >/dev/null <<< "$agent_outcome" || fail "the candidate's agent did not wait for the swap: ${agent_outcome}"
+      fi
+    fi
+  done
+  [ "$saw_swap" -gt 0 ] || fail "the agent never ran during the swap"
+  wait_for_swap "$(node_name 3)" "$(node_name 4)"
+  role_status | jq -e '.last_swap.outgoing_pending != true' >/dev/null || fail "the swap left $(node_name 3) to node recovery"
+  wait_for "the four nodes to be Ready" 600 nodes_ready
+  node_is_voter "$(node_name 4)" || fail "$(node_name 4) is not a voter after the swap"
+
+  log "The former standby, whose published state still calls it an agent, is recreated as the server it is, and no swap begins meanwhile"
+  if [ "$(log_size_of grtest-node4-k3s)" = 100m ]; then
+    (expect_recreated 4 grtest-node4-k3s 50m) &
+    agent_run=$!
+    wait_for "the agent to take the Lease" 300 lease_held_by "host-agent/$(node_name 4)/"
+    local output status=0
+    output=$(swap_command "$(node_name 4)" "$(node_name 3)" 2>&1) || status=$?
+    echo "$output"
+    [ "$status" = 1 ] || fail "a swap asked for while the agent holds the Lease exited ${status}, not 1"
+    grep -F "host-agent/$(node_name 4)/" <<< "$output" >/dev/null || fail "the refusal does not name the agent"
+    wait "$agent_run" || fail "$(node_name 4)'s recreate failed"
+    wait_for "the controller to hold its own decisions after the restart" 300 role_status_is ".blocks | any(contains(\"$(node_name 4) was restarted by its host agent\"))"
+    role_status_is '.last_swap.id != null and .swap == null' || fail "a swap began"
+  else
+    fail "$(node_name 4)'s server was not made from the files its last run wrote: $(log_size_of grtest-node4-k3s)"
+  fi
+
+  log "The former voter, whose published state still calls it a server, is recreated as the agent it is"
+  expect_recreated 3 grtest-node3-agent 50m
+  [ "$(docker_state grtest-node3-k3s)" = exited ] || fail "$(node_name 3) started its server"
+  [ "$(started_member_count)" = 3 ] || { etcd_members; fail "expected three started etcd members"; }
+}
+
 scenarios=("$@")
 [ "${#scenarios[@]}" -gt 0 ] || scenarios=(existing hosted in_cluster)
 for scenario in "${scenarios[@]}"; do
@@ -2321,6 +2564,8 @@ for scenario in "${scenarios[@]}"; do
     role_swap_paused) scenario_role_swap_paused ;;
     role_swap_blocked_peer) scenario_role_swap_blocked_peer ;;
     role_swap_refused) scenario_role_swap_refused ;;
+    host_agent) scenario_host_agent ;;
+    host_agent_swap) scenario_host_agent_swap ;;
     host_network) scenario_host_network ;;
     etcd_lan) scenario_etcd_lan ;;
     compose_faulty) scenario_compose_faulty ;;
