@@ -1,3 +1,9 @@
+## [4.26.6](https://github.com/ExaDev/github-runner/compare/v4.26.5...v4.26.6) (2026-12-31)
+
+### Bug Fixes
+
+* **cluster:** run the host agent's Ansible in a locale the host has ([8c30051](https://github.com/ExaDev/github-runner/commit/8c30051e7a39dddaa153e4172b6b24ac659e430c)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+
 ## [4.26.5](https://github.com/ExaDev/github-runner/compare/v4.26.4...v4.26.5) (2026-12-31)
 
 ### Bug Fixes
