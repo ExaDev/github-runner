@@ -601,5 +601,20 @@ class InstallTest(unittest.TestCase):
             self.assertIn("host_agent.yml", [task.get("ansible.builtin.include_tasks") for task in block["block"]])
 
 
+class LocaleTest(unittest.TestCase):
+    """Ansible refuses to start in a locale the host has not generated, and a Linux server need not have any language's: C.UTF-8 is built into glibc. macOS has en_US.UTF-8."""
+
+    def environment(self, platform: str) -> dict[str, str]:
+        configuration = {"home": "/h", "user": "u", "path": "/bin", "docker_environment": {}}
+        with mock.patch.object(agent.sys, "platform", platform):
+            return agent._environment(configuration)
+
+    def test_linux_uses_the_locale_every_glibc_has(self) -> None:
+        self.assertEqual(self.environment("linux")["LANG"], "C.UTF-8")
+
+    def test_macos_keeps_its_own(self) -> None:
+        self.assertEqual(self.environment("darwin")["LANG"], "en_US.UTF-8")
+
+
 if __name__ == "__main__":
     unittest.main()
