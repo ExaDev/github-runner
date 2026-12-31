@@ -1,0 +1,39 @@
+---
+# The role actuator's build context, scripts, settings and Compose file on a Docker host the role controller may switch, for tasks/role_actuator_docker.yml, which starts the service again when they change, and for the host agent's tasks/host_part.yml, which only compares them. Registers github_runner_cluster_role_actuator_scripts and github_runner_cluster_role_actuator_settings.
+
+- name: Create the role actuator's directory
+  ansible.builtin.file:
+    path: "{{ github_runner_cluster_role_actuator_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Place the role actuator's image build context and scripts
+  # Copied on every run, so a collection upgrade reaches the host; the service runs them from the mounted project directory, so a change takes effect when the service is created again, below.
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ github_runner_cluster_role_actuator_dir }}/{{ item.src | basename }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {src: role/Dockerfile, mode: "0644"}
+    - {src: role/fleet-role-actuator.sh, mode: "0755"}
+    - {src: role/fleet-role-actuator-docker.sh, mode: "0644"}
+    - {src: regrade/fleet-regrade-core.sh, mode: "0644"}
+    - {src: regrade/fleet-regrade-k3s.sh, mode: "0644"}
+    - {src: regrade/fleet-regrade-docker.sh, mode: "0644"}
+    - {src: node-identity.sh, mode: "0755"}
+  loop_control:
+    label: "{{ item.src }}"
+  register: github_runner_cluster_role_actuator_scripts
+
+- name: Template the role actuator's settings
+  ansible.builtin.template:
+    src: role-actuator.env.j2
+    dest: "{{ github_runner_cluster_role_actuator_dir }}/fleet-role-actuator.env"
+    mode: "0644"
+  register: github_runner_cluster_role_actuator_settings
+
+- name: Template the role actuator's Compose file
+  ansible.builtin.template:
+    src: docker-compose.role-actuator.yml.j2
+    dest: "{{ github_runner_cluster_dir }}/docker-compose.role-actuator.yml"
+    mode: "0644"

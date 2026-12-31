@@ -1,5 +1,5 @@
 ---
-# Recreates the node's container where Compose's configuration changed, as tasks/server_compose_up.yml and tasks/start_agent.yml do with the Compose module, which the agent's ansible-core does not have. The agent decides when (files/host_agent/agent.py).
+# Replaces the node's container where Compose's configuration changed, as tasks/server_compose_up.yml and tasks/start_agent.yml do with the Compose module, which the agent's ansible-core does not have. The agent decides when (files/host_agent/agent.py).
 
 - name: Start the node with Docker Compose
   ansible.builtin.command:

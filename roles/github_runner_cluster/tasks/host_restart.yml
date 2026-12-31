@@ -1,0 +1,26 @@
+---
+# The run in which the host agent replaces a Docker node's container (files/host_agent/agent.py), once the node is cordoned and empty, its files are written, its images are on the host and the cluster has been looked at again. It writes no file, so that little stands between that last look and the container's stop, and it reads the role file once more, so that the service started is the one the role file names. No task here may reach another host.
+
+- name: Refuse to run unless the agent is restarting the node
+  ansible.builtin.assert:
+    that: github_runner_cluster_host_agent_restarting | default(false) | bool
+    fail_msg: A node's container is replaced only by an agent that has emptied the node. Nothing was changed.
+    quiet: true
+
+- name: Take what the controller worked out from the published state
+  ansible.builtin.include_tasks: host_state_facts.yml
+
+- name: Read which operating system this host runs
+  ansible.builtin.include_tasks: host_os.yml
+
+- name: Check which Docker daemon the role drives on this host
+  ansible.builtin.include_tasks: docker_context.yml
+
+- name: Read a role directory the project directory still holds against the fleet-role volume
+  ansible.builtin.include_tasks: fleet_role_volume.yml
+
+- name: Read which role this host runs, from its role directory when it is eligible
+  ansible.builtin.include_tasks: docker_role.yml
+
+- name: Replace the node's container
+  ansible.builtin.include_tasks: restart.yml

@@ -10,7 +10,9 @@ import argparse
 import base64
 import datetime
 import email.utils
+import fcntl
 import hashlib
+import http.client
 import importlib.util
 import io
 import json
@@ -18,8 +20,10 @@ import os
 import pwd
 import re
 import secrets
+import select
 import shutil
 import signal
+import socket
 import ssl
 import stat
 import subprocess
@@ -29,6 +33,7 @@ import tempfile
 import time
 import types
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -50,6 +55,10 @@ RESTART_SETTING = "github_runner_cluster_host_agent_restart"
 RESTART_ANNOTATION = "github-runner.exadev.com/host-agent-restart"
 # Written before this agent cordons its node, so that it only ever lifts a cordon of its own.
 CORDON_MARKER = "cordoned"
+# What the marker says: the node is only cordoned; files k3s's container reads are being written; the container is being replaced.
+CORDONED, WRITTEN, TOUCHED = "cordoned", "written", "touched"
+# The state a recreate in progress brings the node to, kept so that a container the agent was killed over can be started with no API to read the state from.
+APPLYING_STATE = "applying.json"
 POLL_SECONDS = 15
 UPDATE_SETTING = "github_runner_cluster_host_agent_update"
 # Where a release is downloaded from. The repository is fixed here, in the installed agent: the cluster names a version, never a source.
@@ -66,6 +75,22 @@ NATIVE_APPLIED_FILES = frozenset({"config.yml", "k3s_binary.yml", "cgroup_writab
 # The keys of the host's Secret its .env needs; every other one is dropped unread.
 ENV_SECRETS = {"k3s-token": "github_runner_cluster_k3s_token", "mesh-join-key": "github_runner_cluster_host_mesh_join_key"}
 ETCD_LABEL = "node-role.kubernetes.io/etcd"
+# The Node condition k3s sets True on a member that votes; a learner has the label without it.
+VOTER_CONDITION = "EtcdIsVoter"
+REMOVE_ANNOTATION = "etcd.k3s.cattle.io/remove"
+REMOVED_ANNOTATION = "etcd.k3s.cattle.io/removed-node-name"
+# The role controller's side of a voter swap (scripts/fleet-role-swap.jq): who holds the Lease for it, what names it on the Lease, and what its steps leave on the Nodes.
+SWAP_HOLDER = "fleet-role"
+SWAP_ID_ANNOTATION = "github-runner.exadev.com/swap-id"
+SWAP_ANNOTATIONS = tuple(f"github-runner.exadev.com/{name}" for name in ("role-swap", "role-step", "snapshot-request", "role-member-gone"))
+DESIRED_ROLE_LABEL = "github-runner.exadev.com/desired-role"
+LEVEL_LABEL = "github-runner.exadev.com/regrade-level"
+# When this agent last brought a voter back, for which the role controller holds its own decisions (scripts/fleet-role.jq).
+RESTARTED_ANNOTATION = "github-runner.exadev.com/host-agent-restarted"
+# The role actuator's lock on this host, in its STATE_DIR (files/role/fleet-role-actuator-docker.sh).
+SWITCH_LOCK = "fleet-role.lock"
+# The parts of the role each service of a Docker node is started from; the actuator runs Compose with both.
+COMPOSE_READS = frozenset({"project_files.yml", "env_file.yml"})
 # Written before an apply and removed after a successful one, so that a failed or killed apply of a desired state is never repeated.
 FAILURE_MARKER = "apply-failed.json"
 Send = Callable[[str, str, str, str, bytes | None], tuple[Any, ...]]
@@ -100,7 +125,7 @@ NOT_EVALUATED_FILES = {
     "start_servers.yml": "the server's containers, started one server at a time",
     "start_agent.yml": "the agent's container",
     "regrade_service.yml": "the regrade service's container, and its removal",
-    "role_actuator.yml": "the role actuator",
+    "role_actuator.yml": "the role actuator's credential and join URLs",
     "host_agent.yml": "this agent's own install",
     "host_agent_stop.yml": "stopping this agent for the length of a run",
     "host_share_retire.yml": "files earlier releases left in the project directory",
@@ -262,12 +287,74 @@ def https_send(method: str, url: str, token: str, ca: str, body: bytes | None = 
         return error.code, error.read(), error.headers.get("Date", "")
 
 
-def https_get(url: str, token: str, ca: str) -> bytes:
-    """Return the body of a GET of url, as https_send makes it; OSError when it did not answer 200."""
-    status, body, _ = https_send("GET", url, token, ca)
+class _Tunnel(http.client.HTTPSConnection):
+    """An HTTPS connection carried by the standard streams of a command. TLS ends here, so the command sees neither the token nor the answer."""
+
+    def __init__(self, host: str, port: int, ca: str, command: Sequence[str], options: Mapping[str, Any]) -> None:
+        self.context = ssl.create_default_context(cadata=base64.b64decode(ca).decode())
+        super().__init__(host, port, context=self.context, timeout=REQUEST_TIMEOUT_SECONDS)
+        self.command, self.options = command, options
+        self.process: subprocess.Popen[bytes] | None = None
+
+    def connect(self) -> None:
+        ours, theirs = socket.socketpair()
+        ours.settimeout(REQUEST_TIMEOUT_SECONDS)
+        with theirs:
+            self.process = subprocess.Popen(self.command, stdin=theirs, stdout=theirs, stderr=subprocess.DEVNULL, **self.options)
+        self.sock = self.context.wrap_socket(ours, server_hostname=self.host)
+
+    def close(self) -> None:
+        super().close()
+        if self.process is not None:
+            self.process.kill()
+            self.process.wait()
+
+
+class Route:
+    """Sends requests as https_send does and, to a server that does not answer directly, through the node's container: a Docker host need not be on the mesh, since Tailscale runs in that container. A server once reached so is not tried directly again."""
+
+    def __init__(self, configuration: Mapping[str, Any], direct: Send = https_send, tunnel: Callable[..., tuple[Any, ...]] | None = None, find: Callable[[], str] | None = None) -> None:
+        self.configuration, self.direct = configuration, direct
+        self.tunnel = tunnel or self._through
+        self.find = find or (lambda: node_container(configuration))
+        self.tunnelled: set[str] = set()
+
+    def __call__(self, method: str, url: str, token: str, ca: str, body: bytes | None = None) -> tuple[Any, ...]:
+        server = urllib.parse.urlsplit(url).netloc
+        if server not in self.tunnelled:
+            try:
+                return self.direct(method, url, token, ca, body)
+            except OSError:
+                if not self.configuration["node_containers"]:
+                    raise
+        container = self.find()
+        if not container:
+            raise OSError("no direct connection, and no node container to go through")
+        answer = self.tunnel(container, method, url, token, ca, body)
+        self.tunnelled.add(server)
+        return answer
+
+    def _through(self, container: str, method: str, url: str, token: str, ca: str, body: bytes | None = None) -> tuple[int, bytes, str]:
+        parts = urllib.parse.urlsplit(url)
+        host, port = parts.hostname or "", parts.port or 443
+        command = ["docker", "exec", "--interactive", container, "tailscale", "nc", host, str(port)]
+        connection = _Tunnel(host, port, ca, command, {"env": _environment(self.configuration), "cwd": "/", **_as_user(self.configuration)})
+        try:
+            connection.request(method, parts.path, body=body, headers={"Authorization": f"Bearer {token}", "Accept": "application/json", "Connection": "close", **({"Content-Type": "application/json"} if body is not None else {})})
+            response = connection.getresponse()
+            return response.status, response.read(), response.headers.get("Date", "")
+        except http.client.HTTPException as error:
+            raise OSError(f"the connection through {container} failed ({type(error).__name__})") from error
+        finally:
+            connection.close()
+
+
+def https_get(url: str, token: str, ca: str, send: Send = https_send) -> bytes:
+    """Return the body of a GET of url, as send makes it; OSError when it did not answer 200."""
+    status, body = send("GET", url, token, ca, None)[:2]
     if status != 200:
         raise OSError(f"HTTP {status}")
-    return body
+    return bytes(body)
 
 
 def read_state(configuration: Mapping[str, Any], credential: Mapping[str, str], fetch: Callable[[str, str, str], bytes] = https_get) -> tuple[dict[str, Any], dict[str, str]]:
@@ -474,9 +561,83 @@ def apply_blockers(document: Mapping[str, Any], records: Sequence[Mapping[str, A
         blockers.append("the regrade service's files would change, and only a run of site.yml restarts the service to read them")
     if "host_part.yml" in changed:
         blockers.append("the role directory has still to be moved into its volume")
-    if changed & {"project_files.yml", "env_file.yml"} and node["eligible"] and document["cluster"].get("role_controller"):
-        blockers.append("the Compose files or .env would change on a host whose containers the role actuator switches")
+    if "role_actuator_files.yml" in changed:
+        blockers.append("the role actuator's files would change, and only a run of site.yml restarts it to read them")
     return blockers
+
+
+def controlled(document: Mapping[str, Any]) -> bool:
+    """Whether the role controller may switch this Docker host, so that its role actuator runs there and starts k3s from the same files."""
+    node = document["node"]
+    return bool(document["cluster"].get("role_controller")) and not node["native"] and (node["eligible"] or node["inventory_role"] == "server")
+
+
+def _labels(node: Mapping[str, Any]) -> Mapping[str, Any]:
+    return node["metadata"].get("labels") or {}
+
+
+def _annotations(node: Mapping[str, Any]) -> Mapping[str, Any]:
+    return node["metadata"].get("annotations") or {}
+
+
+def swap_marks(nodes: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Return why a voter swap, or the removal of an etcd member, is or may be under way, from what its steps leave on the Nodes."""
+    return [f"a voter swap or member removal is under way on {node['metadata']['name']}" for node in nodes if any(_annotations(node).get(key) for key in (*SWAP_ANNOTATIONS, REMOVE_ANNOTATION))]
+
+
+def role_refusals(document: Mapping[str, Any], nodes: Sequence[Mapping[str, Any]], recorded: Mapping[str, str], running: str) -> list[str]:
+    """Return why the role this host runs is not settled, one sentence each. recorded is what SwitchLock read on the host, running the role of the container that runs. The role file decides for an eligible host, and the inventory for any other."""
+    role = recorded["role"] if document["node"]["eligible"] else document["node"]["inventory_role"]
+    if role not in ("server", "agent"):
+        return ["this host's role file names no role"]
+    reasons = []
+    if running != role:
+        reasons.append(f"this host is to run as {role}, but its {running} container runs")
+    own = next((node for node in nodes if node["metadata"]["name"] == document["node_name"]), None)
+    labels = {} if own is None else _labels(own)
+    if (labels.get(ETCD_LABEL) == "true") != (role == "server"):
+        reasons.append(f"this host is to run as {role}, which its Node's etcd label does not agree with")
+    if labels.get(DESIRED_ROLE_LABEL, role) != role:
+        reasons.append(f"this host is to run as {role}, but its Node asks for {labels[DESIRED_ROLE_LABEL]}")
+    if recorded["tombstone"] != "no":
+        reasons.append("this host's etcd member was removed, and its demotion is not finished")
+    if role == "server" and recorded["datastore"] != "yes":
+        reasons.append("this server has no datastore, so k3s would not start as the member it is")
+    if role == "agent" and recorded["datastore"] != "no":
+        reasons.append("this agent still holds a server's datastore, so its demotion is not finished")
+    return reasons
+
+
+def voter_refusals(document: Mapping[str, Any], nodes: Sequence[Mapping[str, Any]], member: Mapping[str, Any]) -> list[str]:
+    """Return why taking this voter away could cost etcd its quorum, one sentence each: a member that does not vote, too few voters, one below full level, or a membership that this member's own etcd (member, as NodeShell.etcd reads it) sees differently."""
+    reasons, voters = [], []
+    for node in nodes:
+        name = node["metadata"]["name"]
+        if _labels(node).get(ETCD_LABEL) != "true":
+            continue
+        conditions = node.get("status", {}).get("conditions") or []
+        if _annotations(node).get(REMOVED_ANNOTATION) or not any(c.get("type") == VOTER_CONDITION and c.get("status") == "True" for c in conditions):
+            reasons.append(f"{name} is an etcd member that does not vote")
+            continue
+        voters.append(name)
+        if _labels(node).get(LEVEL_LABEL):
+            reasons.append(f"voter {name} is at regrade level {_labels(node)[LEVEL_LABEL]}")
+    if document["cluster"].get("role_controller"):
+        target = str(document["cluster"].get("voters"))
+        if target != str(len(voters)):
+            reasons.append(f"there are {len(voters)} voters, not the target {target}")
+    # A majority of two is both, so taking either away stops etcd. A single server has no quorum to keep.
+    if len(voters) == 2:
+        reasons.append("there are two voters, which are both needed for quorum")
+    if not member["has_leader"]:
+        reasons.append("this server's etcd has no leader")
+    if member["is_learner"]:
+        reasons.append("this server's etcd is a learner")
+    if member["known_members"] != len(voters):
+        reasons.append(f"etcd lists {member['known_members']} members, not the {len(voters)} voters")
+    if member["active_peers"] != len(voters) - 1:
+        reasons.append(f"this server's etcd is connected to {member['active_peers']} of the {len(voters) - 1} other voters")
+    return reasons
 
 
 def _guard(configuration: Mapping[str, Any], name: str = "cluster_guard") -> Any:
@@ -528,15 +689,31 @@ class Cluster:
         status, _ = self._request("POST" if verb == "create" else "PUT", path, manifest)
         return status in (200, 201)
 
+    def _held_by(self, read: Mapping[str, Any]) -> tuple[str, bool]:
+        """Return who last held the Lease read, and whether it is a voter swap's."""
+        lease = json.loads(read["stdout"]) if read["rc"] == 0 else {}
+        holder = str((lease.get("spec") or {}).get("holderIdentity") or "")
+        annotations = (lease.get("metadata") or {}).get("annotations") or {}
+        return holder, holder == SWAP_HOLDER or bool(annotations.get(SWAP_ID_ANNOTATION))
+
+    def abandoned(self, prefix: str) -> str:
+        """Return the holder of a Lease an earlier run of this host's agent left, whose holders begin with prefix, or ""."""
+        holder, _ = self._held_by(self._lease_read())
+        return holder if holder.startswith(prefix) else ""
+
     def claim(self, holder: str, seconds: int = LEASE_SECONDS) -> str:
-        """Take the Lease as holder, and return "" when taken, else why not."""
+        """Take the Lease as holder, and return "" when taken, else why not. One the role controller took for a voter swap is never taken, even expired: it runs out while the controller is down, with the swap still to be finished."""
         now = datetime.datetime.now(datetime.timezone.utc).timestamp()
-        claim = _guard(self.configuration).cluster_lease_claim(self._lease_read(), holder, now, seconds, self.configuration["lease_name"], self.configuration["lease_namespace"])
+        read = self._lease_read()
+        if self._held_by(read)[1]:
+            return f"the {self.configuration['lease_name']} Lease is a voter swap's"
+        claim = _guard(self.configuration).cluster_lease_claim(read, holder, now, seconds, self.configuration["lease_name"], self.configuration["lease_namespace"])
         if claim["state"] == "held":
             return f"the {self.configuration['lease_name']} Lease is held by {claim['holder']}"
         if not claim["verb"]:
             return f"the {self.configuration['lease_name']} Lease cannot be read ({claim['problem']})"
-        if not self._lease_write(claim["verb"], claim["manifest"]):
+        # A write whose answer was lost may still have been made.
+        if not self._lease_write(claim["verb"], claim["manifest"]) and self._held_by(self._lease_read())[0] != holder:
             return f"the {self.configuration['lease_name']} Lease could not be taken"
         return ""
 
@@ -555,7 +732,7 @@ class Cluster:
         return status == 200 and body.strip() == b"ok"
 
     def unhealthy(self) -> list[str]:
-        """Return why the cluster is not fit for a step, one sentence each, and nothing when it is: this host's Node and every voter's are Ready, and every voter's etcd answers. Voters are the Nodes labelled so now; where no role controller moves votes, the inventory's servers count too. Whatever cannot be read is a reason."""
+        """Return why the cluster is not fit for a step, one sentence each, and nothing when it is: this host's Node and every voter's are Ready, every voter's etcd answers, and no voter swap is under way. Voters are the Nodes labelled so now; where no role controller moves votes, the inventory's servers count too. Whatever cannot be read is a reason."""
         status, body = self._request("GET", "/api/v1/nodes")
         if status != 200:
             return ["the cluster's nodes could not be read"]
@@ -567,7 +744,8 @@ class Cluster:
         if cluster["datastore"] != "etcd" or not cluster.get("role_controller"):
             voters |= {server["node_name"] for server in cluster["servers"]}
         ready = {name for name, item in nodes.items() if any(c.get("type") == "Ready" and c.get("status") == "True" for c in item.get("status", {}).get("conditions") or [])}
-        reasons = [f"node {name} is not Ready" for name in sorted((voters | {document["node_name"]}) - ready)]
+        reasons = swap_marks(list(nodes.values()))
+        reasons += [f"node {name} is not Ready" for name in sorted((voters | {document["node_name"]}) - ready)]
         addresses = {peer["node_name"]: peer["address"] for peer in document["peers"]}
         addresses[document["node_name"]] = document["node"]["address"]
         for name in sorted(voters):
@@ -625,6 +803,26 @@ class NodeShell:
     def cordon(self, on: bool) -> None:
         self._kubectl("cordon" if on else "uncordon", self.configuration["node_name"])
 
+    def refresh(self) -> None:
+        """Look again for the node's container, which a switch of the host's role changes."""
+        self.container = running_container(self.configuration)
+
+    def role(self) -> str:
+        """Return the role whose container this is: node_containers names the server's, then the agent's."""
+        return "server" if self.container == self.configuration["node_containers"][0] else "agent"
+
+    def etcd(self) -> dict[str, Any]:
+        """Return what this server's own etcd says of itself and its peers, as the role controller's probe reads it (etcd_reading in scripts/fleet-role-stats.jq): a member without a Node is counted among known_members."""
+        text = self._docker("exec", self.container, "wget", "-q", "-T", str(REQUEST_TIMEOUT_SECONDS), "-O", "-", "http://127.0.0.1:2381/metrics")
+        series = [(found.group(1), dict(re.findall(r'(\w+)="([^"]*)"', found.group(2) or "")), float(found.group(3))) for found in re.finditer(r"^(etcd_\w+)(\{[^}]*\})? (\S+)$", text, re.MULTILINE)]
+        gauges = {name: value for name, labels, value in series if not labels}
+        identity = next((labels["server_id"] for name, labels, _ in series if name == "etcd_server_id"), "")
+        if not identity or not {"etcd_server_has_leader", "etcd_server_is_learner"} <= gauges.keys():
+            raise OSError("etcd's metrics do not say what this member is")
+        known = {labels["Remote"] for name, labels, value in series if name == "etcd_network_known_peers" and value == 1}
+        active = {labels["Remote"] for name, labels, value in series if name == "etcd_network_active_peers" and value >= 1}
+        return {"id": identity, "has_leader": gauges["etcd_server_has_leader"] == 1, "is_learner": gauges["etcd_server_is_learner"] == 1, "known_members": len(known), "active_peers": len(known & active)}
+
     def runner_pods(self) -> int:
         """Return how many ARC runner pods on this node have not finished."""
         listed = json.loads(self._kubectl("get", "pods", "--all-namespaces", "--selector", "actions-ephemeral-runner=True", "--field-selector", f"spec.nodeName={self.configuration['node_name']}", "--output", "json"))
@@ -640,13 +838,71 @@ class NodeShell:
         """Set RESTART_ANNOTATION on this node, or remove it for an empty value."""
         self._kubectl("annotate", "node", self.configuration["node_name"], f"{RESTART_ANNOTATION}={value}" if value else f"{RESTART_ANNOTATION}-", "--overwrite")
 
+    def restarted(self, at: str) -> None:
+        """Record on this node when its server was brought back, an RFC 3339 time."""
+        self._kubectl("annotate", "node", self.configuration["node_name"], f"{RESTARTED_ANNOTATION}={at}", "--overwrite")
 
-def running_container(configuration: Mapping[str, Any]) -> str:
-    """Return the node container that runs, which follows the role the host records rather than the inventory's."""
+
+def node_container(configuration: Mapping[str, Any]) -> str:
+    """Return the node container that runs or that Docker is restarting, which follows the role the host records rather than the inventory's; "" when there is none."""
     for container in configuration["node_containers"]:
         if NodeShell(configuration, container)._docker("ps", "--quiet", "--filter", f"name=^/{container}$"):
             return str(container)
-    raise AgentError("no node container runs on this host")
+    return ""
+
+
+def running_container(configuration: Mapping[str, Any]) -> str:
+    """Return node_container's answer, which must name one."""
+    container = node_container(configuration)
+    if not container:
+        raise AgentError("no node container runs on this host")
+    return container
+
+
+class SwitchLock:
+    """The role actuator's own lock on this host, held inside the actuator's container by a command that ends when this agent does, so that the two never work on the host's containers at once. Finishing a demotion is the one step the actuator takes without the fleet-regrade Lease."""
+
+    # Run under flock with the role directory and the server's data directory: says what the host records, then holds the lock until its standard input closes.
+    READ = 'printf "role=%s\\n" "$(cat "$1/role" 2>/dev/null)"; if [ -d "$2/server/db" ]; then echo datastore=yes; else echo datastore=no; fi; if [ -e "$2/server/db/etcd/tombstone" ]; then echo tombstone=yes; else echo tombstone=no; fi; echo held; exec cat >/dev/null'
+
+    def __init__(self, configuration: Mapping[str, Any]) -> None:
+        self.configuration = configuration
+        self.process: subprocess.Popen[bytes] | None = None
+
+    def take(self) -> dict[str, str]:
+        """Take the lock without waiting, and return the role file's `role` ("" for none), and whether the server has a `datastore` and k3s's `tombstone` ("yes" or "no").
+
+        :raises OSError: when the actuator holds the lock or cannot be reached.
+        """
+        settings = dict(re.findall(r'^(\w+)="?([^"\n]*)"?$', (Path(self.configuration["project_dir"]) / "role" / "fleet-role-actuator.env").read_text(), re.MULTILINE))
+        try:
+            command = ["docker", "exec", "--interactive", f"{settings['COMPOSE_PROJECT']}-role-actuator-1", "flock", "--nonblock", f"{settings['STATE_DIR']}/{SWITCH_LOCK}", "sh", "-c", self.READ, "sh", settings["ROLE_DIR"], settings["K3S_DATA_DIR"]]
+        except KeyError as error:
+            raise OSError("the role actuator's settings are incomplete") from error
+        self.process = subprocess.Popen(command, env=_environment(self.configuration), cwd="/", stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True, **_as_user(self.configuration))
+        assert self.process.stdout is not None
+        said, deadline = b"", time.monotonic() + REQUEST_TIMEOUT_SECONDS
+        while not said.endswith(b"held\n"):
+            readable = select.select([self.process.stdout], [], [], max(0, deadline - time.monotonic()))[0]
+            read = os.read(self.process.stdout.fileno(), 4096) if readable else b""
+            if not read:
+                self.release()
+                raise OSError("the role actuator is switching this host, or its container does not run")
+            said += read
+        return dict(line.split("=", 1) for line in said.decode().splitlines()[:-1])
+
+    def release(self) -> None:
+        process, self.process = self.process, None
+        if process is None:
+            return
+        for stream in (process.stdin, process.stdout):
+            if stream is not None:
+                stream.close()
+        try:
+            process.wait(timeout=REQUEST_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
 
 
 def update_enabled(configuration: Mapping[str, Any], document: Mapping[str, Any]) -> bool:
@@ -768,8 +1024,8 @@ def restart_pending(records: Sequence[Mapping[str, Any]]) -> bool:
 
 
 def _wanted_version(document: Mapping[str, Any], configuration: Mapping[str, Any]) -> str:
-    """Return the k3s version a recreate or restart would bring the node to: a Docker node's from the .env that names it, a native node's from its own setting or the installed role's default."""
-    if not document["node"]["native"]:
+    """Return the k3s version a recreate or restart would bring the node to: a Docker node's from the .env that names it, and that of a node whose files are written only with its restart (a native one, or one the role controller may switch) from its own setting or the installed role's default."""
+    if not document["node"]["native"] and not controlled(document):
         env = Path(configuration["project_dir"]) / ".env"
         return next((line.split("=", 1)[1] for line in env.read_text().splitlines() if line.startswith("K3S_VERSION=")), "")
     own = document["variables"].get("github_runner_cluster_k3s_version")
@@ -780,8 +1036,8 @@ def _wanted_version(document: Mapping[str, Any], configuration: Mapping[str, Any
     return found.group(1) if found else ""
 
 
-def restart_refusals(document: Mapping[str, Any], configuration: Mapping[str, Any], cluster: Cluster, directory: Path) -> list[str]:
-    """Return why this node's container must not be recreated now, one sentence each; whatever cannot be read is a reason."""
+def restart_refusals(document: Mapping[str, Any], configuration: Mapping[str, Any], cluster: Cluster, directory: Path, shell: NodeShell, recorded: Mapping[str, str] | None = None) -> list[str]:
+    """Return why this node's container must not be recreated now, one sentence each; whatever cannot be read is a reason. recorded is what SwitchLock read, on a host the role controller may switch."""
     nodes = cluster.nodes()
     if nodes is None:
         return ["the cluster's nodes could not be read"]
@@ -789,12 +1045,11 @@ def restart_refusals(document: Mapping[str, Any], configuration: Mapping[str, An
     own = next((node for node in nodes if node["metadata"]["name"] == name), None)
     if own is None:
         return ["this host's node is not in the cluster's node list"]
-    reasons = []
+    reasons = swap_marks(nodes)
+    if recorded is not None:
+        reasons += role_refusals(document, nodes, recorded, shell.role())
     if own.get("spec", {}).get("unschedulable") and not (directory / CORDON_MARKER).exists():
         reasons.append("the node was cordoned by someone else")
-    # A native host's part is read from its role file again by the run made while the Lease is held, and every switch of it holds that Lease.
-    if document["node"]["eligible"] and document["cluster"].get("role_controller") and not document["node"]["native"]:
-        reasons.append("the role controller switches this host's containers")
     for node in nodes:
         mark = (node["metadata"].get("annotations") or {}).get(RESTART_ANNOTATION, "")
         if mark and node["metadata"]["name"] != name:
@@ -806,25 +1061,33 @@ def restart_refusals(document: Mapping[str, Any], configuration: Mapping[str, An
     reasons += _guard(configuration, "cluster_versions").cluster_k3s_version_change_blockers(wanted, name, f"k3s version {running}", [{"item": "api", "rc": 0, "stdout": "running" + listed}], "server" if server else "agent")
     if (own["metadata"].get("labels") or {}).get(ETCD_LABEL) == "true":
         reasons += cluster.unsettled(int(configuration["stability_window_seconds"]))
+        try:
+            reasons += voter_refusals(document, nodes, shell.etcd())
+        except (OSError, subprocess.TimeoutExpired):
+            reasons.append("this server's own etcd cannot be read")
     return reasons
 
 
-def _until(ready: Callable[[], bool], seconds: int, wait: Callable[[float], None]) -> bool:
+def _until(ready: Callable[[], bool], seconds: int, wait: Callable[[float], None], clock: Callable[[], float] = time.monotonic) -> bool:
+    """Look every POLL_SECONDS until ready, for no longer than seconds, however long a look takes: the Lease held meanwhile runs out."""
+    deadline = clock() + seconds
     for _ in range(seconds // POLL_SECONDS + 1):
         try:
             if ready():
                 return True
-        except OSError:
+        except (OSError, subprocess.TimeoutExpired):
             pass
+        if clock() >= deadline:
+            break
         wait(POLL_SECONDS)
     return False
 
 
-def recreate(configuration: Mapping[str, Any], cluster: Cluster, shell: NodeShell, directory: Path, digest: str, start: Callable[[], tuple[list[dict[str, Any]], int]], wait: Callable[[float], None], recheck: Callable[[], list[str]]) -> tuple[str, list[str], bool]:
-    """Recreate this node's container: cordon, wait for its runner pods, mark, start, wait until it is back. Return the outcome's state, its reasons and whether the node was touched, from which point the Lease must not be given back on failure."""
+def recreate(configuration: Mapping[str, Any], cluster: Cluster, shell: NodeShell, directory: Path, digest: str, start: Callable[[], tuple[list[dict[str, Any]], int]], wait: Callable[[float], None], recheck: Callable[[], list[str]], stage: Callable[[], tuple[list[dict[str, Any]], int]] | None = None, fetch: Callable[[], list[str]] | None = None, back: Callable[[], list[str]] | None = None, document: Mapping[str, Any] | None = None) -> tuple[str, list[str], bool]:
+    """Recreate this node's container: cordon, wait for its runner pods, mark, write (stage) and fetch what it needs, look again at everything that allowed it, start, wait until it is back and back() gives no reason. Return the outcome's state, its reasons and whether the node was touched, from which point the Lease must not be given back on failure. document is kept while the container is replaced, for resume."""
     marker = directory / CORDON_MARKER
-    marker.write_text("cordoned")
-    touched = False
+    marker.write_text(CORDONED)
+    marked = False
     try:
         shell.cordon(True)
         if not _until(lambda: shell.runner_pods() == 0, int(configuration["runner_wait_seconds"]), wait):
@@ -833,31 +1096,82 @@ def recreate(configuration: Mapping[str, Any], cluster: Cluster, shell: NodeShel
         refusals = recheck() or cluster.unhealthy()
         if refusals:
             return "waiting", refusals, False
-        marker.write_text("touched")
-        shell.mark(f"applying:{digest[:12]}")
-        touched = True
+        if stage is not None or fetch is not None:
+            shell.mark(f"applying:{digest[:12]}")
+            marked = True
+        if stage is not None:
+            # From here a failure may leave some files written and others not, so the node stays marked and out of a swap's way.
+            marker.write_text(WRITTEN)
+            records, returncode = stage()
+            failed = [record["task"] for record in records if record["failed"]]
+            if returncode != 0 or failed:
+                return "failed", [f"failed: {name}" for name in failed] or ["the files were not all written"], True
+            marker.write_text(CORDONED)
+        if marked:
+            # Fetching can take as long as a registry does, so everything is read once more right before the container goes.
+            refusals = (fetch() if fetch is not None else []) or recheck() or cluster.unhealthy()
+            if refusals:
+                return "waiting", refusals, False
+        if document is not None:
+            (directory / APPLYING_STATE).write_text(json.dumps(document))
+        before = shell.started()[:19]
+        marker.write_text(TOUCHED)
+        if not marked:
+            shell.mark(f"applying:{digest[:12]}")
         records, returncode = start()
         failed = [record["task"] for record in records if record["failed"]]
         if returncode != 0 or failed:
             return "failed", [f"failed: {name}" for name in failed] or ["the recreate did not complete"], True
-        started = shell.started()[:19]
-        if not _until(lambda: shell.heartbeat()[:19] > started and not cluster.unhealthy(), int(configuration["ready_seconds"]), wait):
+        started = ""
+
+        def returned() -> bool:
+            nonlocal started
+            started = shell.started()[:19]
+            return shell.heartbeat()[:19] > started and not cluster.unhealthy() and not (back() if back is not None else [])
+
+        if not _until(returned, int(configuration["ready_seconds"]), wait):
             return "failed", ["the node did not come back healthy"], True
+        replaced = started != before
+        if replaced and back is not None:
+            shell.restarted(datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
         shell.mark("")
         shell.cordon(False)
         marker.unlink()
-        return "restarted", [], True
+        (directory / APPLYING_STATE).unlink(missing_ok=True)
+        return "restarted" if replaced or stage is None else "applied", [], True
     finally:
-        # Before the container is touched, any way out leaves the node schedulable again.
-        if not touched and marker.exists():
+        # Before the container is touched, any way out but a half-written set of files leaves the node schedulable again.
+        if marker.exists() and marker.read_text() == CORDONED:
+            if marked:
+                shell.mark("")
             shell.cordon(False)
             marker.unlink()
+            (directory / APPLYING_STATE).unlink(missing_ok=True)
 
 
 def _touched(directory: Path) -> bool:
-    """Whether this agent's cordon covers a container it went on to recreate."""
+    """Whether this agent's cordon covers a container it went on to replace, or files it had begun to write."""
     marker = directory / CORDON_MARKER
-    return marker.exists() and marker.read_text() == "touched"
+    return marker.exists() and marker.read_text() in (WRITTEN, TOUCHED)
+
+
+def resume(configuration: Mapping[str, Any], directory: Path, switch: SwitchLock) -> None:
+    """Start the node's container where an agent killed while Compose replaced it left none: Docker's restart policy starts only a container that ran. Starting a member that is away takes none from etcd, so this needs no Lease and no API, as a reboot of the host needs none; the role file names the service, and an etcd member removed meanwhile idles on k3s's tombstone. The node keeps its cordon and mark."""
+    marker, kept = directory / CORDON_MARKER, directory / APPLYING_STATE
+    if not (marker.exists() and marker.read_text() == TOUCHED and kept.exists()) or node_container(configuration):
+        return
+    document = json.loads(kept.read_text())
+    if document["collection_version"] != configuration["collection_version"]:
+        return
+    if controlled(document):
+        try:
+            switch.take()
+        except OSError:
+            return
+    try:
+        run_play(document, configuration, check=False, restart=True, part="host_restart.yml")
+    finally:
+        switch.release()
 
 
 class NativeShell(NodeShell):
@@ -866,6 +1180,9 @@ class NativeShell(NodeShell):
     def __init__(self, configuration: Mapping[str, Any]) -> None:
         super().__init__(configuration, "")
         self._since = ""
+
+    def refresh(self) -> None:
+        """A native node has no container to look for."""
 
     def _kubectl(self, *arguments: str) -> str:
         done = subprocess.run([*self.configuration["kubectl"], *arguments], env=_environment(self.configuration), cwd="/", stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=REQUEST_TIMEOUT_SECONDS * 2, check=False)
@@ -883,28 +1200,43 @@ class NativeShell(NodeShell):
         return self._since
 
 
-def tidy(directory: Path, shell: NodeShell) -> None:
-    """Lift a cordon and mark this agent left. One whose container was never touched is lifted at once, and the apply it interrupted is tried again; one that was touched stays while its failed apply does, until a run of site.yml has converged the host."""
+def _holder(node_name: str) -> str:
+    return f"host-agent/{node_name}/"
+
+
+def tidy(directory: Path, shell: NodeShell, cluster: Cluster) -> None:
+    """Lift a cordon and mark this agent left. One whose container was never touched is lifted at once, and the apply it interrupted is tried again; one that was touched stays while its failed apply does, until a run of site.yml has converged the host. Only while the Lease is held and no voter swap is under way, since a swap cordons nodes too; the Lease an earlier run of this host's agent left is that run's no longer."""
     marker = directory / CORDON_MARKER
     if not marker.exists() or (_touched(directory) and (directory / FAILURE_MARKER).exists()):
         return
-    shell.mark("")
-    shell.cordon(False)
-    if not _touched(directory):
-        (directory / FAILURE_MARKER).unlink(missing_ok=True)
-    marker.unlink()
+    prefix = _holder(cluster.document["node_name"])
+    holder = cluster.abandoned(prefix) or prefix + secrets.token_hex(10)
+    if cluster.claim(holder):
+        return
+    try:
+        nodes = cluster.nodes()
+        if nodes is None or swap_marks(nodes):
+            return
+        shell.mark("")
+        shell.cordon(False)
+        if not _touched(directory):
+            (directory / FAILURE_MARKER).unlink(missing_ok=True)
+        marker.unlink()
+        (directory / APPLYING_STATE).unlink(missing_ok=True)
+    finally:
+        cluster.release(holder)
 
 
 def _outcome(state: str, reasons: Sequence[str] = ()) -> dict[str, Any]:
     return {"state": state, "reasons": list(reasons)}
 
 
-def apply(document: Mapping[str, Any], report: Mapping[str, Any], records: Sequence[Mapping[str, Any]], directory: Path, cluster: Cluster, run: Callable[[Mapping[str, Any]], tuple[list[dict[str, Any]], int]], wait: Callable[[float], None] = time.sleep, env_secrets: Mapping[str, str] | None = None, restart: tuple[Mapping[str, Any], NodeShell, Callable[[], tuple[list[dict[str, Any]], int]]] | None = None, prepare: Callable[[], list[str]] | None = None) -> dict[str, Any]:
+def apply(document: Mapping[str, Any], report: Mapping[str, Any], records: Sequence[Mapping[str, Any]], directory: Path, cluster: Cluster, run: Callable[[Mapping[str, Any]], tuple[list[dict[str, Any]], int]], wait: Callable[[float], None] = time.sleep, env_secrets: Mapping[str, str] | None = None, restart: tuple[Mapping[str, Any], NodeShell, Callable[[], tuple[list[dict[str, Any]], int]]] | None = None, prepare: Callable[[], list[str]] | None = None, stage: Callable[[], tuple[list[dict[str, Any]], int]] | None = None, switch: SwitchLock | None = None) -> dict[str, Any]:
     """Apply the per-host part that report and records, a check run's, say would change, and return the outcome.
 
     One host applies at a time: the fleet-regrade Lease is held for the run, and the cluster must be healthy before and after. A refusal or an unhealthy cluster before the apply writes nothing and is tried again at the next run. Once the apply starts, a failure leaves the Lease to expire and FAILURE_MARKER in directory, and that desired state is not applied again. An agent told to stop gives the Lease back, since the run stopping it needs it, and keeps the marker.
 
-    A native node's k3s takes up its files at any restart, so nothing is written until the node is cordoned and empty of runner pods: start writes and restarts together, after prepare has fetched what needs the network. Without the restart setting nothing is written.
+    A native node's k3s takes up its files at any restart, so nothing is written until the node is cordoned and empty of runner pods: start writes and restarts together, after prepare has fetched what needs the network. Without the restart setting nothing is written. The same holds for what Compose reads on a host the role controller may switch, whose role actuator would start k3s from it: stage writes it there, and switch is held from the Lease's claim until the Lease is given back. prepare fetches a Docker node's images, after they are named and before the container is replaced.
     """
     if report["result"] not in ("would_change", "no_change_in_evaluated_parts"):
         return _outcome("refused", [f"the check run's result is {report['result']}"])
@@ -919,18 +1251,38 @@ def apply(document: Mapping[str, Any], report: Mapping[str, Any], records: Seque
         return _outcome("nothing_to_apply")
     if native and restart is None:
         return _outcome("refused", [f"a native node's files are written only with its restart: set {RESTART_SETTING}"])
+    deferred = native or (switch is not None and (pending or any(record["changed"] and record["file"] in COMPOSE_READS for record in records)))
+    if deferred and restart is None:
+        return _outcome("refused", [f"the role actuator runs Compose with these files, so they are written only with the node's restart: set {RESTART_SETTING}"])
     marker = directory / FAILURE_MARKER
     digest = hashlib.sha256(json.dumps([document, env_secrets or {}], sort_keys=True).encode()).hexdigest()
     if marker.exists() and json.loads(marker.read_text())["digest"] == digest:
         return _outcome("held_after_failure", ["an apply of this desired state failed; it is not tried again until the state changes or site.yml is run"])
-    holder = f"host-agent/{document['node_name']}/{secrets.token_hex(10)}"
+    holder = _holder(document["node_name"]) + secrets.token_hex(10)
     seconds = LEASE_SECONDS
     if restart is not None:
-        # Every phase a recreate adds: the wait for runner pods, the run that starts the container and the wait for it to be back.
-        seconds += int(restart[0]["runner_wait_seconds"]) + RUN_TIMEOUT_SECONDS + int(restart[0]["ready_seconds"])
+        # Every phase a recreate adds: the wait for runner pods, the runs that write the files, fetch the images and start the container, and the wait for it to be back.
+        seconds += int(restart[0]["runner_wait_seconds"]) + 3 * RUN_TIMEOUT_SECONDS + int(restart[0]["ready_seconds"])
     refusal = cluster.claim(holder, seconds)
     if refusal:
         return _outcome("waiting", [refusal])
+    recorded = None
+    try:
+        if switch is not None:
+            try:
+                recorded = switch.take()
+            except OSError as error:
+                cluster.release(holder)
+                return _outcome("waiting", [str(error)])
+        return _apply_held(document, records, directory, cluster, run, wait, digest, holder, seconds, restart, prepare, stage if deferred and not native else None, deferred, recorded)
+    finally:
+        if switch is not None:
+            switch.release()
+
+
+def _apply_held(document: Mapping[str, Any], records: Sequence[Mapping[str, Any]], directory: Path, cluster: Cluster, run: Callable[[Mapping[str, Any]], tuple[list[dict[str, Any]], int]], wait: Callable[[float], None], digest: str, holder: str, seconds: int, restart: tuple[Mapping[str, Any], NodeShell, Callable[[], tuple[list[dict[str, Any]], int]]] | None, prepare: Callable[[], list[str]] | None, stage: Callable[[], tuple[list[dict[str, Any]], int]] | None, deferred: bool, recorded: Mapping[str, str] | None) -> dict[str, Any]:
+    """The part of apply made while the Lease, and the role actuator's lock where there is one, are held. The Lease is given back here, or left to expire."""
+    native, marker = document["node"]["native"], directory / FAILURE_MARKER
     started = False
     try:
         unhealthy = cluster.unhealthy()
@@ -942,10 +1294,10 @@ def apply(document: Mapping[str, Any], report: Mapping[str, Any], records: Seque
         if not started:
             cluster.release(holder)
     try:
-        applied, returncode = ([], 0) if native else run(document)
+        applied, returncode = ([], 0) if deferred else run(document)
         outcome = summarise(document, applied, returncode)
         reasons = [f"failed: {name}" for name in outcome["failed"]]
-        if not reasons and not native:
+        if not reasons and not deferred:
             reasons = cluster.unhealthy()
             for _ in range(HEALTH_SETTLE_ATTEMPTS):
                 if not reasons:
@@ -960,23 +1312,40 @@ def apply(document: Mapping[str, Any], report: Mapping[str, Any], records: Seque
     if reasons:
         return _outcome("failed", reasons)
     state = "applied"
-    if restart is not None and (native or restart_pending(applied)):
+    if restart is not None and (deferred or restart_pending(applied)):
         configuration, shell, start = restart
-        refusals = restart_refusals(document, configuration, cluster, directory) or (prepare() if prepare is not None else [])
+        member: dict[str, Any] = {}
+        try:
+            # A switch of the host's role may have ended since the container was looked for.
+            shell.refresh()
+            refusals = restart_refusals(document, configuration, cluster, directory, shell, recorded)
+            if not refusals and _is_voter(document, cluster):
+                member = shell.etcd()
+            # A native node's binary is fetched before the cordon; which images a Docker node needs, its files say once they are written.
+            if native and not refusals and prepare is not None:
+                refusals = prepare()
+        except (AgentError, OSError, subprocess.TimeoutExpired) as error:
+            refusals = [f"this node could not be read ({type(error).__name__})"]
         if refusals:
             state, reasons, touched = "waiting", refusals, False
         else:
             try:
                 def recheck(cluster: Cluster = cluster) -> list[str]:
                     refusal = cluster.claim(holder, seconds)
-                    return [refusal] if refusal else restart_refusals(document, configuration, cluster, directory)
+                    return [refusal] if refusal else restart_refusals(document, configuration, cluster, directory, shell, recorded)
 
-                state, reasons, touched = recreate(configuration, cluster, shell, directory, digest, start, wait, recheck)
+                def back(cluster: Cluster = cluster) -> list[str]:
+                    now, nodes = shell.etcd(), cluster.nodes()
+                    if nodes is None:
+                        return ["the cluster's nodes could not be read"]
+                    return voter_refusals(document, nodes, now) + ([] if now["id"] == member["id"] else ["this server came back as another etcd member"])
+
+                state, reasons, touched = recreate(configuration, cluster, shell, directory, digest, start, wait, recheck, stage=stage, fetch=None if native else prepare, back=back if member else None, document=None if native else document)
             except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
                 state, reasons, touched = "failed", [f"the recreate did not complete ({type(error).__name__})"], _touched(directory)
             except Terminated:
-                # The cordon marker survives only once the container was touched.
-                if not _touched(directory):
+                # Nothing was taken away until the container was touched, and the run stopping the agent needs the Lease.
+                if not (directory / CORDON_MARKER).exists() or (directory / CORDON_MARKER).read_text() != TOUCHED:
                     cluster.release(holder)
                 raise
         if state == "failed":
@@ -990,6 +1359,10 @@ def apply(document: Mapping[str, Any], report: Mapping[str, Any], records: Seque
     marker.unlink()
     cluster.release(holder)
     return _outcome(state, reasons)
+
+
+def _is_voter(document: Mapping[str, Any], cluster: Cluster) -> bool:
+    return any(node["metadata"]["name"] == document["node_name"] and _labels(node).get(ETCD_LABEL) == "true" for node in cluster.nodes() or [])
 
 
 def annotate_command(configuration: Mapping[str, Any], container: str, report: Mapping[str, Any]) -> list[str]:
@@ -1038,26 +1411,50 @@ def main() -> int:
         docker = shutil.which("docker", path=configuration["path"])
         k3s = [configuration["kubectl"][0]] if configuration.get("native") else []
         refuse_untrusted(trees=[], paths=folders + ([docker] if docker else []) + k3s)
+    # One run at a time, since each takes up what an earlier one left. A release's agent taking this one's place takes the lock again.
+    with open(directory / ".lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit("Another run of the host agent is under way.")
+        report = run_once(configuration, directory)
+    return 1 if report["result"] == "failed" or report.get("apply", {}).get("state") == "failed" else 0
+
+
+def run_once(configuration: Mapping[str, Any], directory: Path, owner: int = 0) -> dict[str, Any]:
+    """Read the published state, report on it, apply it where that is on, record the outcome in directory and on the Node, and return the report. owner is who must own credential.json."""
+    route = Route(configuration)
     try:
-        credential = read_credential(directory / "credential.json")
-        document, env_secrets = read_state(configuration, credential)
+        if not configuration.get("native"):
+            resume(configuration, directory, SwitchLock(configuration))
+        credential = read_credential(directory / "credential.json", owner)
+        document, env_secrets = read_state(configuration, credential, fetch=lambda url, token, ca: https_get(url, token, ca, route))
         if update_enabled(configuration, document) and document["collection_version"] != configuration["collection_version"]:
             update(configuration, str(document["collection_version"]), directory)
             # Run the release's own agent from the start; its configuration now names that release, so this happens once.
             os.execv(sys.executable, [sys.executable, "-I", str(directory / "agent.py")])
         report, records = check(document, configuration, secrets=env_secrets)
         if apply_enabled(configuration, document):
-            cluster = Cluster(document, configuration, credential)
+            native = document["node"]["native"]
+            cluster = Cluster(document, configuration, credential, send=route)
+            switch = SwitchLock(configuration) if controlled(document) else None
+
+            def part(name: str, failure: str) -> Callable[[], list[str]]:
+                def fetch() -> list[str]:
+                    fetched, returncode = run_play(document, configuration, check=False, restart=not native, part=name)
+                    return [] if returncode == 0 and not any(record["failed"] for record in fetched) else [failure]
+
+                return fetch
+
             restart, prepare = None, None
             if restart_enabled(configuration, document):
-                shell = NativeShell(configuration) if document["node"]["native"] else NodeShell(configuration, running_container(configuration))
-                tidy(directory, shell)
-                restart = (configuration, shell, lambda: run_play(document, configuration, check=False, secrets=env_secrets, restart=True))
-                if document["node"]["native"]:
-                    def prepare() -> list[str]:
-                        fetched, returncode = run_play(document, configuration, check=False, part="host_stage_native.yml")
-                        return [] if returncode == 0 and not any(record["failed"] for record in fetched) else ["the k3s release binary could not be fetched"]
-            report["apply"] = apply(document, report, records, directory, cluster, lambda published: run_play(published, configuration, check=False, secrets=env_secrets), env_secrets=env_secrets, restart=restart, prepare=prepare)
+                shell = NativeShell(configuration) if native else NodeShell(configuration, running_container(configuration))
+                tidy(directory, shell, cluster)
+                # A native node's files are written by the run that restarts it.
+                restart = (configuration, shell, lambda: run_play(document, configuration, check=False, secrets=env_secrets, restart=True, part="" if native else "host_restart.yml"))
+                prepare = part("host_stage_native.yml", "the k3s release binary could not be fetched") if native else part("host_images.yml", "the images could not be fetched")
+            write = lambda: run_play(document, configuration, check=False, secrets=env_secrets)  # noqa: E731
+            report["apply"] = apply(document, report, records, directory, cluster, lambda _: write(), env_secrets=env_secrets, restart=restart, prepare=prepare, stage=write, switch=switch)
     except (AgentError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
         # Only the agent's own messages are safe to repeat; another error's text may quote what was read.
         reason = str(error) if isinstance(error, AgentError) else type(error).__name__
@@ -1067,7 +1464,7 @@ def main() -> int:
     except (OSError, subprocess.TimeoutExpired):
         report["node_annotated"] = False
     write_status(directory, report)
-    return 1 if report["result"] == "failed" or report.get("apply", {}).get("state") == "failed" else 0
+    return report
 
 
 if __name__ == "__main__":
