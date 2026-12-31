@@ -1,3 +1,10 @@
+## [3.40.3](https://github.com/ExaDev/github-runner/compare/v3.40.2...v3.40.3) (2026-12-31)
+
+### Bug Fixes
+
+* **cluster:** give a host the Kubernetes client before it labels its node ([77c8fdb](https://github.com/ExaDev/github-runner/commit/77c8fdb3c15738ab1b650b7906b25b4c6ad8c62c))
+* **host-agent:** pass the role user no more groups than the system takes ([77c27f0](https://github.com/ExaDev/github-runner/commit/77c27f0e9bb6799d9ae6c07c9d0a3f1277b88d00))
+
 ## [3.40.2](https://github.com/ExaDev/github-runner/compare/v3.40.1...v3.40.2) (2026-12-31)
 
 ### Bug Fixes
