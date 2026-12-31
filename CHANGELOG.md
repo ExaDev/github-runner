@@ -1,3 +1,9 @@
+## [3.40.1](https://github.com/ExaDev/github-runner/compare/v3.40.0...v3.40.1) (2026-12-31)
+
+### Bug Fixes
+
+* **autoscaler:** let the autoscaler read the pod status it patches to nominate a node ([680113b](https://github.com/ExaDev/github-runner/commit/680113b36151c0fe9412a48d8b08970ccb80ed66))
+
 ## [3.40.0](https://github.com/ExaDev/github-runner/compare/v3.39.6...v3.40.0) (2026-12-31)
 
 ### Features
