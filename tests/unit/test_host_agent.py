@@ -619,5 +619,14 @@ class LocaleTest(unittest.TestCase):
         self.assertEqual(self.environment("darwin")["LANG"], "en_US.UTF-8")
 
 
+class RoleUserGroupsTest(unittest.TestCase):
+    def test_no_more_groups_are_passed_than_the_system_takes(self) -> None:
+        user = mock.Mock(pw_uid=501, pw_gid=20, pw_name="runner")
+        groups = [20, *range(100, 122)]
+        with mock.patch.object(agent.pwd, "getpwnam", return_value=user), mock.patch.object(agent.os, "geteuid", return_value=0), mock.patch.object(agent.os, "getgrouplist", return_value=groups), mock.patch.object(agent.os, "sysconf", return_value=16):
+            identity = agent._as_user({"user": "runner"})
+        self.assertEqual(identity["extra_groups"], groups[:16])
+
+
 if __name__ == "__main__":
     unittest.main()
