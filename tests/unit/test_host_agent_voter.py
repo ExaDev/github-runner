@@ -373,6 +373,38 @@ class QuorumTest(VoterCase):
                 self.api.lease = None
                 self.assertEqual(self.run_agent()["state"], "held_after_failure")
 
+    def test_a_node_list_that_fails_at_any_single_read_never_skips_the_checks_after_a_recreate(self) -> None:
+        reads = 0
+
+        def failing_at(which: int) -> Callable[..., Any]:
+            def answer(method: str, url: str, token: str, ca: str, body: bytes | None = None) -> tuple[Any, ...]:
+                nonlocal reads
+                if url.endswith("/api/v1/nodes"):
+                    reads += 1
+                    if reads == which:
+                        raise OSError("connection reset")
+                return FakeApi.__call__(self.api, method, url, token, ca, body)
+
+            return answer
+
+        which = 0
+        while True:
+            which += 1
+            self.setUp()
+            reads = 0
+            # The server comes back as another member, which only the checks after the recreate can tell.
+            self.on_start = lambda: self.shell.member.update(id="def")
+            cluster = agent.Cluster(self.document, self.settings, CREDENTIAL, send=failing_at(which))
+            records = [change("env_file.yml")]
+            outcome = agent.apply(self.document, agent.summarise(self.document, records, returncode=0), records, self.directory, cluster, lambda _: (records, 0), wait=lambda _: None, restart=(self.settings, self.shell, self.start), prepare=self.fetch, stage=self.stage, switch=self.switch)
+            with self.subTest(read=which):
+                self.assertIn(outcome["state"], ("waiting", "failed"), outcome)
+                self.assertEqual(outcome["state"] == "failed", self.shell.starts > 0, outcome)
+                self.assertEqual(bool(self.api.holder), self.shell.starts > 0)
+            if reads < which:
+                break
+        self.assertGreater(which, 5)
+
     def test_one_of_two_voters_is_never_taken_without_the_role_controller_either(self) -> None:
         self.document["cluster"].update(role_controller=False)
         self.document["node"]["eligible"] = False
@@ -434,6 +466,38 @@ class ResumeTest(VoterCase):
         self.run_agent()
         self.assertEqual(kept, ["server-a"])
         self.assertFalse((self.directory / "applying.json").exists())
+
+
+class TerminationTest(VoterCase):
+    """A run of site.yml stops the agent and needs the Lease."""
+
+    def test_stopping_the_agent_anywhere_before_the_container_goes_gives_the_lease_back(self) -> None:
+        def stop(*_: Any) -> Any:
+            raise agent.Terminated()
+
+        for name, target, attribute in (
+            ("taking the actuator's lock", "switch", "take"),
+            ("looking for the container", "shell", "refresh"),
+            ("reading this member", "shell", "etcd"),
+            ("waiting for runner pods", "shell", "runner_pods"),
+            ("writing the files", "case", "stage"),
+            ("fetching the images", "case", "fetch"),
+        ):
+            with self.subTest(name):
+                self.setUp()
+                holder = {"switch": self.switch, "shell": self.shell, "case": self}[target]
+                with mock.patch.object(holder, attribute, side_effect=stop), self.assertRaises(agent.Terminated):
+                    self.run_agent()
+                self.assertEqual((self.api.holder, self.switch.held, self.shell.starts), ("", False, 0))
+
+    def test_stopping_it_once_the_container_is_being_replaced_keeps_the_lease(self) -> None:
+        def stop() -> None:
+            raise agent.Terminated()
+
+        self.on_start = stop
+        with self.assertRaises(agent.Terminated):
+            self.run_agent()
+        self.assertTrue(self.api.holder)
 
 
 class ClaimTest(VoterCase):
