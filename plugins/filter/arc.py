@@ -252,6 +252,18 @@ def arc_max_runners(sizing: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _plain_copy(value: Any) -> Any:
+    """Copy nested mappings and lists into plain dicts and lists, so the copy can be changed without changing value. Every other item is shared, which is safe for the scalars Helm values hold.
+
+    For values Ansible passes to a filter, never copy.deepcopy: from ansible-core 2.19 they are lazy containers, and deep-copying one also copies its templar, the templating engine with every variable of the task, again for each container nested in it. Reading the items through items() and iteration is what templates them, so the copy holds the same values.
+    """
+    if isinstance(value, Mapping):
+        return {key: _plain_copy(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain_copy(item) for item in value]
+    return value
+
+
 def arc_quantity(value: Any) -> Decimal:
     """Parse a Kubernetes resource quantity such as 3500m, 4251Mi, 1.5 or 2e3 into its value in base units (cores, or bytes).
 
@@ -1630,7 +1642,7 @@ def arc_capability_store_externals(values: Mapping[str, Any], store: Mapping[str
     """
     if store is None:
         return {"errors": [], "values": values}
-    result = copy.deepcopy(dict(values))
+    result = _plain_copy(values)
     template = result.setdefault("template", {})
     spec = template.setdefault("spec", {})
     init_containers = list(spec.get("initContainers") or [])
@@ -1675,7 +1687,7 @@ def arc_capability_pod(values: Mapping[str, Any], names: Sequence[str], catalogu
     """
     if not names:
         return {"errors": [], "values": values, "hooks": {}}
-    result = copy.deepcopy(dict(values))
+    result = _plain_copy(values)
     errors: list[str] = []
     mode = (result.get("containerMode") or {}).get("type") or ""
     if mode in _SEPARATE_POD_CONTAINER_MODES:
@@ -1927,7 +1939,7 @@ def arc_registry_cache_pod(values: Mapping[str, Any], cache: Mapping[str, Any], 
     Returns:
         A dict with ``errors`` (empty when the values can carry the cache's configuration), ``values`` (with it added, or as given when there is no dind or there are errors) and ``wired`` (whether the values now use the cache, so the profile's namespace needs the ConfigMap).
     """
-    result = copy.deepcopy(dict(values))
+    result = _plain_copy(values)
     spec = result.setdefault("template", {}).setdefault("spec", {})
     mode = (result.get("containerMode") or {}).get("type") or ""
     containers: list[dict[str, Any]] = list(spec.get("containers") or [])
@@ -2042,7 +2054,7 @@ def arc_work_volume(values: Mapping[str, Any], medium: str, size_limit: str) -> 
     """
     if medium != _MEMORY_MEDIUM:
         return {"errors": [], "values": values}
-    result = copy.deepcopy(dict(values))
+    result = _plain_copy(values)
     spec = result.setdefault("template", {}).setdefault("spec", {})
     mode = (result.get("containerMode") or {}).get("type") or ""
     if mode in _SEPARATE_POD_CONTAINER_MODES:
@@ -2116,7 +2128,7 @@ def arc_runner_env(values: Mapping[str, Any], env: Mapping[str, str]) -> dict[st
     """
     if not env:
         return {"errors": [], "values": values}
-    result = copy.deepcopy(dict(values))
+    result = _plain_copy(values)
     runner = _runner_container(result.setdefault("template", {}).setdefault("spec", {}))
     if runner is None:
         return {"errors": ["github_runner_arc_runner_env needs the values to define the runner container (template.spec.containers[] named runner), as the role's own values template does; set it to {} for values that leave the runner container to the chart"], "values": values}
@@ -2173,7 +2185,7 @@ def arc_runner_spread(values: Mapping[str, Any], scope: str, mode: str, label_ke
     if mode == "none":
         return {"errors": [], "values": values}
     value = arc_scope_label_value(scope)
-    result = copy.deepcopy(dict(values))
+    result = _plain_copy(values)
     template = result.setdefault("template", {})
     labels = (template.get("metadata") or {}).get("labels") or {}
     if labels.get(label_key, value) != value:
@@ -2226,7 +2238,7 @@ def arc_node_preload(values: Mapping[str, Any], data: Mapping[str, str], content
     """
     if content is None:
         return {"errors": [], "values": values, "data": dict(data)}
-    result = copy.deepcopy(dict(values))
+    result = _plain_copy(values)
     spec = result.setdefault("template", {}).setdefault("spec", {})
     runner = _runner_container(spec)
     if runner is None:
