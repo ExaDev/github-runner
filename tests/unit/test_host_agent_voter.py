@@ -596,7 +596,9 @@ class TaskTest(Evaluation):
 
     def run_part(self, part: str, docker: str, **options: Any) -> tuple[list[dict[str, Any]], int]:
         (self.work / "bin" / "docker").write_text(docker)
-        (self.work / "home" / ".github-runner" / "k3s").mkdir(exist_ok=True)
+        project = self.work / "home" / ".github-runner"
+        (project / "k3s").mkdir(exist_ok=True)
+        (project / ".env").write_text("K3S_NODE_LABELS=github-runner.exadev.com/link=wired\nK3S_IMAGE_MAXIMUM_GC_AGE=24h\n")
         records, returncode = agent.run_play(voter_state(), self.configuration, check=False, part=part, extra_environment={"DOCKER_LOG": str(self.log)}, **options)
         return records, returncode
 
@@ -617,6 +619,9 @@ case "$1 $2" in
                 self.assertEqual((returncode, [r["task"] for r in records if r["failed"]]), (0, []), records)
                 [up] = [call for call in self.calls() if "up --detach" in call]
                 self.assertIn(f"--profile {role}", up)
+                self.assertIn("docker-compose.fleet-role.yml", up)
+                self.assertIn("docker-compose.node-labels.yml", up, "the list depends on the link's medium and storage bound the .env keeps")
+                self.assertIn("docker-compose.kubelet-config.yml", up)
 
     def test_it_starts_nothing_unless_the_agent_is_restarting(self) -> None:
         _, returncode = self.run_part("host_restart.yml", self.docker())
