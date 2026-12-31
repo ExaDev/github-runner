@@ -177,6 +177,12 @@ class RecreateTest(VoterCase):
         self.images = []
         self.assertEqual(self.run_agent([change_restart()])["state"], "restarted")
 
+    def test_a_voter_that_does_not_come_back_holds_the_lease_no_longer_than_its_recreate_may_take(self) -> None:
+        self.start_code = 1
+        self.assertEqual(self.run_agent()["state"], "failed")
+        assert self.api.lease is not None
+        self.assertEqual(self.api.lease["spec"]["leaseDurationSeconds"], agent.LEASE_SECONDS + self.settings["ready_seconds"])
+
     def test_files_that_could_not_be_written_leave_the_node_marked(self) -> None:
         self.stage_code = 2
         outcome = self.run_agent()

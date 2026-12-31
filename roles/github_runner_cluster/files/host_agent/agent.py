@@ -290,17 +290,17 @@ def https_send(method: str, url: str, token: str, ca: str, body: bytes | None = 
 class _Tunnel(http.client.HTTPSConnection):
     """An HTTPS connection carried by the standard streams of a command. TLS ends here, so the command sees neither the token nor the answer."""
 
-    def __init__(self, host: str, port: int, ca: str, command: Sequence[str], options: Mapping[str, Any]) -> None:
+    def __init__(self, host: str, port: int, ca: str, command: Sequence[str], environment: Mapping[str, str], identity: Mapping[str, Any]) -> None:
         self.context = ssl.create_default_context(cadata=base64.b64decode(ca).decode())
         super().__init__(host, port, context=self.context, timeout=REQUEST_TIMEOUT_SECONDS)
-        self.command, self.options = command, options
+        self.command, self.environment, self.identity = command, environment, dict(identity)
         self.process: subprocess.Popen[bytes] | None = None
 
     def connect(self) -> None:
         ours, theirs = socket.socketpair()
         ours.settimeout(REQUEST_TIMEOUT_SECONDS)
         with theirs:
-            self.process = subprocess.Popen(self.command, stdin=theirs, stdout=theirs, stderr=subprocess.DEVNULL, **self.options)
+            self.process = subprocess.Popen(self.command, stdin=theirs.fileno(), stdout=theirs.fileno(), stderr=subprocess.DEVNULL, env=self.environment, cwd="/", **self.identity)
         self.sock = self.context.wrap_socket(ours, server_hostname=self.host)
 
     def close(self) -> None:
@@ -338,7 +338,7 @@ class Route:
         parts = urllib.parse.urlsplit(url)
         host, port = parts.hostname or "", parts.port or 443
         command = ["docker", "exec", "--interactive", container, "tailscale", "nc", host, str(port)]
-        connection = _Tunnel(host, port, ca, command, {"env": _environment(self.configuration), "cwd": "/", **_as_user(self.configuration)})
+        connection = _Tunnel(host, port, ca, command, _environment(self.configuration), _as_user(self.configuration))
         try:
             connection.request(method, parts.path, body=body, headers={"Authorization": f"Bearer {token}", "Accept": "application/json", "Connection": "close", **({"Content-Type": "application/json"} if body is not None else {})})
             response = connection.getresponse()
@@ -728,7 +728,7 @@ class Cluster:
             status, body = self.send("GET", url, self.credential["token"], self.credential["ca"], None)[:2]
         except OSError:
             return False
-        return status == 200 and body.strip() == b"ok"
+        return bool(status == 200 and body.strip() == b"ok")
 
     def unhealthy(self) -> list[str]:
         """Return why the cluster is not fit for a step, one sentence each, and nothing when it is: this host's Node and every voter's are Ready, every voter's etcd answers, and no voter swap is under way. Voters are the Nodes labelled so now; where no role controller moves votes, the inventory's servers count too. Whatever cannot be read is a reason."""
@@ -794,7 +794,7 @@ class NodeShell:
         if done.returncode != 0:
             # kubectl's last line names what the API refused; it holds no credential and no Secret.
             raise OSError(f"docker {arguments[0]} failed: {(done.stderr.strip().splitlines() or ['no message'])[-1][:300]}")
-        return done.stdout.strip()
+        return str(done.stdout).strip()
 
     def _kubectl(self, *arguments: str) -> str:
         return self._docker("exec", self.container, "kubectl", f"--kubeconfig={KUBELET_KUBECONFIG}", *arguments)
@@ -1260,8 +1260,8 @@ def apply(document: Mapping[str, Any], report: Mapping[str, Any], records: Seque
     holder = _holder(document["node_name"]) + secrets.token_hex(10)
     seconds = LEASE_SECONDS
     if restart is not None:
-        # Every phase a recreate adds: the wait for runner pods, the runs that write the files, fetch the images and start the container, and the wait for it to be back.
-        seconds += int(restart[0]["runner_wait_seconds"]) + 3 * RUN_TIMEOUT_SECONDS + int(restart[0]["ready_seconds"])
+        # What a recreate adds before the Lease is taken again: the fetch of a native node's binary and the wait for runner pods.
+        seconds += RUN_TIMEOUT_SECONDS + int(restart[0]["runner_wait_seconds"])
     refusal = cluster.claim(holder, seconds)
     if refusal:
         return _outcome("waiting", [refusal])
@@ -1330,7 +1330,8 @@ def _apply_held(document: Mapping[str, Any], records: Sequence[Mapping[str, Any]
         else:
             try:
                 def recheck(cluster: Cluster = cluster) -> list[str]:
-                    refusal = cluster.claim(holder, seconds)
+                    # Long enough for the two runs that follow, or for the one that replaces the container and the wait for it, and no longer: the role controller can swap out a voter that does not come back only once this has run out.
+                    refusal = cluster.claim(holder, LEASE_SECONDS + int(configuration["ready_seconds"]))
                     return [refusal] if refusal else restart_refusals(document, configuration, cluster, directory, shell, recorded)
 
                 def back(cluster: Cluster = cluster) -> list[str]:
@@ -1452,7 +1453,10 @@ def run_once(configuration: Mapping[str, Any], directory: Path, owner: int = 0) 
                 # A native node's files are written by the run that restarts it.
                 restart = (configuration, shell, lambda: run_play(document, configuration, check=False, secrets=env_secrets, restart=True, part="" if native else "host_restart.yml"))
                 prepare = part("host_stage_native.yml", "the k3s release binary could not be fetched") if native else part("host_images.yml", "the images could not be fetched")
-            write = lambda: run_play(document, configuration, check=False, secrets=env_secrets)  # noqa: E731
+
+            def write() -> tuple[list[dict[str, Any]], int]:
+                return run_play(document, configuration, check=False, secrets=env_secrets)
+
             report["apply"] = apply(document, report, records, directory, cluster, lambda _: write(), env_secrets=env_secrets, restart=restart, prepare=prepare, stage=write, switch=switch)
     except (AgentError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
         # Only the agent's own messages are safe to repeat; another error's text may quote what was read.
