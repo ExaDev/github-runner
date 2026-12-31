@@ -22,5 +22,8 @@
 - name: Read which role this host runs, from its role directory when it is eligible
   ansible.builtin.include_tasks: docker_role.yml
 
+- name: Take what the Compose files depend on from the host's .env
+  ansible.builtin.include_tasks: env_kept.yml
+
 - name: Replace the node's container
   ansible.builtin.include_tasks: restart.yml
