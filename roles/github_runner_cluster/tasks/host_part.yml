@@ -29,6 +29,18 @@
   changed_when: true
   when: github_runner_cluster_fleet_role_moves | length > 0
 
+- name: Look for a move to the other network and a resize of the VM, which stay with site.yml
+  when: not (github_runner_cluster_host_agent_applying | default(false) | bool)
+  block:
+    - name: Compare the network the node's container is on with the one set
+      ansible.builtin.include_tasks: host_network_check.yml
+
+    - name: Compare the Colima VM's size with the one set
+      ansible.builtin.include_tasks: colima_size_check.yml
+      when:
+        - ansible_facts['system'] == 'Darwin'
+        - (github_runner_cluster_colima_memory_gib | string ~ github_runner_cluster_colima_cpus | string) | length > 0
+
 - name: Compare the Compose files and k3s build context with what the host has
   ansible.builtin.include_tasks: project_files.yml
 

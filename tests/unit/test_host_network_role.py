@@ -370,8 +370,8 @@ class MainTasksTest(unittest.TestCase):
                 names.update(written(task.get("block", [])))
             return names
 
-        tasks = yaml.safe_load((ROOT / "roles" / "github_runner_cluster" / "tasks" / "host_network.yml").read_text())
-        names = written(tasks)
+        folder = ROOT / "roles" / "github_runner_cluster" / "tasks"
+        names = set().union(*(written(yaml.safe_load((folder / name).read_text())) for name in ("host_network.yml", "host_network_state.yml")))
         self.assertTrue(names)
         self.assertEqual(sorted(names & defaults.keys()), [])
 

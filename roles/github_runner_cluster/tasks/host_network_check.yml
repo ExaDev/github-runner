@@ -1,0 +1,11 @@
+---
+# Reports, as a change, a node the network mode asked for would move to the other kind of network. The host agent leaves such a host to site.yml, whose tasks/host_network.yml judges the move from every host of the cluster. Only reads.
+
+- name: Read whether Compose would move the node to the other network
+  ansible.builtin.include_tasks: host_network_state.yml
+
+- name: Report a node that would move to the other network
+  ansible.builtin.debug:
+    msg: "The node would move to the {{ github_runner_cluster_network_mode }} network."
+  changed_when: true
+  when: github_runner_cluster_network_switching | bool

@@ -1,0 +1,34 @@
+---
+# Whether the node's container runs, on which kind of network, and whether the network mode asked for would move it, for tasks/host_network.yml and the host agent's tasks/host_network_check.yml. Publishes github_runner_cluster_network_running, github_runner_cluster_network_on_host and github_runner_cluster_network_switching. Only reads, under --check too.
+
+- name: Read whether the node's container runs, and on which network
+  # docker ps rather than docker inspect, so that a container that does not exist (a first run) reads as absent while a daemon that cannot be reached fails the run.
+  ansible.builtin.command:
+    argv:
+      - docker
+      - ps
+      - --all
+      - --filter
+      - "name=^/{{ github_runner_cluster_network_container }}$"
+      - --format
+      - "{{ '{{' }}.State{{ '}}' }} {{ '{{' }}.Networks{{ '}}' }}"
+  environment: "{{ github_runner_cluster_docker_cli_environment }}"
+  vars:
+    github_runner_cluster_network_container: >-
+      {{ github_runner_cluster_container_name if github_runner_cluster_docker_role == 'server' else github_runner_cluster_agent_container_name }}
+  register: github_runner_cluster_network_node_container
+  changed_when: false
+  check_mode: false
+
+- name: Note whether the node's container runs, and whether on the host network
+  # A container on the host network lists exactly one network, "host".
+  ansible.builtin.set_fact:
+    github_runner_cluster_network_running: "{{ (github_runner_cluster_network_node_container.stdout.split() | first | default('')) == 'running' }}"
+    github_runner_cluster_network_on_host: "{{ (github_runner_cluster_network_node_container.stdout.split()[1:] | join(' ')) == 'host' }}"
+
+- name: Note whether Compose is about to move a running node to the other network
+  # Only when the running container is on the other kind of network than the one asked for, which is when Compose recreates it.
+  ansible.builtin.set_fact:
+    github_runner_cluster_network_switching: >-
+      {{ github_runner_cluster_network_running | bool
+         and (github_runner_cluster_network_on_host | bool) != (github_runner_cluster_network_mode == 'host') }}

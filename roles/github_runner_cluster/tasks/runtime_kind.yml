@@ -1,0 +1,28 @@
+---
+# Which container runtime a macOS host runs, and the Colima home its profile lives in, for tasks/runtime.yml and the host agent's tasks/colima_size_check.yml. Publishes github_runner_cluster_effective_runtime ({kind, colima_profile}) and github_runner_cluster_runtime_colima_home. Needs docker_context.yml and the env facts. Only reads, under --check too.
+
+- name: Work out which container runtime this host runs
+  ansible.builtin.set_fact:
+    github_runner_cluster_effective_runtime: >-
+      {{ github_runner_cluster_docker_cli_context
+         | exadev.github_runner.cluster_container_runtime(github_runner_cluster_runtime, github_runner_cluster_colima_profile) }}
+
+- name: Read the Docker host of the Colima profile's context
+  # Where the profile lives: Colima points the context at <COLIMA_HOME>/<profile>/docker.sock. Needed only when github_runner_cluster_colima_home does not say, which is also why a host whose context has no such socket (one that uses DOCKER_HOST) sets the variable. Read-only and answered by the context file alone, so it works with the VM stopped and under --check. It runs with the environment of every other docker call, so it reads the same context store.
+  ansible.builtin.command:
+    argv: [docker, context, inspect, --format, "{{ '{{' }}.Endpoints.docker.Host{{ '}}' }}", "{{ github_runner_cluster_docker_cli_context }}"]
+  environment: "{{ github_runner_cluster_docker_cli_environment | combine({'PATH': github_runner_cluster_runtime_path}) }}"
+  register: github_runner_cluster_runtime_context_host
+  changed_when: false
+  check_mode: false
+  when:
+    - github_runner_cluster_effective_runtime.kind == 'colima'
+    - github_runner_cluster_colima_home | length == 0
+
+- name: Work out the Colima home the profile lives in
+  # The variable when a host sets it, else the one its Docker context names, empty for Colima's own default. Nothing outside Colima has one.
+  ansible.builtin.set_fact:
+    github_runner_cluster_runtime_colima_home: >-
+      {{ github_runner_cluster_colima_home
+         if (github_runner_cluster_colima_home | length > 0 or github_runner_cluster_effective_runtime.kind != 'colima')
+         else (github_runner_cluster_runtime_context_host.stdout | exadev.github_runner.cluster_colima_home(github_runner_cluster_effective_runtime.colima_profile, ansible_facts['env']['HOME'])) }}
