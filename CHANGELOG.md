@@ -1,3 +1,9 @@
+## [4.29.1](https://github.com/ExaDev/github-runner/compare/v4.29.0...v4.29.1) (2026-12-31)
+
+### Bug Fixes
+
+* **host-agent:** check a voter after its recreate whatever read fails ([8714e9f](https://github.com/ExaDev/github-runner/commit/8714e9f8aa7fd266af4272548bde6439e1194ade)), closes [ExaDev/github-runner#465](https://github.com/ExaDev/github-runner/issues/465)
+
 ## [4.29.0](https://github.com/ExaDev/github-runner/compare/v4.28.0...v4.29.0) (2026-12-31)
 
 ### Features
