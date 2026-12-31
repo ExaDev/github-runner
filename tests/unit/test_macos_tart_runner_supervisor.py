@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import fcntl
 import http.server
 import json
 import os
@@ -63,6 +64,10 @@ elif command == "exec":
         import select
         if select.select([sys.stdin], [], [], 0.3)[0]:
             open(os.path.join(base, "stdin-closed.txt"), "w").close()
+        if os.environ.get("FAKE_TART_JOB_SECONDS"):
+            time.sleep(float(os.environ["FAKE_TART_JOB_SECONDS"]))
+            with open(os.path.join(base, "calls.jsonl"), "a") as log:
+                log.write(json.dumps(["job-over"]) + "\\n")
 """
 
 
@@ -73,6 +78,7 @@ class StubGitHub(http.server.ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), StubHandler)
         self.requests: list[tuple[str, str, dict[str, object] | None, str]] = []
         self.runners: list[dict[str, object]] = []
+        self.delete_status = 204
 
 
 class StubHandler(http.server.BaseHTTPRequestHandler):
@@ -92,7 +98,7 @@ class StubHandler(http.server.BaseHTTPRequestHandler):
         if self.command == "POST" and self.path.endswith("/generate-jitconfig"):
             self._answer(201, {"runner": {"id": 7, "name": body["name"]}, "encoded_jit_config": JIT_CONFIG})
         elif self.command == "DELETE":
-            self._answer(204)
+            self._answer(self.server.delete_status)
         elif self.command == "GET":
             self._answer(200, {"runners": self.server.runners})
         else:
@@ -205,7 +211,7 @@ class SupervisorTest(unittest.TestCase):
 
     def test_pressure_defers_registration_and_clone_until_headroom_recovers(self) -> None:
         self.supervisor.settings = dataclasses.replace(self.settings, min_free_disk_gib=40, max_load_per_core=3.0)
-        free_space = [mock.Mock(free=gib * 2**30) for gib in (39, 40)]
+        free_space = [mock.Mock(free=gib * 2**30) for gib in (39, 40, 40)]
         with (
             mock.patch.dict(os.environ, {"TART_HOME": str(self.dir)}),
             mock.patch.object(shutil, "disk_usage", side_effect=free_space) as usage,
@@ -235,6 +241,86 @@ class SupervisorTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"TART_HOME": str(self.dir)}), mock.patch.object(shutil, "disk_usage", return_value=mock.Mock(free=15 * 2**30)):
             self.assertTrue(self.supervisor._claim("a"))
         self.assertFalse((self.dir / "disk-claims" / "dead").exists())
+
+    def run_idle_runner(self, free_gib: list[int], guest_os: str = "macos", need: int = 10) -> bool:
+        """Cycle a runner that waits a second for a job, with the host's free space reading each of free_gib in turn and then the last for ever."""
+        self.supervisor.settings = dataclasses.replace(self.settings, min_free_disk_gib=need, guest_os=guest_os)
+        readings = list(free_gib)
+
+        def usage(_: object) -> mock.Mock:
+            return mock.Mock(free=(readings.pop(0) if len(readings) > 1 else readings[0]) * 2**30)
+
+        with (
+            mock.patch.dict(os.environ, {"TART_HOME": str(self.dir), "FAKE_TART_JOB_SECONDS": "1"}),
+            mock.patch.object(supervisor, "RUNNER_PROBE_SECONDS", 0.1),
+            mock.patch.object(shutil, "disk_usage", side_effect=usage),
+        ):
+            return self.supervisor.cycle()
+
+    def commands(self) -> list[str]:
+        return [call[0] for call in self.calls()]
+
+    def deletions(self) -> int:
+        return [method for method, *_ in self.api.requests].count("DELETE")
+
+    def test_an_idle_runner_is_withdrawn_once_the_disk_no_longer_has_room(self) -> None:
+        for guest_os in ("macos", "linux"):
+            with self.subTest(guest_os=guest_os):
+                self.api.requests.clear()
+                (self.dir / "calls.jsonl").unlink(missing_ok=True)
+                self.assertFalse(self.run_idle_runner([15, 15, 9], guest_os))
+                self.assertNotIn("job-over", self.commands())
+                self.assertEqual(self.deletions(), 1)
+                self.assertEqual(self.vms(), [])
+                self.assertEqual([path.name for path in (self.dir / "disk-claims").iterdir()], [".lock"])
+
+    def test_a_disk_that_filled_during_boot_withdraws_before_the_runner_starts(self) -> None:
+        self.assertFalse(self.run_idle_runner([15, 9]))
+        self.assertNotIn(["exec", "-i"], [call[:2] for call in self.calls()])
+        self.assertEqual((self.deletions(), self.vms()), (1, []))
+
+    def test_a_runner_github_will_not_remove_is_left_to_finish(self) -> None:
+        for status in (422, 404, 500):
+            with self.subTest(status=status):
+                (self.dir / "calls.jsonl").unlink(missing_ok=True)
+                self.api.delete_status = status
+                try:
+                    self.run_idle_runner([15, 15, 9])
+                except urllib.error.HTTPError:
+                    self.fail("a refused removal ended the cycle")
+                commands = self.commands()
+                self.assertLess(commands.index("job-over"), commands.index("stop"))
+
+    def test_a_failure_while_rechecking_the_disk_never_reaches_the_job(self) -> None:
+        request = self.supervisor.github._request
+
+        def unreachable(method: str, path: str, *args: object) -> dict[str, object]:
+            if method == "DELETE":
+                raise urllib.error.URLError("unreachable")
+            return request(method, path, *args)  # type: ignore[arg-type]
+
+        with mock.patch.object(self.supervisor.github, "_request", side_effect=unreachable):
+            self.assertTrue(self.run_idle_runner([15, 15, 9]))
+        commands = self.commands()
+        self.assertLess(commands.index("job-over"), commands.index("stop"))
+
+    def test_the_recheck_counts_its_own_claim_only_once(self) -> None:
+        self.assertTrue(self.run_idle_runner([10]))
+        self.assertIn("job-over", self.commands())
+
+    def test_the_recheck_counts_other_supervisors_claims(self) -> None:
+        (self.dir / "disk-claims").mkdir()
+        with (self.dir / "disk-claims" / "other").open("w") as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            other.write("10")
+            other.flush()
+            self.assertFalse(self.run_idle_runner([20, 20, 19]))
+        self.assertNotIn("job-over", self.commands())
+
+    def test_no_declared_need_asks_nothing_of_github_while_the_runner_waits(self) -> None:
+        self.assertTrue(self.run_idle_runner([0], need=0))
+        self.assertEqual(self.deletions(), 1)
+        self.assertIn("job-over", self.commands())
 
     def test_idle_cpu_admission_replaces_the_load_limit(self) -> None:
         self.supervisor.settings = dataclasses.replace(self.settings, admission="idle_cpu", cpu=4, memory_mb=8192, max_load_per_core=3.0)
