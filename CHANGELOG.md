@@ -1,3 +1,15 @@
+## [3.39.6](https://github.com/ExaDev/github-runner/compare/v3.39.5...v3.39.6) (2026-12-31)
+
+### Bug Fixes
+
+* **tart-runner:** do not count the wait for a job against its timeout ([d097c3c](https://github.com/ExaDev/github-runner/commit/d097c3c93d7947bc6f49fd67bd2f6d50dd8f239c))
+* **tart-runner:** keep a failed token mint away from the job and the cleanup ([0127574](https://github.com/ExaDev/github-runner/commit/0127574ebf3f3dead3566c34458579218f8151df))
+* **tart-runner:** withdraw an idle runner the disk has no room for ([bed7bab](https://github.com/ExaDev/github-runner/commit/bed7bab74203cd5f6636a452fcfbd14767097ebb))
+
+### Tests
+
+* **tart-runner:** fail token minting after registration for real ([ce1980f](https://github.com/ExaDev/github-runner/commit/ce1980feb22d6ebec5725cf7b411932bcfd7dd8d))
+
 ## [3.39.5](https://github.com/ExaDev/github-runner/compare/v3.39.4...v3.39.5) (2026-12-31)
 
 ### Bug Fixes
