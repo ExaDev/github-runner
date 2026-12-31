@@ -51,14 +51,19 @@
 - name: Keep this node's password across a recreation
   ansible.builtin.include_tasks: node_password.yml
 
+- name: Compare the role actuator's scripts, settings and Compose file
+  # Never written by an apply: the actuator reads them once, at its start, and only a run of site.yml restarts it. Its settings name every Compose file it starts k3s with, so a list this host's files no longer match shows here. Before the list is shortened for a check run below.
+  ansible.builtin.include_tasks: role_actuator_files.yml
+  vars:
+    github_runner_cluster_api_port: "{{ github_runner_cluster_host_state.cluster.api_port }}"
+  when:
+    - github_runner_cluster_role_controller | bool
+    - github_runner_cluster_docker_role == 'server' or github_runner_cluster_host_state.node.eligible | bool
+    - not (github_runner_cluster_host_agent_applying | default(false) | bool)
+
 - name: Work out which Compose files a Compose command can name
   # Under --check the placement above writes nothing, so a missing file must be left out of the commands below. After .env is evaluated, since the list depends on the link's medium and the storage bound it keeps.
   ansible.builtin.include_tasks: compose_files_in_use.yml
 
 - name: Report a container that Compose would recreate
   ansible.builtin.include_tasks: restart_pending.yml
-
-- name: Recreate the node's container
-  # Only in the run the agent makes for it, once the node is cordoned and empty.
-  ansible.builtin.include_tasks: restart.yml
-  when: github_runner_cluster_host_agent_restarting | default(false) | bool

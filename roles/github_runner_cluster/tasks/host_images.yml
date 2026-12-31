@@ -1,0 +1,33 @@
+---
+# Fetches what the next recreate of a Docker node's containers needs, before the host agent lets anything be stopped: a registry that does not answer then takes no node away. No task here may reach another host.
+
+- name: Refuse to run unless the agent is restarting the node
+  ansible.builtin.assert:
+    that: github_runner_cluster_host_agent_restarting | default(false) | bool
+    fail_msg: A node's images are fetched only for an agent that is about to replace its container. Nothing was changed.
+    quiet: true
+
+- name: Take what the controller worked out from the published state
+  ansible.builtin.include_tasks: host_state_facts.yml
+
+- name: Read which operating system this host runs
+  ansible.builtin.include_tasks: host_os.yml
+
+- name: Check which Docker daemon the role drives on this host
+  ansible.builtin.include_tasks: docker_context.yml
+
+- name: Read a role directory the project directory still holds against the fleet-role volume
+  ansible.builtin.include_tasks: fleet_role_volume.yml
+
+- name: Read which role this host runs, from its role directory when it is eligible
+  ansible.builtin.include_tasks: docker_role.yml
+
+- name: Fetch the images of the role's services that the host lacks
+  # The k3s image is built rather than pulled, and only when it is missing, as `docker compose up` does; the running container is made from it.
+  ansible.builtin.command:
+    argv: >-
+      {{ ['docker', 'compose', '--project-name', github_runner_cluster_compose_project, '--project-directory', github_runner_cluster_dir]
+         + (github_runner_cluster_compose_files_in_use | map('regex_replace', '^(?!/)', github_runner_cluster_dir ~ '/') | map('regex_replace', '^', '--file=') | list)
+         + ['--profile', github_runner_cluster_docker_role, 'pull', '--quiet', '--policy', 'missing', '--ignore-buildable'] }}
+  environment: "{{ github_runner_cluster_docker_cli_environment }}"
+  changed_when: true
