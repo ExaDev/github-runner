@@ -1,0 +1,32 @@
+---
+# Reports, as a change, a Colima VM whose size differs from the memory or CPUs set for it. The host agent leaves such a host to site.yml, whose tasks/colima_size.yml drains the node through another server and restarts the VM. A memory left to be derived from what the host's other workloads need is not worked out here: the published state does not name them, so the agent refuses such a host (files/host_agent/agent.py). Only reads.
+
+- name: Work out which container runtime this host runs, and where a Colima profile lives
+  ansible.builtin.include_tasks: runtime_kind.yml
+
+- name: Compare the VM's size with the one set
+  when: github_runner_cluster_effective_runtime.kind == 'colima'
+  block:
+    - name: Read the size of the profile's VM
+      # As tasks/colima_size.yml reads it.
+      ansible.builtin.command:
+        argv: [perl, -e, "{{ lookup('ansible.builtin.file', 'colima_vm.pl') }}", "{{ github_runner_cluster_effective_runtime.colima_profile }}"]
+      environment: "{{ github_runner_cluster_docker_cli_environment | combine({'PATH': github_runner_cluster_runtime_path, 'COLIMA_HOME': github_runner_cluster_runtime_colima_dir}) }}"
+      register: github_runner_cluster_colima_size_listing
+      changed_when: false
+      check_mode: false
+
+    - name: Work out how the VM's size differs from the one set
+      vars:
+        github_runner_cluster_colima_size_set: "{{ github_runner_cluster_colima_memory_gib | exadev.github_runner.cluster_colima_size(github_runner_cluster_colima_cpus) }}"
+      ansible.builtin.set_fact:
+        github_runner_cluster_colima_size_plan: >-
+          {{ github_runner_cluster_colima_size_listing.stdout
+             | exadev.github_runner.cluster_colima_resize(github_runner_cluster_effective_runtime.colima_profile,
+                                                         github_runner_cluster_colima_size_set.memory_gib, github_runner_cluster_colima_cpus) }}
+
+    - name: Report a VM that would be resized
+      ansible.builtin.debug:
+        msg: "The Colima VM would be resized: {{ github_runner_cluster_colima_size_plan.changes | join(', ') }}."
+      changed_when: true
+      when: github_runner_cluster_colima_size_plan.changes | length > 0

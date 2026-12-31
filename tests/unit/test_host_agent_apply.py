@@ -232,10 +232,9 @@ class ApplyTest(unittest.TestCase):
             "headscale": ({**enabled_state(), "headscale": {"part": "server"}}, [change()]),
             "etcd on the LAN": (enabled_state(github_runner_cluster_etcd_lan_address="192.0.2.1"), [change()]),
             "a peer's etcd on the LAN": (peer_on_lan, [change()]),
-            "host network": (enabled_state(github_runner_cluster_network_mode="host"), [change()]),
-            "Colima memory": (enabled_state(github_runner_cluster_colima_memory_gib=16), [change()]),
-            "Colima CPUs": (enabled_state(github_runner_cluster_colima_cpus=4), [change()]),
-            "Colima memory reserve": (enabled_state(github_runner_cluster_colima_memory_reserved_gib=4), [change()]),
+            "a move to the other network": (enabled_state(), [change(), change("host_network_check.yml")]),
+            "a Colima VM to resize": (enabled_state(), [change(), change("colima_size_check.yml")]),
+            "a Colima memory left to be derived": (enabled_state(github_runner_cluster_colima_memory_reserved_gib=4), [change()]),
             "regrade files": (enabled_state(), [change(), change("regrade_files.yml")]),
             "a role directory to move": (enabled_state(), [change(), change("host_part.yml")]),
             "the role actuator's files": (eligible, [change(), change("role_actuator_files.yml")]),
@@ -249,6 +248,14 @@ class ApplyTest(unittest.TestCase):
                 self.assertTrue(outcome["reasons"])
                 self.assertEqual(self.api.requests, [])
                 self.assertEqual(self.play.holders, [])
+
+    def test_a_host_already_on_the_host_network_with_a_vm_of_the_size_set_is_applied(self) -> None:
+        for name, variables in {
+            "host network": {"github_runner_cluster_network_mode": "host"},
+            "Colima size": {"github_runner_cluster_colima_memory_gib": 16, "github_runner_cluster_colima_cpus": 4, "github_runner_cluster_colima_memory_reserved_gib": 4},
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self.apply(enabled_state(**variables))["state"], "applied")
 
     def test_no_change_takes_no_lease_and_a_failed_check_is_never_applied(self) -> None:
         self.assertEqual(self.apply(records=[])["state"], "nothing_to_apply")
@@ -336,6 +343,37 @@ class PerHostApplyTest(Evaluation):
 
 
 SECRETS = {"k3s-token": "sentinel-k3s-token", "mesh-join-key": "sentinel-join-key"}
+
+
+class UnmovedTest(Evaluation):
+    """What tells a host whose node would move to the other network, or whose VM would be resized, from one that is as its settings say."""
+
+    def found(self, part: str, docker: str = APPLY_DOCKER, **variables: Any) -> bool:
+        (self.work / "bin" / "docker").write_text(docker)
+        records, returncode = agent.run_play(state(github_runner_cluster_runtime_path=self.configuration["path"], **variables), self.configuration, check=True, part=part, extra_environment={"DOCKER_LOG": str(self.log)})
+        self.assertEqual((returncode, [record["task"] for record in records if record["failed"]]), (0, []), records)
+        return any(record["changed"] for record in records)
+
+    def test_only_a_node_on_the_other_network_would_move(self) -> None:
+        for running, mode, expected in (("running host", "host", False), ("running p_default", "bridge", False), ("running p_default", "host", True), ("running host", "bridge", True), ("exited host", "bridge", False), ("", "host", False)):
+            with self.subTest(running=running, mode=mode):
+                docker = APPLY_DOCKER.replace('case "$1 $2" in\n', f'case "$1 $2" in\n  "ps --all") echo "{running}" ;;\n', 1)
+                self.assertIs(self.found("host_network_check.yml", docker, github_runner_cluster_network_mode=mode, github_runner_cluster_docker_role="server", github_runner_cluster_docker_cli_environment={}), expected)
+
+    def test_only_a_vm_of_another_size_would_be_resized(self) -> None:
+        instance = self.work / "colima" / "_lima" / "colima"
+        instance.mkdir(parents=True)
+        (instance / "lima.yaml").write_text("cpus: 4\nmemory: 16GiB\n")
+        docker = APPLY_DOCKER.replace('"context inspect"|', "", 1).replace('case "$1 $2" in\n', f'case "$1 $2" in\n  "context inspect") echo "unix://{self.work}/colima/default/docker.sock" ;;\n', 1)
+        for memory, cpus, expected in ((16, 4, False), (16, "", False), ("", 4, False), (12, 4, True), (16, 6, True)):
+            with self.subTest(memory=memory, cpus=cpus):
+                self.assertIs(self.found("colima_size_check.yml", docker, github_runner_cluster_colima_memory_gib=memory, github_runner_cluster_colima_cpus=cpus, github_runner_cluster_docker_cli_context="colima", github_runner_cluster_docker_cli_environment={}), expected)
+        self.assertFalse(self.found("colima_size_check.yml", docker, github_runner_cluster_colima_memory_gib=12, github_runner_cluster_docker_cli_context="desktop-linux", github_runner_cluster_docker_cli_environment={}))
+
+    def test_the_agent_looks_for_both_only_in_a_check_run(self) -> None:
+        [look] = [task for task in yaml.safe_load((TASKS / "host_part.yml").read_text()) if "block" in task]
+        self.assertIn("github_runner_cluster_host_agent_applying", look["when"])
+        self.assertEqual([task["ansible.builtin.include_tasks"] for task in look["block"]], ["host_network_check.yml", "colima_size_check.yml"])
 
 
 class EnvTest(Evaluation):
@@ -700,6 +738,7 @@ class InstallTest(unittest.TestCase):
 for _name in [name for name in dir(Evaluation) if name.startswith("test_")]:
     setattr(PerHostApplyTest, _name, None)
     setattr(EnvTest, _name, None)
+    setattr(UnmovedTest, _name, None)
     setattr(RecreateTaskTest, _name, None)
 del Evaluation
 

@@ -113,9 +113,9 @@ NOT_EVALUATED_FILES = {
     "regrade.yml": "the regrading settings",
     "k3s_token.yml": "the k3s token's presence check",
     "kubelet_settings.yml": "the check of the inventory's kubelet figures",
-    "host_network.yml": "the node's network mode, gated on every host of a run",
+    "host_network.yml": "a move to the other network, gated on every host of a run",
     "etcd_lan.yml": "the etcd LAN move, which reads and rolls back through peers",
-    "colima_size.yml": "the Colima VM's size, drained through another server",
+    "colima_size.yml": "a resize of the Colima VM, drained through another server",
     "colima_storage.yml": "a Colima node's storage bound, which .env keeps from the last run of site.yml",
     "compose_files.yml": "the Compose file names",
     "instance_check.yml": "clashes with other Compose projects",
@@ -558,10 +558,12 @@ def apply_blockers(document: Mapping[str, Any], records: Sequence[Mapping[str, A
         blockers.append("this host runs the Headscale server or standby, which the mesh step sets up across hosts")
     if variables.get("github_runner_cluster_etcd_lan_address") or any(peer.get("etcd_lan_address") for peer in document["peers"]):
         blockers.append("etcd uses LAN addresses, which are moved and rolled back through peers")
-    if variables.get("github_runner_cluster_network_mode") == "host":
-        blockers.append("the node uses the host network, whose moves are judged from every host")
-    if any(variables.get(f"github_runner_cluster_colima_{name}") for name in ("memory_gib", "cpus", "memory_reserved_gib")):
-        blockers.append("the Colima VM's size is set, and resizing drains through another server")
+    if "host_network_check.yml" in changed:
+        blockers.append("the node would move to the other network, which is judged from every host")
+    if "colima_size_check.yml" in changed:
+        blockers.append("the Colima VM would be resized, which drains through another server")
+    if str(variables.get("github_runner_cluster_colima_memory_reserved_gib") or "") and not variables.get("github_runner_cluster_colima_memory_gib"):
+        blockers.append("the Colima VM's memory is derived from what the host's other workloads need, which the published state does not name")
     if "regrade_files.yml" in changed:
         blockers.append("the regrade service's files would change, and only a run of site.yml restarts the service to read them")
     if "host_part.yml" in changed:

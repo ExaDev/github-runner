@@ -47,8 +47,9 @@ The agent refuses, without touching the Lease, a host where:
 |---|---|
 | it is the Headscale server or standby | the mesh step sets these up across hosts |
 | it or a peer sets `github_runner_cluster_etcd_lan_address` | the LAN move reads and rolls back through peers |
-| `github_runner_cluster_network_mode` is `host` | a move between networks is judged from every host |
-| a Colima memory, CPU or reserve setting is set | resizing drains through another server |
+| the node would move to or from the host network | the move is judged from every host |
+| the Colima VM's size differs from the memory or CPUs set | resizing drains through another server |
+| the Colima VM's memory is left to be derived from a reserve | the published state does not name the host's other workloads it is derived from |
 | the regrade service's files or settings would change | only `site.yml` restarts the service to read them |
 | a role directory has still to move into its volume | the move is not part of the per-host path |
 | the role controller is on, and the role actuator's scripts, settings or Compose file would change | only `site.yml` restarts the actuator to read them, and a swap would start k3s with the old list of Compose files |
@@ -168,9 +169,9 @@ Everything else in the role is not evaluated yet; `NOT_EVALUATED_FILES` in `file
 |---|---|
 | `role_lease_guard.yml` | reads the swap lease through the servers |
 | `versions.yml`, `etcd_timing.yml`, `network_policy.yml`, `voters.yml` (and `api_port.yml`, from the desired state pass) | compare the group's settings; the controller runs them |
-| `host_network.yml` | judges the one node that may move from every host of the play |
+| `host_network.yml` | judges the one node that may move from every host of the play; the agent only sees that its node would move |
 | `etcd_lan.yml` | reads and rolls back through peers |
-| `colima_size.yml` | drains and cordons through another server |
+| `colima_size.yml` | drains and cordons through another server; the agent only sees that its VM would be resized |
 | `mesh/main.yml` | sets up the control server and shares the join key between hosts |
 | `start_servers.yml` | one server at a time, after reading when the others started |
 | `role_actuator.yml` | applies its credential through another server |
