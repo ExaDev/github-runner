@@ -1,3 +1,9 @@
+## [4.26.5](https://github.com/ExaDev/github-runner/compare/v4.26.4...v4.26.5) (2026-12-31)
+
+### Bug Fixes
+
+* **cluster:** give the host agent the API addresses it can reach ([76b7b06](https://github.com/ExaDev/github-runner/commit/76b7b068787f52a1169a794f3a68f073a267f33a)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+
 ## [4.26.4](https://github.com/ExaDev/github-runner/compare/v4.26.3...v4.26.4) (2026-12-31)
 
 ### Bug Fixes
