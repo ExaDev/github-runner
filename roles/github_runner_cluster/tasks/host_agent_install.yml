@@ -224,7 +224,7 @@
           api_urls: >-
             {{ ((['127.0.0.1'] if (github_runner_cluster_native_role if github_runner_cluster_node_mode == 'native' else github_runner_cluster_docker_role) == 'server' else [])
                 + (github_runner_cluster_api_candidates | map(attribute='value.address') | list))
-               | map('regex_replace', '^(.*)$', 'https://\\1:' ~ github_runner_cluster_api_port) | list }}
+               | map('regex_replace', '^(.*)$', 'https://\1:' ~ github_runner_cluster_api_port) | list }}
           # A native node's files are root's, so the role's per-host part runs as root there.
           user: "{{ 'root' if github_runner_cluster_node_mode == 'native' else ansible_facts['user_id'] }}"
           home: "{{ '/root' if github_runner_cluster_node_mode == 'native' else ansible_facts['env']['HOME'] }}"
