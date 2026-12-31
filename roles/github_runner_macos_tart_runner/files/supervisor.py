@@ -9,6 +9,7 @@ Ownership and capacity invariants:
 - Each prefix is recorded beside the settings file until no VM carries it, so changing the prefix cannot strand a VM a stopped run left behind.
 - A VM whose deletion failed keeps holding its slot until a later pass deletes it, so a stuck VM can never let the host exceed its slot count.
 - A macOS guest's slot count is at most MAX_MACOS_VMS, the number of concurrent macOS guests Virtualization.framework allows on one host.
+- A declared disk need is checked before a VM is created and again while its runner waits for a job. A VM the host no longer has room for is stopped only after GitHub has removed its registration, which GitHub refuses for a runner that has a job.
 - A Linux guest is for untrusted code: it starts only with every range in PRIVATE_RANGES refused by Softnet, a host process the guest cannot reconfigure.
 
 Usage: supervisor.py --config <settings.json>
@@ -17,6 +18,7 @@ Usage: supervisor.py --config <settings.json>
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import json
 import logging
@@ -33,8 +35,9 @@ import urllib.error
 import urllib.request
 import uuid
 from dataclasses import dataclass
+from http.client import HTTPException
 from pathlib import Path
-from typing import Callable, TextIO
+from typing import Callable, Iterator, TextIO
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from generate_app_jwt import build_jwt  # noqa: E402
@@ -51,6 +54,8 @@ PRIVATE_RANGES = ("10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16"
 # How often a running job's guest is asked whether its runner is still there, and how many misses in a row end the exec: the runner replaces its own process on a self-update, so one miss proves nothing.
 RUNNER_PROBE_MISSES = 3
 RUNNER_PROBE_SECONDS = 60
+# Seconds the guest gets to answer a probe.
+GUEST_PROBE_TIMEOUT_SECONDS = 60
 TOKEN_REUSE_SECONDS = 1800
 # "load" admits a VM by the one-minute load average per core; "idle_cpu" by measured idle CPU and free memory, for a host whose load average counts many waiting threads while cores sit idle.
 ADMISSIONS = ("load", "idle_cpu")
@@ -178,8 +183,8 @@ class Tart:
         self.binary = binary
         self.softnet_block = list(softnet_block)
 
-    def _run(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-        return subprocess.run([self.binary, *args], capture_output=True, text=True, check=check)
+    def _run(self, *args: str, check: bool = True, timeout: float | None = None) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([self.binary, *args], capture_output=True, text=True, check=check, timeout=timeout)
 
     def local_names(self) -> list[str]:
         """Names of every VM in the host's local storage."""
@@ -208,8 +213,11 @@ class Tart:
             sleep(interval)
         raise TimeoutError(f"{name} did not answer the guest agent after {attempts} attempts")
 
-    def run_runner(self, name: str, runner_dir: str, guest_path: str, jit_config: str, timeout: int) -> int:
-        """Run the guest's runner with jit_config on standard input and guest_path in front of its PATH, and return its exit status."""
+    def run_runner(self, name: str, runner_dir: str, guest_path: str, jit_config: str, timeout: int, withdraw: Callable[[], bool]) -> int | None:
+        """Run the guest's runner with jit_config on standard input and guest_path in front of its PATH, and return its exit status.
+
+        withdraw is asked every RUNNER_PROBE_SECONDS; once it returns True the exec is ended and the result is None. It must return True only when the runner can no longer be given a job, and must not raise.
+        """
         script = 'read -r ACTIONS_RUNNER_INPUT_JITCONFIG; export ACTIONS_RUNNER_INPUT_JITCONFIG; export PATH="$2:$PATH"; cd "$1" && exec ./run.sh'
         process = subprocess.Popen(
             [self.binary, "exec", "-i", name, "/bin/bash", "-c", script, "runner", runner_dir, guest_path],
@@ -221,32 +229,41 @@ class Tart:
         try:
             process.stdin.write(jit_config + "\n")
             process.stdin.flush()
-            self._wait_for_runner(name, process, timeout)
+            withdrawn = self._wait_for_runner(name, process, timeout, withdraw)
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
             raise
         finally:
             process.stdin.close()
-        return process.returncode
+        return None if withdrawn else process.returncode
 
-    def _wait_for_runner(self, name: str, process: subprocess.Popen[str], timeout: int) -> None:
-        """Wait for the exec to return, and kill it once the guest repeatedly reports no runner: a restarted guest agent leaves the exec open with nothing behind it. Raises TimeoutExpired after timeout seconds."""
+    def _wait_for_runner(self, name: str, process: subprocess.Popen[str], timeout: int, withdraw: Callable[[], bool]) -> bool:
+        """Wait for the exec to return, and kill it once the guest repeatedly reports no runner (a restarted guest agent leaves the exec open with nothing behind it) or withdraw returns True, which is the only case that returns True. Raises TimeoutExpired after timeout seconds."""
         missing = 0
         for _ in range(math.ceil(timeout / RUNNER_PROBE_SECONDS)):
             try:
                 process.wait(timeout=RUNNER_PROBE_SECONDS)
-                return
+                return False
             except subprocess.TimeoutExpired:
                 pass
+            # Asked before the guest is probed, so a guest that has stopped answering cannot delay it.
+            if withdraw():
+                process.kill()
+                process.wait()
+                return True
             # Exit status 1 is pgrep finding nothing; any other failure means the guest was not asked.
-            gone = self._run("exec", name, "pgrep", "-f", r"run\.sh|Runner\.", check=False).returncode == 1
+            try:
+                gone = self._run("exec", name, "pgrep", "-f", r"run\.sh|Runner\.", check=False, timeout=GUEST_PROBE_TIMEOUT_SECONDS).returncode == 1
+            except subprocess.TimeoutExpired:
+                # Caught here: run_runner answers a TimeoutExpired by ending the exec, and a probe that hangs says nothing about the job.
+                gone = False
             missing = missing + 1 if gone else 0
             if missing == RUNNER_PROBE_MISSES:
                 LOG.warning("%s has no runner left, ending its exec", name)
                 process.kill()
                 process.wait()
-                return
+                return False
         raise subprocess.TimeoutExpired(process.args, timeout)
 
     def stop(self, name: str) -> None:
@@ -324,6 +341,19 @@ class GitHub:
             if error.code != 404:
                 raise
 
+    def withdraw_runner(self, runner_id: int) -> bool:
+        """Remove a registration so that its runner can be given no job. Return True only when this call removed it.
+
+        False covers a runner GitHub refuses to remove because it has a job (422) and one already gone (404), which may still be finishing its job. Raise URLError, OSError or HTTPException when the request fails otherwise.
+        """
+        try:
+            self._request("DELETE", f"{self._runners_path}/{runner_id}")
+        except urllib.error.HTTPError as error:
+            if error.code in (404, 422):
+                return False
+            raise
+        return True
+
     def offline_runners(self, name_pattern: re.Pattern[str]) -> list[tuple[int, str]]:
         """Id and name of every offline registration whose name matches name_pattern."""
         response = self._request("GET", f"{self._runners_path}?per_page=100")
@@ -356,31 +386,63 @@ class Supervisor:
         need = self.settings.min_free_disk_gib
         if not need:
             return True
-        tart_home = Path(os.environ.get("TART_HOME", str(Path.home() / ".tart")))
-        claims = tart_home / "disk-claims"
-        claims.mkdir(exist_ok=True)
-        with (claims / ".lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            declared = 0
-            for path in claims.iterdir():
-                if path.name == ".lock":
-                    continue
-                with path.open() as claim:
-                    try:
-                        fcntl.flock(claim, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    except BlockingIOError:
-                        declared += int(claim.read())
-                    else:
-                        path.unlink(missing_ok=True)
-            free_gib = shutil.disk_usage(tart_home).free / 2**30
-            if free_gib < declared + need:
-                LOG.info("deferring new runner: %.1f GiB free, %d GiB declared by running VMs and %d GiB by this one", free_gib, declared, need)
+        with self._locked_claims() as claims:
+            if not self._has_disk_room(claims, name, "deferring new runner"):
                 return False
             claim = (claims / name).open("w")
             fcntl.flock(claim, fcntl.LOCK_EX)
             claim.write(str(need))
             claim.flush()
             self._disk_claims[name] = claim
+        return True
+
+    @contextlib.contextmanager
+    def _locked_claims(self) -> Iterator[Path]:
+        """Yield the Tart home's claims directory, locked against every supervisor sharing it."""
+        claims = Path(os.environ.get("TART_HOME", str(Path.home() / ".tart"))) / "disk-claims"
+        claims.mkdir(exist_ok=True)
+        with (claims / ".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield claims
+
+    def _has_disk_room(self, claims: Path, name: str, shortfall: str) -> bool:
+        """Whether free space covers name's declared need and every other live claim, logging shortfall when it does not. The caller holds the claims lock."""
+        need = self.settings.min_free_disk_gib
+        declared = 0
+        for path in claims.iterdir():
+            # name's own claim is `need` below: locking it again through a second open would count it as another's.
+            if path.name in (".lock", name):
+                continue
+            with path.open() as claim:
+                try:
+                    fcntl.flock(claim, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    declared += int(claim.read())
+                else:
+                    path.unlink(missing_ok=True)
+        free_gib = shutil.disk_usage(claims.parent).free / 2**30
+        if free_gib < declared + need:
+            LOG.info("%s: %.1f GiB free, %d GiB declared by running VMs and %d GiB by this one", shortfall, free_gib, declared, need)
+            return False
+        return True
+
+    def _withdraw_if_disk_short(self, name: str, runner_id: int) -> bool:
+        """Remove name's registration and disk claim when the host no longer has room for it; True only when GitHub removed the registration.
+
+        Never raises for a failed check or request: the caller ends the VM on any exception, and it may be running a job.
+        """
+        if not self.settings.min_free_disk_gib:
+            return False
+        try:
+            # The claim is dropped under the same lock as the check, so two idle runners short of room for one do not both withdraw.
+            with self._locked_claims() as claims:
+                if self._has_disk_room(claims, name, f"{name} no longer has room") or not self.github.withdraw_runner(runner_id):
+                    return False
+                self._drop_claim(name)
+        except (OSError, ValueError, HTTPException):
+            LOG.exception("could not re-check the disk for %s; leaving its runner", name)
+            return False
+        LOG.info("withdrew the idle runner %s", name)
         return True
 
     def _has_host_headroom(self) -> bool:
@@ -415,10 +477,13 @@ class Supervisor:
     def _release(self, name: str) -> None:
         with self._lock:
             self._active.discard(name)
-            claim = self._disk_claims.pop(name, None)
-            if claim is not None:
-                Path(claim.name).unlink(missing_ok=True)
-                claim.close()
+            self._drop_claim(name)
+
+    def _drop_claim(self, name: str) -> None:
+        claim = self._disk_claims.pop(name, None)
+        if claim is not None:
+            Path(claim.name).unlink(missing_ok=True)
+            claim.close()
 
     def _delete(self, name: str) -> None:
         """Stop then delete name, which may be running."""
@@ -470,20 +535,32 @@ class Supervisor:
                 self.github.remove_runner(runner_id)
 
     def cycle(self) -> bool:
-        """Run one VM through one job. Return False when a new VM cannot be admitted."""
+        """Run one VM through one job. Return False when a new VM cannot be admitted, or its runner was withdrawn for want of disk."""
         name = self.settings.vm_prefix + uuid.uuid4().hex
         if not self._claim(name):
             return False
         runner_id: int | None = None
         vm: subprocess.Popen[bytes] | None = None
+        withdrawn = False
+
+        def withdraw() -> bool:
+            nonlocal withdrawn, runner_id
+            assert runner_id is not None
+            if self._withdraw_if_disk_short(name, runner_id):
+                withdrawn, runner_id = True, None
+            return withdrawn
+
         try:
             runner_id, jit_config = self.github.generate_jit(name)
             self.tart.clone(self.settings.base_image, name)
             self.tart.configure(name, self.settings.cpu, self.settings.memory_mb, self.settings.disk_gb)
             vm = self.tart.start(name)
             self.tart.wait_ready(name, self.settings.ready_attempts, self.settings.ready_interval_seconds, self.sleep)
-            status = self.tart.run_runner(name, self.settings.runner_dir, self.settings.guest_path, jit_config, self.settings.job_timeout_seconds)
-            LOG.info("%s finished with status %d", name, status)
+            # Asked once more before the runner can connect, since cloning and booting use disk too.
+            if not withdraw():
+                status = self.tart.run_runner(name, self.settings.runner_dir, self.settings.guest_path, jit_config, self.settings.job_timeout_seconds, withdraw)
+                if status is not None:
+                    LOG.info("%s finished with status %d", name, status)
         finally:
             if runner_id is not None:
                 try:
@@ -499,7 +576,7 @@ class Supervisor:
                     vm.wait()
             self._remove(name)
             self._release(name)
-        return True
+        return not withdrawn
 
     def _slot_loop(self) -> None:
         while not self.stopping.is_set():

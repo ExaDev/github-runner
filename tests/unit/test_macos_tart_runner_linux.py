@@ -137,13 +137,13 @@ class MidJobRestartTest(unittest.TestCase):
         process.wait.side_effect = lambda timeout=None: None if process.kill.called or timeout is None else (_ for _ in ()).throw(supervisor.subprocess.TimeoutExpired("tart", timeout))
         used: list[int] = []
 
-        def probe(*args: str, check: bool = True) -> mock.Mock:
+        def probe(*args: str, check: bool = True, timeout: float | None = None) -> mock.Mock:
             used.append(next(answers))
             return mock.Mock(returncode=used[-1])
 
         with mock.patch.object(supervisor.subprocess, "Popen", return_value=process), mock.patch.object(tart, "_run", side_effect=probe):
             try:
-                tart.run_runner("vm", "/runner", "/bin", "jit", 3600)
+                tart.run_runner("vm", "/runner", "/bin", "jit", 3600, lambda: False)
             except StopIteration:
                 pass
         return process.kill.called, len(used)
