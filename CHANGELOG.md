@@ -1,3 +1,35 @@
+## [3.40.0](https://github.com/ExaDev/github-runner/compare/v3.39.6...v3.40.0) (2026-12-31)
+
+### Features
+
+* **fleet-role:** hold a decision after a host agent's restart ([472a075](https://github.com/ExaDev/github-runner/commit/472a075e4839053e53e4c978b8013924d7ef94f0)), closes [ExaDev/github-runner#465](https://github.com/ExaDev/github-runner/issues/465)
+* **host-agent:** apply to servers under the role controller ([20429cd](https://github.com/ExaDev/github-runner/commit/20429cd802d573da3de68934cf363c9414d49e02)), closes [ExaDev/github-runner#465](https://github.com/ExaDev/github-runner/issues/465)
+* **host-agent:** refuse a move or resize, not the settings for one ([bb87573](https://github.com/ExaDev/github-runner/commit/bb8757385c61745cec61ae0efd7cae1c6fd425ab)), closes [ExaDev/github-runner#465](https://github.com/ExaDev/github-runner/issues/465)
+
+### Bug Fixes
+
+* **host-agent:** give the Lease back on a host with no Ansible ([40d6870](https://github.com/ExaDev/github-runner/commit/40d6870899c7b040b74737197ea70c52bbadd91e)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **host-agent:** keep the Lease of a failed recreate no longer than needed ([83a2ef3](https://github.com/ExaDev/github-runner/commit/83a2ef30dbf42cab6cb13b6ec2c44fadd1a0703e)), closes [ExaDev/github-runner#465](https://github.com/ExaDev/github-runner/issues/465)
+* **host-agent:** read a long answer through the container whole ([eb04ab3](https://github.com/ExaDev/github-runner/commit/eb04ab31c6f879f37ed242664457499244475532)), closes [ExaDev/github-runner#465](https://github.com/ExaDev/github-runner/issues/465)
+* **host-agent:** read the role controller's setting from the state ([5852033](https://github.com/ExaDev/github-runner/commit/5852033031bd73b88d50aa6aadc89918d0135852)), closes [ExaDev/github-runner#465](https://github.com/ExaDev/github-runner/issues/465)
+* **host-agent:** read what the Compose files depend on before a restart ([876f11b](https://github.com/ExaDev/github-runner/commit/876f11bd05bf6851dad8ce7f0728607fecd07a89)), closes [ExaDev/github-runner#465](https://github.com/ExaDev/github-runner/issues/465)
+* **host-agent:** say why the nodes could not be read ([489c214](https://github.com/ExaDev/github-runner/commit/489c214f2b0662030dd3a0e9d77cd2e3942bda0d)), closes [ExaDev/github-runner#465](https://github.com/ExaDev/github-runner/issues/465)
+
+### Documentation
+
+* **host-agent:** cover servers under the role controller ([d4f589f](https://github.com/ExaDev/github-runner/commit/d4f589fac782c25db6e99b2e33cdeda8440fc5a1)), closes [ExaDev/github-runner#465](https://github.com/ExaDev/github-runner/issues/465)
+
+### Tests
+
+* **host-agent:** review the reads that find a move or resize ([b1cfa0d](https://github.com/ExaDev/github-runner/commit/b1cfa0d249c8873d21005d8386faf299243ada8f)), closes [ExaDev/github-runner#465](https://github.com/ExaDev/github-runner/issues/465)
+* **mesh:** allow for a candidate that reaches no API mid-switch ([2687a10](https://github.com/ExaDev/github-runner/commit/2687a109d2b630c703559eac4449122229e89fe6)), closes [ExaDev/github-runner#465](https://github.com/ExaDev/github-runner/issues/465)
+* **mesh:** run the host agent on real servers and beside a swap ([98ac3b9](https://github.com/ExaDev/github-runner/commit/98ac3b935dde1bd9e47ce6691ba4f282b6cac6c6)), closes [ExaDev/github-runner#465](https://github.com/ExaDev/github-runner/issues/465)
+* **role-actuator:** read the scripts from the file that places them ([37b462f](https://github.com/ExaDev/github-runner/commit/37b462f59e9b250e2b62740ff76eaed70b5589fd)), closes [ExaDev/github-runner#465](https://github.com/ExaDev/github-runner/issues/465)
+
+### Continuous Integration
+
+* **mesh:** start the host agent scenarios first ([b2c8b76](https://github.com/ExaDev/github-runner/commit/b2c8b76e11a8faf38c386ed5500083fe00b9ebd3))
+
 ## [3.39.6](https://github.com/ExaDev/github-runner/compare/v3.39.5...v3.39.6) (2026-12-31)
 
 ### Bug Fixes
