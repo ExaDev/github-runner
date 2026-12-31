@@ -12,3 +12,8 @@
 - name: Take the API servers the host may reach from the published state
   ansible.builtin.set_fact:
     github_runner_cluster_api_candidates: "{{ github_runner_cluster_host_state.api_candidates | exadev.github_runner.cluster_state_candidates }}"
+
+- name: Take whether the role controller is on from the published state
+  # The group's setting as the controller evaluated it. Left to the role's default on a host whose own variables do not name it, the Compose file list would lose the role directory's mount and the role actuator's files would not be compared.
+  ansible.builtin.set_fact:
+    github_runner_cluster_role_controller: "{{ github_runner_cluster_host_state.cluster.role_controller | default(false) | bool }}"
