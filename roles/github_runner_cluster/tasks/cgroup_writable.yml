@@ -9,6 +9,11 @@
 - name: Apply the RuntimeClass and label the node
   when: github_runner_cluster_cgroup_writable | bool
   block:
+    - name: Give this host the kubernetes Python client
+      # A host that does not wait for the nodes has not been given it yet.
+      ansible.builtin.include_role:
+        name: github_runner_k8s_client
+
     - name: Wait for the cluster's API before the writable-cgroup runtime
       ansible.builtin.include_tasks: wait_for_api.yml
 
@@ -64,6 +69,11 @@
     - not github_runner_cluster_cgroup_writable | bool
     - github_runner_cluster_cgroup_template.stat.exists
   block:
+    - name: Give this host the kubernetes Python client
+      # A host that does not wait for the nodes has not been given it yet.
+      ansible.builtin.include_role:
+        name: github_runner_k8s_client
+
     - name: Wait for the cluster's API before removing the label
       ansible.builtin.include_tasks: wait_for_api.yml
 
