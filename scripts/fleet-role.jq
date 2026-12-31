@@ -72,6 +72,7 @@ $config as $c
       pinned: ($labels[$c.pinned_label] == "true"),
       cordoned: (.spec.unschedulable // false),
       removed: (((.metadata.annotations // {})[removed_annotation] // "") != ""),
+      agent_restarted_at: ((.metadata.annotations // {})[agent_restarted_annotation] // "" | fromdateiso8601? // null),
       regrade_level: $labels[$c.level_label]}] as $all
 | ($all | map(select(.voter)) | sort_by(.name)) as $voters
 | ($voters | map(.name)) as $voter_names
@@ -237,7 +238,7 @@ $config as $c
 | ([$hosts[] | select(.eligible)] | length) as $eligible_count
 | ($all | map(select(.voter))) as $voter_nodes
 
-# Why no swap may start now whatever the hosts' fitness: the epic's conditions on the cluster as a whole, as `gates`, which hold for a swap by command as well as by decision, and the cooldown after a membership change, which only a decision waits out. A voter a swap in progress is taking out (`ignored_voters`) is held to none of the gates on its own health, and its peers may lack their connection to it. It is still an etcd member until k3s removes it, whether or not its Node still says EtcdIsVoter (a server stepped down to etcd-only runs no kubelet), so the members etcd lists include it.
+# Why no swap may start now whatever the hosts' fitness: the epic's conditions on the cluster as a whole, as `gates`, which hold for a swap by command as well as by decision, and the cooldown after a membership change or a voter's restart by its host agent, which only a decision waits out. A voter a swap in progress is taking out (`ignored_voters`) is held to none of the gates on its own health, and its peers may lack their connection to it. It is still an etcd member until k3s removes it, whether or not its Node still says EtcdIsVoter (a server stepped down to etcd-only runs no kubelet), so the members etcd lists include it.
 # How many members each voter's fresh probe report says etcd lists, by voter, null for a voter with no fresh report or no reading: a rollback is settled once every voter lists the target and no more.
 | ($voter_names | map({key: ., value: (if ($probes[.].samples[-1].t // 0) >= ($now - $stale_seconds) then $probes[.].samples[-1].etcd.known_members else null end)}) | from_entries) as $known_members
 | ($c.ignored_voters // []) as $ignored
@@ -266,7 +267,9 @@ $config as $c
          else empty end)
   ]) as $gates
 | ([
-    (if $cooldown_until != null and $now < $cooldown_until then "the membership changed at \($changed_at), and the cooldown lasts until \($cooldown_until)" else empty end)
+    (if $cooldown_until != null and $now < $cooldown_until then "the membership changed at \($changed_at), and the cooldown lasts until \($cooldown_until)" else empty end),
+    # A voter its host agent has just recreated was away on purpose. Its own restart and its peers' connects to it that timed out stay in every window until a window has passed, and would have a healthy voter, or a peer of it, swapped out for them.
+    ($voters[] | select(.agent_restarted_at != null and $now < .agent_restarted_at + $window_seconds) | "voter \(.name) was restarted by its host agent at \(.agent_restarted_at), and no swap is decided until a window has passed, at \(.agent_restarted_at + $window_seconds)")
   ]) as $cooldown_blocks
 | ($gates + $cooldown_blocks) as $blocks
 
