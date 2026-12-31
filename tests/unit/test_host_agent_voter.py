@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import base64
+import http.server
 import json
 import os
+import ssl
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from collections.abc import Callable
 from pathlib import Path
@@ -589,6 +594,52 @@ class RouteTest(unittest.TestCase):
         route = agent.Route(configuration(Path("/nowhere")), direct=direct, tunnel=tunnel, find=lambda: "")
         with self.assertRaises(OSError):
             route("GET", "https://peer:1/a", "t", "c")
+
+
+# Carries its standard streams to and from a TCP port, as `docker exec --interactive <container> tailscale nc <host> <port>` does.
+PIPE_DOCKER = """#!/usr/bin/env python3
+import os, socket, sys, threading
+peer = socket.create_connection(("127.0.0.1", int(sys.argv[-1])))
+def up():
+    while data := os.read(0, 65536):
+        peer.sendall(data)
+threading.Thread(target=up, daemon=True).start()
+while data := peer.recv(65536):
+    os.write(1, data)
+"""
+
+
+class TunnelTest(unittest.TestCase):
+    def test_a_long_answer_whose_body_follows_its_headers_late_is_read_whole(self) -> None:
+        work = Path(tempfile.mkdtemp())
+        (work / "docker").write_text(PIPE_DOCKER)
+        (work / "docker").chmod(0o755)
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=peer.invalid", "-addext", "subjectAltName=DNS:peer.invalid", "-keyout", str(work / "key.pem"), "-out", str(work / "cert.pem")], check=True, capture_output=True)
+        body = b"x" * 2_000_000
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                assert self.headers["Authorization"] == "Bearer t"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.flush()
+                time.sleep(0.5)
+                self.wfile.write(body)
+
+            def log_message(self, *_: Any) -> None:
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(work / "cert.pem", work / "key.pem")
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        route = agent.Route(configuration(work, path=f"{work}{os.pathsep}{os.environ['PATH']}"))
+        status, answer, date = route._through("node", "GET", f"https://peer.invalid:{server.server_port}/api", "t", base64.b64encode((work / "cert.pem").read_bytes()).decode())
+        self.assertEqual((status, len(answer), bool(date)), (200, len(body), True))
 
 
 class TaskTest(Evaluation):
