@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -321,6 +322,38 @@ class SupervisorTest(unittest.TestCase):
         self.assertTrue(self.run_idle_runner([0], need=0))
         self.assertEqual(self.deletions(), 1)
         self.assertIn("job-over", self.commands())
+
+    def run_past_the_timeout(self, job_seconds: float) -> bool:
+        """Cycle a runner whose exec lasts job_seconds against a job timeout of one second."""
+        self.supervisor.settings = dataclasses.replace(self.settings, job_timeout_seconds=1)
+        with mock.patch.dict(os.environ, {"FAKE_TART_JOB_SECONDS": str(job_seconds)}), mock.patch.object(supervisor, "RUNNER_PROBE_SECONDS", 0.1):
+            return self.supervisor.cycle()
+
+    def test_a_runner_still_idle_at_the_timeout_is_replaced_without_an_error(self) -> None:
+        self.assertTrue(self.run_past_the_timeout(4))
+        self.assertNotIn("job-over", self.commands())
+        self.assertEqual((self.deletions(), self.vms()), (1, []))
+
+    def test_a_job_taken_late_in_the_idle_wait_gets_its_own_full_timeout(self) -> None:
+        self.api.delete_status = 422
+        self.assertTrue(self.run_past_the_timeout(1.5))
+        commands = self.commands()
+        self.assertLess(commands.index("job-over"), commands.index("stop"))
+        # Once at the timeout, once in the cleanup.
+        self.assertEqual(self.deletions(), 2)
+
+    def test_a_job_that_outlives_its_own_timeout_is_still_ended(self) -> None:
+        self.api.delete_status = 422
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.run_past_the_timeout(8)
+        self.assertNotIn("job-over", self.commands())
+        self.assertEqual(self.vms(), [])
+
+    def test_a_runner_that_cannot_be_asked_about_at_the_timeout_is_left(self) -> None:
+        self.api.delete_status = 500
+        self.assertTrue(self.run_past_the_timeout(1.5))
+        commands = self.commands()
+        self.assertLess(commands.index("job-over"), commands.index("stop"))
 
     def test_idle_cpu_admission_replaces_the_load_limit(self) -> None:
         self.supervisor.settings = dataclasses.replace(self.settings, admission="idle_cpu", cpu=4, memory_mb=8192, max_load_per_core=3.0)

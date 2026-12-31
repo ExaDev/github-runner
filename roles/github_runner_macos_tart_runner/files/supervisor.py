@@ -10,6 +10,7 @@ Ownership and capacity invariants:
 - A VM whose deletion failed keeps holding its slot until a later pass deletes it, so a stuck VM can never let the host exceed its slot count.
 - A macOS guest's slot count is at most MAX_MACOS_VMS, the number of concurrent macOS guests Virtualization.framework allows on one host.
 - A declared disk need is checked before a VM is created and again while its runner waits for a job. A VM the host no longer has room for is stopped only after GitHub has removed its registration, which GitHub refuses for a runner that has a job.
+- The job timeout bounds a job, not the wait for one: at the timeout an idle runner is withdrawn the same way, and one GitHub will not remove gets one further timeout.
 - A Linux guest is for untrusted code: it starts only with every range in PRIVATE_RANGES refused by Softnet, a host process the guest cannot reconfigure.
 
 Usage: supervisor.py --config <settings.json>
@@ -19,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import enum
 import fcntl
 import json
 import logging
@@ -66,6 +68,14 @@ IDLE_SAMPLE_SECONDS = 5
 NORMAL_MEMORY_PRESSURE = 1
 # Seconds to wait for a stopped VM's `tart run` process to exit before killing it.
 VM_EXIT_GRACE_SECONDS = 60
+
+
+class Retirement(enum.Enum):
+    """What became of an attempt to retire a runner that may be idle."""
+
+    WITHDRAWN = "GitHub removed the registration, so no job can reach the runner"
+    ENGAGED = "GitHub would not remove it: it has, or has had, a job"
+    KEPT = "nothing was removed, and whether it has a job is not known"
 
 
 @dataclass(frozen=True)
@@ -213,10 +223,12 @@ class Tart:
             sleep(interval)
         raise TimeoutError(f"{name} did not answer the guest agent after {attempts} attempts")
 
-    def run_runner(self, name: str, runner_dir: str, guest_path: str, jit_config: str, timeout: int, withdraw: Callable[[], bool]) -> int | None:
+    def run_runner(self, name: str, runner_dir: str, guest_path: str, jit_config: str, timeout: int, retire: Callable[[bool], Retirement]) -> int | None:
         """Run the guest's runner with jit_config on standard input and guest_path in front of its PATH, and return its exit status.
 
-        withdraw is asked every RUNNER_PROBE_SECONDS; once it returns True the exec is ended and the result is None. It must return True only when the runner can no longer be given a job, and must not raise.
+        retire is asked every RUNNER_PROBE_SECONDS, with True once timeout seconds have passed, until it answers ENGAGED. On WITHDRAWN the exec is ended and the result is None. It must answer WITHDRAWN only when the runner can no longer be given a job, and must not raise.
+
+        Raise TimeoutExpired, having ended the exec, when a runner that answered ENGAGED is still running timeout seconds later.
         """
         script = 'read -r ACTIONS_RUNNER_INPUT_JITCONFIG; export ACTIONS_RUNNER_INPUT_JITCONFIG; export PATH="$2:$PATH"; cd "$1" && exec ./run.sh'
         process = subprocess.Popen(
@@ -229,7 +241,7 @@ class Tart:
         try:
             process.stdin.write(jit_config + "\n")
             process.stdin.flush()
-            withdrawn = self._wait_for_runner(name, process, timeout, withdraw)
+            withdrawn = self._wait_for_runner(name, process, timeout, retire)
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
@@ -238,20 +250,32 @@ class Tart:
             process.stdin.close()
         return None if withdrawn else process.returncode
 
-    def _wait_for_runner(self, name: str, process: subprocess.Popen[str], timeout: int, withdraw: Callable[[], bool]) -> bool:
-        """Wait for the exec to return, and kill it once the guest repeatedly reports no runner (a restarted guest agent leaves the exec open with nothing behind it) or withdraw returns True, which is the only case that returns True. Raises TimeoutExpired after timeout seconds."""
+    def _wait_for_runner(self, name: str, process: subprocess.Popen[str], timeout: int, retire: Callable[[bool], Retirement]) -> bool:
+        """Wait for the exec to return, and kill it once the guest repeatedly reports no runner (a restarted guest agent leaves the exec open with nothing behind it) or retire answers WITHDRAWN, which is the only case that returns True. Raise TimeoutExpired as run_runner describes."""
         missing = 0
-        for _ in range(math.ceil(timeout / RUNNER_PROBE_SECONDS)):
+        ticks = math.ceil(timeout / RUNNER_PROBE_SECONDS)
+        remaining = ticks
+        engaged = False
+        while True:
             try:
                 process.wait(timeout=RUNNER_PROBE_SECONDS)
                 return False
             except subprocess.TimeoutExpired:
                 pass
             # Asked before the guest is probed, so a guest that has stopped answering cannot delay it.
-            if withdraw():
-                process.kill()
-                process.wait()
-                return True
+            remaining -= 1
+            expired = remaining <= 0
+            if not engaged:
+                verdict = retire(expired)
+                if verdict is Retirement.WITHDRAWN:
+                    process.kill()
+                    process.wait()
+                    return True
+                if verdict is Retirement.ENGAGED:
+                    # The job began no later than now, so a whole timeout from here never cuts it short.
+                    engaged, remaining = True, ticks
+            elif expired:
+                raise subprocess.TimeoutExpired(process.args, timeout)
             # Exit status 1 is pgrep finding nothing; any other failure means the guest was not asked.
             try:
                 gone = self._run("exec", name, "pgrep", "-f", r"run\.sh|Runner\.", check=False, timeout=GUEST_PROBE_TIMEOUT_SECONDS).returncode == 1
@@ -264,7 +288,6 @@ class Tart:
                 process.kill()
                 process.wait()
                 return False
-        raise subprocess.TimeoutExpired(process.args, timeout)
 
     def stop(self, name: str) -> None:
         self._run("stop", name, check=False)
@@ -426,24 +449,31 @@ class Supervisor:
             return False
         return True
 
-    def _withdraw_if_disk_short(self, name: str, runner_id: int) -> bool:
-        """Remove name's registration and disk claim when the host no longer has room for it; True only when GitHub removed the registration.
+    def _retire(self, name: str, runner_id: int, expired: bool) -> Retirement:
+        """Remove name's registration when its wait for a job has expired or the host no longer has room for it.
 
         Never raises for a failed check or request: the caller ends the VM on any exception, and it may be running a job.
         """
-        if not self.settings.min_free_disk_gib:
-            return False
+        if not expired and not self.settings.min_free_disk_gib:
+            return Retirement.KEPT
         try:
+            if expired:
+                if not self.github.withdraw_runner(runner_id):
+                    return Retirement.ENGAGED
+                LOG.info("withdrew %s, still waiting for a job after %d seconds", name, self.settings.job_timeout_seconds)
+                return Retirement.WITHDRAWN
             # The claim is dropped under the same lock as the check, so two idle runners short of room for one do not both withdraw.
             with self._locked_claims() as claims:
-                if self._has_disk_room(claims, name, f"{name} no longer has room") or not self.github.withdraw_runner(runner_id):
-                    return False
+                if self._has_disk_room(claims, name, f"{name} no longer has room"):
+                    return Retirement.KEPT
+                if not self.github.withdraw_runner(runner_id):
+                    return Retirement.ENGAGED
                 self._drop_claim(name)
         except (OSError, ValueError, HTTPException):
-            LOG.exception("could not re-check the disk for %s; leaving its runner", name)
-            return False
+            LOG.exception("could not retire %s; leaving its runner", name)
+            return Retirement.KEPT
         LOG.info("withdrew the idle runner %s", name)
-        return True
+        return Retirement.WITHDRAWN
 
     def _has_host_headroom(self) -> bool:
         """Check short-term host load before starting a job."""
@@ -541,14 +571,15 @@ class Supervisor:
             return False
         runner_id: int | None = None
         vm: subprocess.Popen[bytes] | None = None
-        withdrawn = False
+        short_of_disk = False
 
-        def withdraw() -> bool:
-            nonlocal withdrawn, runner_id
+        def retire(expired: bool) -> Retirement:
+            nonlocal short_of_disk, runner_id
             assert runner_id is not None
-            if self._withdraw_if_disk_short(name, runner_id):
-                withdrawn, runner_id = True, None
-            return withdrawn
+            verdict = self._retire(name, runner_id, expired)
+            if verdict is Retirement.WITHDRAWN:
+                short_of_disk, runner_id = not expired, None
+            return verdict
 
         try:
             runner_id, jit_config = self.github.generate_jit(name)
@@ -557,8 +588,8 @@ class Supervisor:
             vm = self.tart.start(name)
             self.tart.wait_ready(name, self.settings.ready_attempts, self.settings.ready_interval_seconds, self.sleep)
             # Asked once more before the runner can connect, since cloning and booting use disk too.
-            if not withdraw():
-                status = self.tart.run_runner(name, self.settings.runner_dir, self.settings.guest_path, jit_config, self.settings.job_timeout_seconds, withdraw)
+            if retire(False) is not Retirement.WITHDRAWN:
+                status = self.tart.run_runner(name, self.settings.runner_dir, self.settings.guest_path, jit_config, self.settings.job_timeout_seconds, retire)
                 if status is not None:
                     LOG.info("%s finished with status %d", name, status)
         finally:
@@ -576,7 +607,7 @@ class Supervisor:
                     vm.wait()
             self._remove(name)
             self._release(name)
-        return not withdrawn
+        return not short_of_disk
 
     def _slot_loop(self) -> None:
         while not self.stopping.is_set():
