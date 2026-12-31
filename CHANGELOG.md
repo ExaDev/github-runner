@@ -1,3 +1,9 @@
+## [4.28.0](https://github.com/ExaDev/github-runner/compare/v4.27.0...v4.28.0) (2026-12-31)
+
+### Features
+
+* **cluster:** reserve system memory on a native agent too ([27d314a](https://github.com/ExaDev/github-runner/commit/27d314ae94ab6a09c84d70adba86c0bef63d3d1e))
+
 ## [4.27.0](https://github.com/ExaDev/github-runner/compare/v4.26.8...v4.27.0) (2026-12-31)
 
 ### Features
