@@ -2545,7 +2545,8 @@ scenario_host_agent_swap() {
       # Once, near the start, so that it cannot still be looking when the swap ends.
       if [ "$saw_swap" = 1 ]; then
         run_agent 4 1
-        jq -e '.state == "waiting"' >/dev/null <<< "$agent_outcome" || fail "the candidate's agent did not wait for the swap: ${agent_outcome}"
+        # `none` when its actuator is between the two containers, since the host reaches no API then and the agent stops at reading its state.
+        jq -e '.state == "waiting" or .state == "none"' >/dev/null <<< "$agent_outcome" || fail "the candidate's agent did not leave the swap alone: ${agent_outcome}"
       fi
     fi
   done
