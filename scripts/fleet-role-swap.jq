@@ -67,6 +67,7 @@ def facts($c):
       removed: (($annotations[$i.removed_annotation] // "") != ""),
       remove_requested: (($annotations[$i.remove_annotation] // "") != ""),
       cordoned: (.spec.unschedulable // false),
+      agent_restart: ($annotations[agent_restart_annotation] // ""),
       tainted: ((.spec.taints // []) | any(.key == $i.control_plane_taint)),
       level: $labels[$c.level_label],
       eligible: ($labels[$c.eligible_label] == "true"),
@@ -139,6 +140,7 @@ def check($s; $out; $in):
   | [
       (if $o != null and $o.pinned then "voter \($out) is pinned, so it is never taken out" else empty end),
       (if $i != null and ($i.ready | not) then "\($in) is not Ready" else empty end),
+      (if $i != null and $i.agent_restart != "" then "\($in)'s host agent is replacing its container, or failed to (\($i.agent_restart | split(":")[0]))" else empty end),
       (if $lease.state == "held" then "the regrade Lease is held by \($lease.holder)" else empty end),
       (if $lease.state == "mine" and ($lease.swap_id // "") != "" then "a swap is in progress (\($lease.swap_id))" else empty end),
       ($gates[])

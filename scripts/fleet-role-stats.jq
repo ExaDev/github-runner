@@ -6,6 +6,10 @@ def learner_stall_seconds: 300;
 # The annotation k3s's member controller sets on a Node once etcd has removed the member named in it (pkg/etcd/member_controller.go). The Node keeps its etcd label and its stale EtcdIsVoter condition until a demotion cleans them up, so a Node carrying this is not a voter whatever else it says.
 def removed_annotation: "etcd.k3s.cattle.io/removed-node-name";
 
+# What the host agent (roles/github_runner_cluster/files/host_agent/agent.py) records on its own host's Node: that it is replacing the node's container, or failed to (`applying:<digest>` or `failed:<digest>`), and when it last brought a voter back.
+def agent_restart_annotation: "github-runner.exadev.com/host-agent-restart";
+def agent_restarted_annotation: "github-runner.exadev.com/host-agent-restarted";
+
 # The tail the controller judges a host by, as a whole percentile.
 def tail_percentile: 99;
 
