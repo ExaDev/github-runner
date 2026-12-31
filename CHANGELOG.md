@@ -1,3 +1,13 @@
+## [4.29.0](https://github.com/ExaDev/github-runner/compare/v4.28.0...v4.29.0) (2026-12-31)
+
+### Features
+
+* **host-agent:** refuse a move or resize, not the settings for one ([ede083b](https://github.com/ExaDev/github-runner/commit/ede083b8a9231df4a4d3b65ba5424a538b0e7967)), closes [ExaDev/github-runner#465](https://github.com/ExaDev/github-runner/issues/465)
+
+### Tests
+
+* **host-agent:** review the reads that find a move or resize ([638c4c6](https://github.com/ExaDev/github-runner/commit/638c4c66d5f4a2507fc1585042188a7ca9b17ef9)), closes [ExaDev/github-runner#465](https://github.com/ExaDev/github-runner/issues/465)
+
 ## [4.28.0](https://github.com/ExaDev/github-runner/compare/v4.27.0...v4.28.0) (2026-12-31)
 
 ### Features
