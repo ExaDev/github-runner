@@ -1,3 +1,10 @@
+## [3.39.3](https://github.com/ExaDev/github-runner/compare/v3.39.2...v3.39.3) (2026-12-31)
+
+### Bug Fixes
+
+* **cluster:** give the host agent the API addresses it can reach ([d735fa1](https://github.com/ExaDev/github-runner/commit/d735fa1eb7796ee1911d734993ac5b006ed12000)), closes [ExaDev/github-runner#403](https://github.com/ExaDev/github-runner/issues/403)
+* **tart-runner:** refuse a VM only for declared disk need ([a2ce06c](https://github.com/ExaDev/github-runner/commit/a2ce06c05198d1db8ec5530759c9617c9ca4b41d))
+
 ## [3.39.2](https://github.com/ExaDev/github-runner/compare/v3.39.1...v3.39.2) (2026-12-31)
 
 ### Bug Fixes
