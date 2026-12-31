@@ -87,7 +87,7 @@ A server's recreate takes an etcd member away, and with the role controller on, 
 
 The published state gives a host's inventory role, which a swap does not change. The agent reads the role file again while it holds the Lease and the lock, and refuses unless it agrees with the container that runs, with the Node's etcd label and with its `desired-role` label if it has one. A voter-eligible host with no role file, a server whose datastore is missing or holds k3s's tombstone, and an agent that still holds a server's datastore are refused too. The run that starts the container reads the role file once more and starts that role's service. The agent never writes the role file.
 
-Compose files and `.env` are written only once the node is cordoned and empty, in the same turn as the recreate, so that a swap does not start k3s from files no container has run with.
+Compose files and `.env` are written only once the node is cordoned and empty, right before the recreate, with the Lease and the lock held. If the images cannot be fetched, or the last look at the cluster refuses, the new files stay and the node is given back on its old container; the next run finds the recreate still to do. A swap in between would start the other service from the new files, which are the ones published for the host.
 
 ### Quorum conditions
 
