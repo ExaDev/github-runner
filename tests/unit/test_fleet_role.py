@@ -631,6 +631,21 @@ class GateTest(ControllerCase):
                 if expected == "none":
                     self.assertTrue(any("the cooldown lasts until" in reason for reason in status["decision"]["because"]))
 
+    def test_no_swap_is_decided_within_a_window_of_a_voter_s_restart_by_its_host_agent(self) -> None:
+        for since, expected in ((WINDOW_SECONDS - 60, "none"), (WINDOW_SECONDS + 60, "swap")):
+            for restarted in ("a", "b"):
+                with self.subTest(since=since, restarted=restarted):
+                    populate(self.cluster, healthy(a={"tcp": UNFIT_RTT_MS + 50}))
+                    [found] = [n for n in self.cluster.nodes if n["metadata"]["name"] == restarted]
+                    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - since))
+                    found["metadata"].setdefault("annotations", {})["github-runner.exadev.com/host-agent-restarted"] = at
+                    self.assertEqual(self.cluster.run("fleet-role.sh", **CONTROLLER_ENV).returncode, 0)
+                    status = self.cluster.status()
+                    self.assertEqual(status["decision"]["action"], expected, status["decision"])
+                    self.assertEqual(status["gates"], [], "a swap by command is not held back")
+                    if expected == "none":
+                        self.assertTrue(any(f"voter {restarted} was restarted by its host agent" in reason for reason in status["decision"]["because"]))
+
     def test_the_cooldown_outlasts_the_window_by_the_learner_stall_time(self) -> None:
         self.assertEqual(COOLDOWN_SECONDS - WINDOW_SECONDS, 300)
         self.assertGreater(COOLDOWN_SECONDS, WINDOW_SECONDS)
