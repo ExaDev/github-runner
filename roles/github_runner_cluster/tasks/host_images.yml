@@ -22,6 +22,9 @@
 - name: Read which role this host runs, from its role directory when it is eligible
   ansible.builtin.include_tasks: docker_role.yml
 
+- name: Take what the Compose files depend on from the host's .env
+  ansible.builtin.include_tasks: env_kept.yml
+
 - name: Fetch the images of the role's services that the host lacks
   # The k3s image is built rather than pulled, and only when it is missing, as `docker compose up` does; the running container is made from it.
   ansible.builtin.command:

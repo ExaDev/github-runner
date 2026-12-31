@@ -1,0 +1,29 @@
+---
+# What only a run of site.yml measures on a Docker host, kept from the .env that run wrote, for every part the host agent runs that works out the Compose files (tasks/host_part.yml, host_images.yml, host_restart.yml): the list depends on the node's labels, which name the link's medium, and on the kubelet settings a Colima node's storage bound gives. Registers github_runner_cluster_env_present, without content on a host that has no .env.
+
+- name: Read the .env the last run of the role wrote
+  ansible.builtin.slurp:
+    src: "{{ github_runner_cluster_dir }}/.env"
+  register: github_runner_cluster_env_present
+  failed_when: false
+  # It holds the join token and the mesh key.
+  no_log: true
+
+- name: Keep the link's medium the last run read
+  ansible.builtin.set_fact:
+    github_runner_cluster_link: >-
+      {{ (github_runner_cluster_env_present.content | default('') | b64decode)
+         | regex_findall('(?m)^K3S_NODE_LABELS=.*' ~ (github_runner_cluster_link_label | regex_escape) ~ '=([a-z]+)') | first | default('unknown') }}
+
+- name: Keep the storage bound the last run derived for this node
+  ansible.builtin.set_fact:
+    github_runner_cluster_colima_storage:
+      # None where the host backs the whole disk, which can still leave the kubelet an image age.
+      ceiling_gib: "{{ (github_runner_cluster_env_present.content | b64decode) | regex_findall('(?m)^K3S_STORAGE_CEILING_GIB=([0-9]+)$') | first | default(none) }}"
+      kubelet_env: >-
+        {{ dict((github_runner_cluster_env_present.content | b64decode)
+                | regex_findall('(?m)^(K3S_IMAGE_GC_HIGH_PERCENT|K3S_IMAGE_GC_LOW_PERCENT|K3S_EVICTION_AVAILABLE|K3S_IMAGE_MAXIMUM_GC_AGE)=(.*)$')) }}
+  when:
+    - github_runner_cluster_env_present.content is defined
+    - not github_runner_cluster_kubelet_settings_set | bool
+    - (github_runner_cluster_env_present.content | b64decode) is search('(?m)^K3S_(STORAGE_CEILING_GIB|IMAGE_MAXIMUM_GC_AGE)=')
