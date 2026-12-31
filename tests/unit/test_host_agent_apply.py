@@ -268,7 +268,8 @@ assert importlib.util.find_spec("ansible") is None
 guard = agent._guard({"collections_path": sys.argv[2]})
 absent = {"rc": 1, "stderr": "Error from server (NotFound)"}
 assert guard.cluster_lease_claim(absent, "me", 0, 1, "n", "ns")["verb"] == "create"
-assert guard.cluster_lease_release(absent, "me")["verb"] == ""
+assert agent._guard({"collections_path": sys.argv[2]}).cluster_lease_release(absent, "me")["verb"] == ""
+assert agent._guard({"collections_path": sys.argv[2]}, "cluster_versions").cluster_k3s_version_change_blockers
 """
         done = subprocess.run([sys.executable, "-I", "-S", "-c", script, str(AGENT), str(ROOT / "playbooks" / "collections")], capture_output=True, text=True, check=False)
         self.assertEqual(done.returncode, 0, done.stderr)
