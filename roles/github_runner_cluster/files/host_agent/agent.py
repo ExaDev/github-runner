@@ -362,7 +362,8 @@ def _environment(configuration: Mapping[str, Any]) -> dict[str, str]:
         "USER": configuration["user"],
         "LOGNAME": configuration["user"],
         "PATH": configuration["path"],
-        "LANG": "en_US.UTF-8",
+        # Ansible refuses a locale the host has not generated. A Linux server need not have any language's, and C.UTF-8 is built into glibc.
+        "LANG": "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8",
         **configuration["docker_environment"],
     }
 
