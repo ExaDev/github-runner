@@ -1,3 +1,9 @@
+## [4.29.2](https://github.com/ExaDev/github-runner/compare/v4.29.1...v4.29.2) (2026-12-31)
+
+### Bug Fixes
+
+* **cluster:** give a host the Kubernetes client before it labels its node ([a8755d6](https://github.com/ExaDev/github-runner/commit/a8755d6b50ace63a568e8391ab00c3bfe298ca58))
+
 ## [4.29.1](https://github.com/ExaDev/github-runner/compare/v4.29.0...v4.29.1) (2026-12-31)
 
 ### Bug Fixes
