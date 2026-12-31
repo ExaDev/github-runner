@@ -129,7 +129,7 @@ class MidJobRestartTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('$nrconf{restart} = "l";', written.read_text())
 
-    def run_with(self, probes: list[int]) -> tuple[bool, int]:
+    def run_with(self, probes: list[int | BaseException]) -> tuple[bool, int]:
         """Run a runner whose exec never returns by itself, with the guest answering the given pgrep exit statuses; report whether it was killed and how many probes it took."""
         tart = supervisor.Tart("tart", [])
         process = mock.Mock(stdin=mock.Mock(), returncode=1)
@@ -139,17 +139,23 @@ class MidJobRestartTest(unittest.TestCase):
 
         def probe(*args: str, check: bool = True, timeout: float | None = None) -> mock.Mock:
             used.append(next(answers))
+            if isinstance(used[-1], BaseException):
+                raise used[-1]
             return mock.Mock(returncode=used[-1])
 
         with mock.patch.object(supervisor.subprocess, "Popen", return_value=process), mock.patch.object(tart, "_run", side_effect=probe):
             try:
-                tart.run_runner("vm", "/runner", "/bin", "jit", 3600, lambda: False)
+                tart.run_runner("vm", "/runner", "/bin", "jit", 3600, lambda _: supervisor.Retirement.KEPT)
             except StopIteration:
                 pass
         return process.kill.called, len(used)
 
     def test_an_exec_that_outlives_its_runner_is_ended(self) -> None:
         self.assertEqual(self.run_with([0, 1, 1, 1]), (True, 4))
+
+    def test_a_guest_probe_that_hangs_does_not_end_it(self) -> None:
+        hung = supervisor.subprocess.TimeoutExpired("tart", 60)
+        self.assertEqual(self.run_with([1, hung, 1, hung, 0]), (False, 5))
 
     def test_an_unreachable_guest_agent_or_a_live_runner_does_not_end_it(self) -> None:
         self.assertEqual(self.run_with([1, 1, 0, 1, 1, 14, 1, 1, 0]), (False, 9))

@@ -82,6 +82,8 @@ A launchd agent in the connecting user's login session, one per instance, starts
 
 While the runner waits for a job, a declared disk need (`min_free_disk_gib`, see Settings) is checked again, just before the runner starts and then about once a minute. When the Tart storage volume no longer covers it together with the other running VMs' declarations, the supervisor removes the registration through GitHub's API and, only if that succeeds, stops and deletes the VM; the slot then waits the retry interval. GitHub refuses to remove a runner that has a job, so a running job is left to finish.
 
+`job_timeout_seconds` bounds a job rather than the wait for one. A runner still waiting when it runs out is removed the same way and replaced. One GitHub will not remove has a job, which gets one further `job_timeout_seconds` from then before its VM is ended.
+
 The supervisor only ever stops or deletes a VM, or deregisters a runner, whose name is its prefix plus 32 hexadecimal digits, and the prefix defaults to one that carries the host's inventory name so that supervisors on different hosts never touch each other's runners. A VM it could not delete keeps holding its slot, so a stuck VM can never let the host exceed its slot count. At start it deletes every such VM and offline registration a previous run left behind, and a reaper retries deletions every `github_runner_macos_tart_runner_reap_interval_seconds`. It records each prefix it has used in `vm-prefixes.json` beside its settings until no VM carries it, so after a prefix change the VMs left under the earlier one are still removed. A VM stranded before this record existed is not known to it.
 
 ## Settings
