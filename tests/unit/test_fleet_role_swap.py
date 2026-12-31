@@ -313,6 +313,15 @@ class StartTest(SwapCase):
                 self.assertIn(message, completed.stderr)
         self.assertEqual(self.command("swap", OUT).returncode, 2)
 
+    def test_a_manual_request_is_refused_for_a_candidate_whose_host_agent_is_at_work_or_failed(self) -> None:
+        for state in ("applying", "failed"):
+            with self.subTest(state):
+                self.edit(IN, annotations={"github-runner.exadev.com/host-agent-restart": f"{state}:abc"})
+                completed = self.command("swap", OUT, IN)
+                self.assertEqual(completed.returncode, 1, completed.stderr)
+                self.assertIn(f"{IN}'s host agent is replacing its container, or failed to ({state})", completed.stderr)
+                self.assertIsNone(self.request_data())
+
     def test_a_manual_request_is_refused_with_each_reason_while_a_voter_is_paused(self) -> None:
         self.hosts = healthy(b={"stale_by": 10 * SAMPLE_SECONDS})
         completed = self.command("swap", OUT, IN)
