@@ -1,3 +1,9 @@
+## [4.26.4](https://github.com/ExaDev/github-runner/compare/v4.26.3...v4.26.4) (2026-12-31)
+
+### Bug Fixes
+
+* **tart-runner:** refuse a VM only for declared disk need ([1829d5e](https://github.com/ExaDev/github-runner/commit/1829d5e14bfb23c8fc8cd4ff6725a078a8063ea8))
+
 ## [4.26.3](https://github.com/ExaDev/github-runner/compare/v4.26.2...v4.26.3) (2026-12-30)
 
 ### Documentation
