@@ -1,3 +1,9 @@
+## [4.26.7](https://github.com/ExaDev/github-runner/compare/v4.26.6...v4.26.7) (2026-12-31)
+
+### Performance Improvements
+
+* **arc:** stop deep-copying Ansible's lazy containers when rendering scale sets ([1f271c7](https://github.com/ExaDev/github-runner/commit/1f271c721445f789f244e8d44b2eaebb0d678c49)), closes [ExaDev/github-runner#434](https://github.com/ExaDev/github-runner/issues/434)
+
 ## [4.26.6](https://github.com/ExaDev/github-runner/compare/v4.26.5...v4.26.6) (2026-12-31)
 
 ### Bug Fixes
