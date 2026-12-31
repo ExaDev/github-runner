@@ -46,6 +46,8 @@ jobs:
       matrix:
         # The hosted scenario also runs on Compose 2.39.0, the first release after the range the cluster role refuses (docker/compose#13047), so its rerun check proves that release keeps every node running. compose_faulty runs on 2.38.2, the last release in that range, and checks the role refuses it.
         include:
+          - {scenario: host_agent, compose: v5.5.1}
+          - {scenario: host_agent_swap, compose: v5.5.1}
           - {scenario: existing, compose: v5.5.1}
           - {scenario: hosted, compose: v5.5.1}
           - {scenario: in_cluster, compose: v5.5.1}
@@ -59,8 +61,6 @@ jobs:
           - {scenario: role_swap_paused, compose: v5.5.1}
           - {scenario: role_swap_blocked_peer, compose: v5.5.1}
           - {scenario: role_swap_refused, compose: v5.5.1}
-          - {scenario: host_agent, compose: v5.5.1}
-          - {scenario: host_agent_swap, compose: v5.5.1}
           - {scenario: hosted, compose: v2.39.0}
           - {scenario: compose_faulty, compose: v2.38.2}
           - {scenario: in_cluster, compose: v5.5.1, pin: true}
