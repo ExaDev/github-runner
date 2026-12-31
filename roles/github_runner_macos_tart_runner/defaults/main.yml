@@ -43,7 +43,7 @@ github_runner_macos_tart_runner_template_commands: []
 github_runner_macos_tart_runner_guest_path: "{{ '/usr/local/sbin:/usr/local/bin' if github_runner_macos_tart_runner_guest_os == 'linux' else '/opt/homebrew/bin:/opt/homebrew/sbin' }}"
 github_runner_macos_tart_runner_runner_version: "2.338.2"
 github_runner_macos_tart_runner_runner_sha256: "{{ '670adb2f268fe21dcbb58b3db0e0aa9d5b3bddfe2c651481336e561ff86de945' if github_runner_macos_tart_runner_guest_os == 'linux' else '25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388' }}"
-# GitHub's default maximum job time is 360 minutes; a VM whose runner outlives this is killed and deleted.
+# GitHub's default maximum job time is 360 minutes; a runner still idle after this long is replaced, and one with a job by then is given this long again before its VM is killed and deleted.
 github_runner_macos_tart_runner_job_timeout_seconds: 21600
 github_runner_macos_tart_runner_ready_attempts: 60
 github_runner_macos_tart_runner_ready_interval_seconds: 2
