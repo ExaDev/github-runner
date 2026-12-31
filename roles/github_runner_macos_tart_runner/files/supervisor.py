@@ -37,7 +37,6 @@ import urllib.error
 import urllib.request
 import uuid
 from dataclasses import dataclass
-from http.client import HTTPException
 from pathlib import Path
 from typing import Callable, Iterator, TextIO
 
@@ -253,8 +252,8 @@ class Tart:
     def _wait_for_runner(self, name: str, process: subprocess.Popen[str], timeout: int, retire: Callable[[bool], Retirement]) -> bool:
         """Wait for the exec to return, and kill it once the guest repeatedly reports no runner (a restarted guest agent leaves the exec open with nothing behind it) or retire answers WITHDRAWN, which is the only case that returns True. Raise TimeoutExpired as run_runner describes."""
         missing = 0
-        ticks = math.ceil(timeout / RUNNER_PROBE_SECONDS)
-        remaining = ticks
+        # Read from the clock, not counted in probes: a probe of a hung guest takes time too.
+        deadline = time.monotonic() + timeout
         engaged = False
         while True:
             try:
@@ -263,8 +262,7 @@ class Tart:
             except subprocess.TimeoutExpired:
                 pass
             # Asked before the guest is probed, so a guest that has stopped answering cannot delay it.
-            remaining -= 1
-            expired = remaining <= 0
+            expired = time.monotonic() >= deadline
             if not engaged:
                 verdict = retire(expired)
                 if verdict is Retirement.WITHDRAWN:
@@ -273,7 +271,7 @@ class Tart:
                     return True
                 if verdict is Retirement.ENGAGED:
                     # The job began no later than now, so a whole timeout from here never cuts it short.
-                    engaged, remaining = True, ticks
+                    engaged, deadline = True, time.monotonic() + timeout
             elif expired:
                 raise subprocess.TimeoutExpired(process.args, timeout)
             # Exit status 1 is pgrep finding nothing; any other failure means the guest was not asked.
@@ -459,7 +457,7 @@ class Supervisor:
         try:
             if expired:
                 if not self.github.withdraw_runner(runner_id):
-                    return Retirement.ENGAGED
+                    return self._engaged(name)
                 LOG.info("withdrew %s, still waiting for a job after %d seconds", name, self.settings.job_timeout_seconds)
                 return Retirement.WITHDRAWN
             # The claim is dropped under the same lock as the check, so two idle runners short of room for one do not both withdraw.
@@ -467,13 +465,17 @@ class Supervisor:
                 if self._has_disk_room(claims, name, f"{name} no longer has room"):
                     return Retirement.KEPT
                 if not self.github.withdraw_runner(runner_id):
-                    return Retirement.ENGAGED
+                    return self._engaged(name)
                 self._drop_claim(name)
-        except (OSError, ValueError, HTTPException):
+        except Exception:  # noqa: BLE001 - anything escaping here ends the VM, and minting a token or asking GitHub can fail in many ways
             LOG.exception("could not retire %s; leaving its runner", name)
             return Retirement.KEPT
         LOG.info("withdrew the idle runner %s", name)
         return Retirement.WITHDRAWN
+
+    def _engaged(self, name: str) -> Retirement:
+        LOG.info("GitHub would not remove the runner of %s: it has a job or is already gone, so it is left to finish", name)
+        return Retirement.ENGAGED
 
     def _has_host_headroom(self) -> bool:
         """Check short-term host load before starting a job."""
@@ -596,7 +598,7 @@ class Supervisor:
             if runner_id is not None:
                 try:
                     self.github.remove_runner(runner_id)
-                except urllib.error.URLError:
+                except Exception:  # noqa: BLE001 - the VM must still be stopped and its slot released
                     LOG.exception("could not remove the registration for %s", name)
             self.tart.stop(name)
             if vm is not None:
