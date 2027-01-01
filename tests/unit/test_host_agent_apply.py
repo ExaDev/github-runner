@@ -352,7 +352,8 @@ class UnmovedTest(Evaluation):
         (self.work / "bin" / "docker").write_text(docker)
         document = state(github_runner_cluster_runtime_path=self.configuration["path"], **variables)
         # What the tasks before this part work out on the host. The agent takes no such name from the published state, so they are added to what it gives the play.
-        facts = {name: value for name, value in variables.items() if name.startswith("github_runner_cluster_docker_cli_")}
+        settings = json.loads((ROOT / agent.SETTINGS_FILE).read_text())
+        facts = {name: value for name, value in variables.items() if name not in settings["published"] and name not in settings["installed"]}
         given = agent.extra_variables
         with mock.patch.object(agent, "extra_variables", lambda *arguments, **options: {**given(*arguments, **options), **facts}):
             records, returncode = agent.run_play(document, installed_for(document, self.configuration), check=True, part=part, extra_environment={"DOCKER_LOG": str(self.log)})
