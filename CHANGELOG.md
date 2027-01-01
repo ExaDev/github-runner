@@ -1,3 +1,13 @@
+## [3.40.4](https://github.com/ExaDev/github-runner/compare/v3.40.3...v3.40.4) (2027-01-01)
+
+### Bug Fixes
+
+* **cluster:** bound every read of a Docker daemon's containers ([a4d28d1](https://github.com/ExaDev/github-runner/commit/a4d28d16e6e563dd59ee6afe8dfbbbc6a8c2fd2d))
+
+### Tests
+
+* **cluster:** give the network plays the Docker read timeout ([a016ca0](https://github.com/ExaDev/github-runner/commit/a016ca010c2aab17de03fbbc5db706c31cc56fa9))
+
 ## [3.40.3](https://github.com/ExaDev/github-runner/compare/v3.40.2...v3.40.3) (2026-12-31)
 
 ### Bug Fixes
