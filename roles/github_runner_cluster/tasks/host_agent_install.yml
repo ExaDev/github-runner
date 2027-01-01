@@ -244,6 +244,9 @@
           apply: "{{ github_runner_cluster_host_agent_apply | bool }}"
           restart: "{{ github_runner_cluster_host_agent_restart | bool }}"
           update: "{{ github_runner_cluster_host_agent_update | bool }}"
+          # What the agent holds the published state to, so that it cannot choose what root downloads or runs.
+          installed_variables: >-
+            {{ hostvars | exadev.github_runner.cluster_installed_variables(inventory_hostname, lookup('ansible.builtin.file', 'host_agent_settings.json') | from_json) }}
           project_dir: "{{ github_runner_cluster_dir }}"
           runner_wait_seconds: "{{ github_runner_cluster_native_runner_wait_timeout | int }}"
           ready_seconds: "{{ github_runner_cluster_server_ready_timeout | int }}"

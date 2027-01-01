@@ -35,7 +35,7 @@ import types
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -65,7 +65,25 @@ UPDATE_SETTING = "github_runner_cluster_host_agent_update"
 RELEASE_URL = "https://github.com/ExaDev/github-runner/releases/download/v{version}/exadev-github_runner-{version}.tar.gz"
 RELEASE_VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
 # Raised when a release's agent needs something of configuration.json that an older install did not write, so that such a release waits for site.yml.
-CONFIGURATION_PROTOCOL = 1
+CONFIGURATION_PROTOCOL = 2
+# Which settings the role's per-host part takes from the published state, and which stay as the run of site.yml that installed the agent was given them, as a path inside the collection.
+SETTINGS_FILE = "roles/github_runner_cluster/files/host_agent_settings.json"
+# What a published setting of each shape may be, the whole of it: enough for what it is, and nothing that could name another thing to download or run, or end the line or string a file holds it in.
+SETTING_SHAPES = {
+    "boolean": re.compile(r"(?i:true|false|yes|no|on|off|1|0)"),
+    "number": re.compile(r"[0-9]+(\.[0-9]+)?"),
+    "quantity": re.compile(r"[0-9]+(\.[0-9]+)?([A-Za-z]{1,2}|%)?"),
+    "k3s_version": re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?[-+]k3s[0-9]+"),
+    "tailscale_version": re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+"),
+    "address": re.compile(r"[0-9A-Fa-f:.]+"),
+    "node_name": re.compile(r"[a-z0-9]([-a-z0-9.]*[a-z0-9])?"),
+    "network_mode": re.compile(r"bridge|host"),
+    "step_up": re.compile(r"automatic|manual"),
+    "taints": re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*(=[A-Za-z0-9._-]*)?:(NoSchedule|PreferNoSchedule|NoExecute)"),
+}
+# The rest of the state is names, addresses and URLs, which the role writes into files that Compose, a shell or systemd reads.
+PLAIN_TEXT = re.compile(r"[A-Za-z0-9 _.,:/@+%~=\[\]-]*")
+CONTROL_CHARACTER = re.compile(r"[\x00-\x1f\x7f]")
 # Far above what the collection's archive holds; a bound on what root will read into memory and write.
 MAX_RELEASE_BYTES = 50 * 1024 * 1024
 # The task files whose changes an apply makes: files a node's container reads when it is next started or recreated, so writing them restarts nothing.
@@ -384,6 +402,48 @@ def read_state(configuration: Mapping[str, Any], credential: Mapping[str, str], 
             raise AgentError("the published state is for another host")
         return document, {key: base64.b64decode(data[key]).decode() for key in ENV_SECRETS if key in data}
     raise AgentError(f"no API answered for this host's Secret ({'; '.join(failures)})")
+
+
+def _shaped(value: Any, shape: str) -> bool:
+    """Whether value is one a published setting of shape may have; an empty string leaves the setting unset."""
+    if shape == "taints":
+        return isinstance(value, list) and all(isinstance(item, str) and SETTING_SHAPES[shape].fullmatch(item) for item in value)
+    return value == "" or (isinstance(value, (str, int, float)) and SETTING_SHAPES[shape].fullmatch(str(value)) is not None)
+
+
+def _texts(value: Any) -> Iterator[str]:
+    """Every string in value, keys included."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for key, item in value.items():
+            yield key
+            yield from _texts(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _texts(item)
+
+
+def accept_settings(document: Mapping[str, Any], configuration: Mapping[str, Any], secrets: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """Return document with only the variables the role may be run with, so that whoever can write the published state cannot choose what root downloads or runs here.
+
+    A setting SETTINGS_FILE calls published is taken when it has its shape. Any other value of it, and every setting the file calls installed (a download address, a checksum, an image, a path, a unit or a container), is taken only as the run of site.yml that installed the agent was given it. A variable the file does not name is left out: the role's per-host part reads none, and it could be one of Ansible's own or a fact the role works out.
+
+    :raises AgentError: naming the settings, never a value, when one differs from the install's or the state holds text that has no place in it.
+    """
+    settings = json.loads((Path(configuration["collections_path"]) / "ansible_collections" / "exadev" / "github_runner" / SETTINGS_FILE).read_text())
+    published, installed = document["variables"], configuration["installed_variables"]
+    missing = object()
+    refused = [name for name in settings["installed"] if published.get(name, missing) != installed.get(name, missing)]
+    refused += [name for name, shape in settings["published"].items() if name in published and not _shaped(published[name], shape) and published[name] != installed.get(name, missing)]
+    if refused:
+        raise AgentError(f"only a run of site.yml on this host changes these settings, which the published state has otherwise: {', '.join(sorted(refused))}")
+    if not all(PLAIN_TEXT.fullmatch(text) for text in _texts({key: value for key, value in document.items() if key != "variables"})):
+        raise AgentError("the published state holds characters no name, address or URL in it has")
+    unreadable = [key for key, value in (secrets or {}).items() if CONTROL_CHARACTER.search(value)]
+    if unreadable:
+        raise AgentError(f"the published state holds more than one line in {', '.join(unreadable)}")
+    return {**document, "variables": {name: value for name, value in published.items() if name in settings["published"] or name in settings["installed"]}}
 
 
 def _unsafe(value: Any) -> Any:
@@ -1458,6 +1518,7 @@ def run_once(configuration: Mapping[str, Any], directory: Path, owner: int = 0) 
             update(configuration, str(document["collection_version"]), directory)
             # Run the release's own agent from the start; its configuration now names that release, so this happens once.
             os.execv(sys.executable, [sys.executable, "-I", str(directory / "agent.py")])
+        document = accept_settings(document, configuration, env_secrets)
         report, records = check(document, configuration, secrets=env_secrets)
         if apply_enabled(configuration, document):
             native = document["node"]["native"]

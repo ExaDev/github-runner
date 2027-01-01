@@ -43,6 +43,12 @@ def _variables(name: str, hostvars: Mapping[str, Any], errors: list[str]) -> dic
     return found
 
 
+def cluster_installed_variables(hostvars: Mapping[str, Any], name: str, settings: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the settings the host agent of host name is installed with, which it holds the published state to (files/host_agent/agent.py's accept_settings): those settings (files/host_agent_settings.json) names that the host's inventory sets. None of them is a secret."""
+    host = hostvars[name]
+    return {key: json.loads(json.dumps(host[key])) for key in sorted([*settings["published"], *settings["installed"]]) if key in host}
+
+
 def _kubeconfig(server: str, actuator: Mapping[str, str]) -> str:
     """Return the role actuator's kubeconfig, from its token Secret's base64 data."""
     name = actuator["name"]
@@ -187,4 +193,4 @@ class FilterModule:
 
     def filters(self) -> dict[str, Any]:
         """Return the filters this plugin provides."""
-        return {"cluster_desired_state": cluster_desired_state, "cluster_state_topology": cluster_state_topology, "cluster_state_candidates": cluster_state_candidates, "cluster_apply_accounts": cluster_apply_accounts}
+        return {"cluster_desired_state": cluster_desired_state, "cluster_installed_variables": cluster_installed_variables, "cluster_state_topology": cluster_state_topology, "cluster_state_candidates": cluster_state_candidates, "cluster_apply_accounts": cluster_apply_accounts}
