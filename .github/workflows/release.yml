@@ -4,6 +4,8 @@ name: Release
 #
 # The release commit and tag are pushed over SSH with a write-enabled deploy key (secret RELEASE_DEPLOY_KEY): actions/checkout loads it for every later git command, and .releaserc.json's repositoryUrl is the SSH remote, so @semantic-release/git pushes with it. A deploy key is scoped to this one repository and can be listed as a ruleset bypass actor. It can't call the GitHub API, so the semantic-release process uses the ordinary secrets.GITHUB_TOKEN for creating the Release and uploading the collection tarball, which need no bypass.
 #
+# The collection tarball is signed before anything is published, with an SSH key (secret RELEASE_SIGNING_KEY) whose public half is committed in roles/github_runner_cluster/files/release_signers, so that a host agent can refuse a tarball this workflow did not build. The key is a secret of the `release` environment, which only main may deploy to, so that a workflow on another branch cannot read it. Without it, or with one that is not in that file, the release fails before its commit and tag are pushed (docs/releases.md).
+#
 # The release commit message carries [skip ci]: the image build happens in this same job/run immediately after semantic-release publishes, using the exact version it just decided, so there is nothing useful for a second, separately-triggered run of this workflow (or of ci.yml) to do against that commit - ci.yml's own lint jobs already ran against every commit before it reached main, and re-running them again against a commit that only changed a version stamp and a changelog is pure cost.
 
 on:
@@ -20,6 +22,7 @@ permissions:
 jobs:
   release:
     name: Release
+    environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -47,6 +50,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GALAXY_API_KEY: ${{ secrets.GALAXY_API_KEY }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: npx semantic-release
       - name: Read post-release version
         id: after
