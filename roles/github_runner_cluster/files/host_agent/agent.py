@@ -81,8 +81,10 @@ SETTING_SHAPES = {
     "step_up": re.compile(r"automatic|manual"),
     "taints": re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*(=[A-Za-z0-9._-]*)?:(NoSchedule|PreferNoSchedule|NoExecute)"),
 }
-# The rest of the state is names, addresses and URLs, which the role writes into files that Compose, a shell or systemd reads.
+# The rest of the state is node names, addresses and URLs, which the role writes into files that Compose, a shell or systemd reads.
 PLAIN_TEXT = re.compile(r"[A-Za-z0-9 _.,:/@+%~=\[\]-]*")
+# What this agent and the role's per-host part read of another member. How the controller reaches it (its Docker context, its paths) is no concern of this host's.
+PEER_FIELDS = ("host", "node_name", "address", "role", "eligible", "native", "etcd_lan_address")
 CONTROL_CHARACTER = re.compile(r"[\x00-\x1f\x7f]")
 # Far above what the collection's archive holds; a bound on what root will read into memory and write.
 MAX_RELEASE_BYTES = 50 * 1024 * 1024
@@ -424,8 +426,17 @@ def _texts(value: Any) -> Iterator[str]:
             yield from _texts(item)
 
 
+def _written(document: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the parts of document, other than its variables, whose text the role may write into a file. Inventory names are left out: a member may have any, and the role only looks members up by them."""
+    cluster = dict(document["cluster"])
+    cluster.pop("bootstrap", None)
+    if "headscale" in cluster:
+        cluster["headscale"] = cluster["headscale"]["url"]
+    return {**{key: value for key, value in document.items() if key not in ("variables", "host")}, "cluster": cluster, "peers": [{key: value for key, value in peer.items() if key != "host"} for peer in document["peers"]]}
+
+
 def accept_settings(document: Mapping[str, Any], configuration: Mapping[str, Any], secrets: Mapping[str, str] | None = None) -> dict[str, Any]:
-    """Return document with only the variables the role may be run with, so that whoever can write the published state cannot choose what root downloads or runs here.
+    """Return document with only the variables the role may be run with, and only what it reads of other members, so that whoever can write the published state cannot choose what root downloads or runs here.
 
     A setting SETTINGS_FILE calls published is taken when it has its shape. Any other value of it, and every setting the file calls installed (a download address, a checksum, an image, a path, a unit or a container), is taken only as the run of site.yml that installed the agent was given it. A variable the file does not name is left out: the role's per-host part reads none, and it could be one of Ansible's own or a fact the role works out.
 
@@ -438,7 +449,8 @@ def accept_settings(document: Mapping[str, Any], configuration: Mapping[str, Any
     refused += [name for name, shape in settings["published"].items() if name in published and not _shaped(published[name], shape) and published[name] != installed.get(name, missing)]
     if refused:
         raise AgentError(f"only a run of site.yml on this host changes these settings, which the published state has otherwise: {', '.join(sorted(refused))}")
-    if not all(PLAIN_TEXT.fullmatch(text) for text in _texts({key: value for key, value in document.items() if key != "variables"})):
+    document = {**document, "peers": [{key: peer[key] for key in PEER_FIELDS if key in peer} for peer in document["peers"]]}
+    if not all(PLAIN_TEXT.fullmatch(text) for text in _texts(_written(document))):
         raise AgentError("the published state holds characters no name, address or URL in it has")
     unreadable = [key for key, value in (secrets or {}).items() if CONTROL_CHARACTER.search(value)]
     if unreadable:
