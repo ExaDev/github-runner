@@ -21,14 +21,19 @@ BYPASS = [{"actor_id": None, "actor_type": "DeployKey", "bypass_mode": "always"}
 STUB = textwrap.dedent(
     '''\
     #!/usr/bin/env python3
-    import json, os, subprocess, sys
+    import fcntl, json, os, subprocess, sys
     path = os.environ["GH_STATE"]
-    state = json.load(open(path))
     args = sys.argv[1:]
+    # The script pipes one gh into another, and both keep the one file. What is sent is read before the lock is taken, since the sender needs the lock to finish.
+    sent = json.load(sys.stdin) if "--input" in args else {}
+    lock = open(path + ".lock", "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    state = json.load(open(path))
     def option(*names, default=None):
         return next((args[i + 1] for i, a in enumerate(args) if a in names), default)
     def done(value=None, status=0):
-        json.dump(state, open(path, "w"))
+        with open(path, "w") as file:
+            json.dump(state, file)
         if value is not None:
             text = json.dumps(value)
             jq = option("--jq", "-q")
@@ -45,7 +50,6 @@ STUB = textwrap.dedent(
     if name in state["fail"]:
         print("gh: refused", file=sys.stderr)
         done(status=1)
-    sent = json.load(sys.stdin) if "--input" in args else {}
     fields = dict(args[i + 1].split("=", 1) for i, a in enumerate(args) if a == "-f")
     def rules(branch):
         return [{**rule, "ruleset_id": r["id"]} for r in state["rulesets"] if r["enforcement"] == "active" and ({"main": "~DEFAULT_BRANCH"}.get(branch, "refs/heads/" + branch) in r["conditions"]["ref_name"]["include"]) for rule in r["rules"]]
