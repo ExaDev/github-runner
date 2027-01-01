@@ -2,11 +2,11 @@ name: Release
 
 # Runs semantic-release against every push to this branch, 3.x, the maintenance line of the 3 series: it releases 3.x versions only, for hosts that have not moved to the next major version, and never moves an image's `latest` tag, which is main's. Almost every conventional-commit type triggers at least a patch release (see .releaserc.json's commit-analyzer releaseRules), so in practice this fires on nearly every push, stamping the collection version into galaxy.yml and the arc role's heartbeat, autoscaler, pull-secret-renewer, node-recovery, role controller and reconciler image defaults, building the collection tarball, and, if a release was actually published, building and pushing every container image (runner, heartbeat, autoscaler, pull-secret-renewer, node-recovery, fleet-role, reconciler) tagged with the exact new version alongside a floating major tag on the same manifest.
 #
-# The collection archive is built, signed and published by three jobs, so that the signing key (secret RELEASE_SIGNING_KEY) is never on a runner that runs the build, npm packages or semantic-release's plugins: `build` works out the version and builds the archive, `sign` is handed that archive alone, and `release` runs semantic-release, which makes no commit, tag or release unless the archive carries a signature by a key in roles/github_runner_cluster/files/release_signers. Host agents check the same signature before they install a release.
+# The release is made by jobs that are kept apart by what they may hold, since npm packages, semantic-release's plugins among them, are code this repository does not control. `plan` runs semantic-release, in a dry run and with a token that can only read, and hands on a version and the release notes. `build` builds the collection archive. `sign` is handed that archive alone and holds the signing key (secret RELEASE_SIGNING_KEY). `publish` checks the signature against roles/github_runner_cluster/files/release_signers, as host agents do before they install a release, makes the release commit and tag, pushes them over SSH with a write-enabled deploy key (secret RELEASE_PUSH_KEY) and makes the GitHub Release. Nothing but git, gh and this repository's scripts runs in the two jobs that hold a key, and only the step that uses a key is given it. `announce` comments on what the release resolves.
 #
-# The release commit and tag are pushed over SSH with a write-enabled deploy key (secret RELEASE_PUSH_KEY): actions/checkout loads it for every later git command, and .releaserc.json's repositoryUrl is the SSH remote, so @semantic-release/git pushes with it. A deploy key is scoped to this one repository and can be listed as a ruleset bypass actor. It can't call the GitHub API, so the semantic-release process uses the ordinary secrets.GITHUB_TOKEN for creating the Release and uploading the collection tarball, which need no bypass.
+# A deploy key is scoped to this one repository and can be listed as a ruleset bypass actor, which the release commit needs. It can't call the GitHub API, so the release itself is made with the job's own token.
 #
-# Both keys are secrets of the `release` environment, whose branch policy names the release branches alone, and never of the repository: a repository secret can be read by a workflow on any branch, and the deploy key bypasses the release branches' rulesets, so either would let such a workflow have code released that nobody merged (docs/releases.md). The jobs that are handed an artifact unpack it outside the checkout and take the files they expect from it by name, since whoever controls the build could otherwise replace the code that runs beside a key.
+# Both keys are secrets of the `release` environment, whose branch policy names the release branches alone, and never of the repository: a repository secret can be read by a workflow on any branch, and the deploy key bypasses the release branches' rulesets, so either would let such a workflow have code released that nobody merged (docs/releases.md). The jobs that are handed an artifact unpack it outside the checkout and take the files they expect from it by name, since whoever controls an earlier job could otherwise replace the code that runs beside a key.
 #
 # The release commit message carries [skip ci]: the image build happens in this same job/run immediately after semantic-release publishes, using the exact version it just decided, so there is nothing useful for a second, separately-triggered run of this workflow (or of ci.yml) to do against that commit - ci.yml's own lint jobs already ran against every commit before it reached main, and re-running them again against a commit that only changed a version stamp and a changelog is pure cost.
 
@@ -22,52 +22,75 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: Build the archive
-    environment: release
+  plan:
+    name: Plan the release
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: write  # semantic-release refuses to work out a version, even in a dry run, without push access
+      contents: read
     outputs:
-      version: ${{ steps.archive.outputs.version }}
+      version: ${{ steps.plan.outputs.version }}
     steps:
-      - name: Require the release environment's push key
-        # Without one, actions/checkout and semantic-release would fall back to this job's own token.
-        env:
-          RELEASE_PUSH_KEY: ${{ secrets.RELEASE_PUSH_KEY }}
-        run: |
-          if [ -z "$RELEASE_PUSH_KEY" ]; then
-            echo "RELEASE_PUSH_KEY is not a secret of the release environment (docs/releases.md)" >&2
-            exit 1
-          fi
       - uses: actions/checkout@v7
         with:
           # semantic-release analyses the full commit history since the last release.
           fetch-depth: 0
-          ssh-key: ${{ secrets.RELEASE_PUSH_KEY }}
+          persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: npm
       - run: npm ci
-      - name: Build the archive of the release that is due
+      - name: Work out the release that is due
+        id: plan
+        run: node scripts/release/plan_release.mjs "${RUNNER_TEMP}/release-plan"
+      - uses: actions/upload-artifact@v7
+        if: steps.plan.outputs.version != ''
+        with:
+          name: release-plan
+          path: ${{ runner.temp }}/release-plan
+          if-no-files-found: error
+          overwrite: true
+
+  build:
+    name: Build the archive
+    needs: [plan]
+    if: needs.plan.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.archive.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-plan
+          path: ${{ runner.temp }}/release-plan
+      - name: Build the archive
+        # ansible-galaxy comes with the ansible-core the ubuntu-latest image already has.
         id: archive
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: node scripts/release/build_archive.mjs
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          python3 scripts/release/prepare_release.py "$VERSION" "${RUNNER_TEMP}/release-plan/notes.md"
+          ansible-galaxy collection build --force
+          sha256=$(sha256sum "exadev-github_runner-${VERSION}.tar.gz" | cut -d ' ' -f 1)
+          echo "sha256=${sha256}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
-        if: steps.archive.outputs.version != ''
         with:
           name: release-archive
-          path: exadev-github_runner-${{ steps.archive.outputs.version }}.tar.gz
+          path: exadev-github_runner-${{ needs.plan.outputs.version }}.tar.gz
           if-no-files-found: error
           overwrite: true
 
   sign:
     name: Sign the archive
-    needs: [build]
-    if: needs.build.outputs.version != ''
+    needs: [plan, build]
+    if: needs.plan.outputs.version != ''
     environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -85,49 +108,36 @@ jobs:
       - name: Sign the archive
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
-          VERSION: ${{ needs.build.outputs.version }}
-        run: python3 scripts/release/sign_release.py sign "${RUNNER_TEMP}/release-archive/exadev-github_runner-${VERSION}.tar.gz"
+          SHA256: ${{ needs.build.outputs.sha256 }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: python3 scripts/release/sign_release.py sign "${RUNNER_TEMP}/release-archive/exadev-github_runner-${VERSION}.tar.gz" "$SHA256"
       - uses: actions/upload-artifact@v7
         with:
           name: release-signature
-          path: ${{ runner.temp }}/release-archive/exadev-github_runner-${{ needs.build.outputs.version }}.tar.gz.sig
+          path: ${{ runner.temp }}/release-archive/exadev-github_runner-${{ needs.plan.outputs.version }}.tar.gz.sig
           if-no-files-found: error
           overwrite: true
 
-  release:
-    name: Release
-    needs: [build, sign]
-    if: needs.build.outputs.version != ''
+  publish:
+    name: Publish the release
+    needs: [plan, sign]
+    if: needs.plan.outputs.version != ''
     environment: release
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     permissions:
-      contents: write  # to push the release commit/tag and create the GitHub Release
-      issues: write  # to comment on released issues
-      pull-requests: write  # to comment on released pull requests
+      contents: write  # to create the GitHub Release
     outputs:
-      published: ${{ steps.before.outputs.version != steps.after.outputs.version }}
-      version: ${{ steps.after.outputs.version }}
+      published: ${{ steps.commit.outputs.published }}
+    # This job holds the key that can push past the release branches' rulesets, so nothing may run here but git, gh and this repository's scripts.
     steps:
-      - name: Require the release environment's push key
-        # Without one, actions/checkout and semantic-release would fall back to this job's own token.
-        env:
-          RELEASE_PUSH_KEY: ${{ secrets.RELEASE_PUSH_KEY }}
-        run: |
-          if [ -z "$RELEASE_PUSH_KEY" ]; then
-            echo "RELEASE_PUSH_KEY is not a secret of the release environment (docs/releases.md)" >&2
-            exit 1
-          fi
       - uses: actions/checkout@v7
         with:
-          # semantic-release analyses the full commit history since the last release.
-          fetch-depth: 0
-          ssh-key: ${{ secrets.RELEASE_PUSH_KEY }}
-      - uses: actions/setup-node@v7
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
         with:
-          node-version: '22'
-          cache: npm
-      - run: npm ci
+          name: release-plan
+          path: ${{ runner.temp }}/release-plan
       - uses: actions/download-artifact@v8
         with:
           name: release-archive
@@ -136,28 +146,79 @@ jobs:
         with:
           name: release-signature
           path: ${{ runner.temp }}/release-signature
-      - name: Take the archive and its signature
+      - name: Check the signature, and commit and tag the release
+        id: commit
         env:
-          VERSION: ${{ needs.build.outputs.version }}
-        run: |
-          archive="exadev-github_runner-${VERSION}.tar.gz"
-          cp "${RUNNER_TEMP}/release-archive/${archive}" "${RUNNER_TEMP}/release-signature/${archive}.sig" .
-      - name: Read pre-release version
-        id: before
-        run: echo "version=$(grep '^version:' galaxy.yml | awk '{print $2}')" >> "$GITHUB_OUTPUT"
-      - name: Release
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: scripts/release/publish_release.sh commit
+      - name: Push the release commit and tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_PUSH_KEY: ${{ secrets.RELEASE_PUSH_KEY }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: scripts/release/publish_release.sh push
+      - name: Make the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: scripts/release/publish_release.sh release
+
+  announce:
+    name: Announce the release
+    needs: [publish]
+    if: needs.publish.outputs.published == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write  # to comment on released issues
+      pull-requests: write  # to comment on released pull requests
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-plan
+          path: ${{ runner.temp }}/release-plan
+      - name: Comment on what the release resolves
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/release/announce_release.mjs "${RUNNER_TEMP}/release-plan/announcement.json"
+
+  galaxy:
+    name: Publish to Ansible Galaxy
+    needs: [plan, publish]
+    if: needs.publish.outputs.published == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-archive
+          path: ${{ runner.temp }}/release-archive
+      - name: Publish the collection
+        env:
           GALAXY_API_KEY: ${{ secrets.GALAXY_API_KEY }}
-        run: npx semantic-release
-      - name: Read post-release version
-        id: after
-        run: echo "version=$(grep '^version:' galaxy.yml | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          if [ -n "$GALAXY_API_KEY" ]; then
+            ansible-galaxy collection publish "${RUNNER_TEMP}/release-archive/exadev-github_runner-${VERSION}.tar.gz" --api-key "$GALAXY_API_KEY"
+          else
+            echo 'GALAXY_API_KEY is not set, skipping Ansible Galaxy publish.'
+          fi
 
   build-images:
     name: Build and push (${{ matrix.name }})
-    needs: [release]
-    if: needs.release.outputs.published == 'true'
+    needs: [plan, publish]
+    if: needs.publish.outputs.published == 'true'
     # GitHub-hosted, like the rest of this repository's CI, so a release never depends on the fleet it ships images for. QEMU builds the arm64 half of each multi-arch image.
     runs-on: ubuntu-latest
     permissions:
@@ -190,8 +251,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           # The tag this release just pushed, not the branch: an image carries the scripts the role runs from it, so it is built from exactly the commit whose stamped defaults name it, even if another commit has reached the branch since.
-          ref: v${{ needs.release.outputs.version }}
+          ref: v${{ needs.plan.outputs.version }}
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -204,10 +266,10 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ matrix.image }}
-          # value overrides the automatic ref-derived tag: this workflow triggers on a push to a branch, not a tag push, so there is no git tag for these patterns to derive from on their own. needs.release.outputs.version is the exact version semantic-release just published (no leading v), so it's prefixed here to satisfy each pattern's own parser.
+          # value overrides the automatic ref-derived tag: this workflow triggers on a push to a branch, not a tag push, so there is no git tag for these patterns to derive from on their own. needs.plan.outputs.version is the exact version semantic-release just published (no leading v), so it's prefixed here to satisfy each pattern's own parser.
           tags: |
-            type=semver,pattern={{version}},value=v${{ needs.release.outputs.version }}
-            type=semver,pattern={{major}},value=v${{ needs.release.outputs.version }}
+            type=semver,pattern={{version}},value=v${{ needs.plan.outputs.version }}
+            type=semver,pattern={{major}},value=v${{ needs.plan.outputs.version }}
           # The semver patterns add `latest` by themselves unless told not to.
           flavor: latest=false
       - uses: docker/build-push-action@v6
