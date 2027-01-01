@@ -618,7 +618,7 @@ github_runner_cluster_host_agent: false
 github_runner_cluster_host_agent_apply: false
 # With the apply setting, also let the agent recreate its node's container where a change needs it: under the fleet-regrade Lease, with the node cordoned and empty of runner pods, one host at a time (docs/host-agent.md). Set the same way, a YAML boolean.
 github_runner_cluster_host_agent_restart: false
-# Let the agent take up a newer release of the collection once the published state names it: it downloads that release from this repository's GitHub release and replaces its own copy of the role and itself, which it runs as root. Whoever can publish a release of ExaDev/github-runner can therefore run code as root on the host (docs/host-agent.md). Never an older release. Set in the same two places as the apply setting, a YAML boolean.
+# Let the agent take up a newer release of the collection once the published state names it: it downloads that release from this repository's GitHub release, verifies its signature against the keys in files/release_signers and replaces its own copy of the role and itself, which it runs as root. Whoever can have ExaDev/github-runner's release workflow sign a release can therefore run code as root on the host (docs/host-agent.md). Never an older release. Set in the same two places as the apply setting, a YAML boolean.
 github_runner_cluster_host_agent_update: false
 github_runner_cluster_host_agent_namespace: "{{ github_runner_arc_host_state_namespace | default('github-runner-hosts') }}"
 # Root's own directory, in no place Homebrew makes writable by another user, since the launchd or systemd unit runs what is in it as root.

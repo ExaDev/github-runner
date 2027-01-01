@@ -1,0 +1,1 @@
+# The public keys a release of this collection may be signed with, in ssh-keygen's allowed signers format. A host agent installs a newer release only if one of the keys here, in the release it already holds, signed it. docs/releases.md says how a key is made and replaced.

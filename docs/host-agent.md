@@ -117,22 +117,23 @@ A Docker host may not be on the mesh itself, since Tailscale runs in the node's 
 
 ## New releases
 
-The agent evaluates and applies only state composed by the release it holds. With `github_runner_cluster_host_agent_update: true` (a YAML boolean, off by default, set and published like the apply setting) it takes up a newer one itself: when the published state names a later version of the same major, it downloads `exadev-github_runner-<version>.tar.gz` from that version's GitHub release, unpacks it beside the current install, replaces its copy of the role, its callback, its configuration and itself, and starts again as the new agent.
+The agent evaluates and applies only state composed by the release it holds. With `github_runner_cluster_host_agent_update: true` (a YAML boolean, off by default, set and published like the apply setting) it takes up a newer one itself: when the published state names a later version of the same major, it downloads `exadev-github_runner-<version>.tar.gz` from that version's GitHub release, verifies its signature, unpacks it beside the current install, replaces its copy of the role, its callback, its configuration and itself, and starts again as the new agent.
 
 ### Who can publish code the host runs as root
 
-The new `agent.py` runs as root. So turning this on trusts whoever can publish a release of [ExaDev/github-runner](https://github.com/ExaDev/github-runner/releases): anyone who can write to that repository's releases, change its release workflow, or merge to the branch it releases from. That is the same repository an operator installs the collection from and runs as root with `site.yml`; what changes is that a host takes a new release up without an operator choosing to.
+The new `agent.py` runs as root. So turning this on trusts whoever can have a release of [ExaDev/github-runner](https://github.com/ExaDev/github-runner/releases) signed: anyone who can merge to the branch it releases from, which holds the release workflow too, administer the repository's `release` environment, or read the signing key. Write access to the releases alone is not enough, since a replaced tarball has no valid signature. This is the same repository an operator installs the collection from and runs as root with `site.yml`; what changes is that a host takes a new release up without an operator choosing to.
 
 The cluster, the fleet's repository and the reconciler cannot supply code. They only name a version, and the agent refuses one that is not newer than its own, so they cannot put back a release with a known fault either, or one of another major version.
 
 ### What the host verifies
 
 - The source is fixed in the installed agent: this repository's release, over HTTPS checked against the system's certificate authorities, never a URL from the cluster.
-- The archive's manifest must name the version asked for.
+- The archive must carry a signature (`<archive>.sig`) by a key in `roles/github_runner_cluster/files/release_signers` of the release the host holds, never of the download. The system's `/usr/bin/ssh-keygen` checks it (OpenSSH 8.1 or newer), itself changeable by root alone, before anything of the archive is read. A release with no signature, or another one, is refused.
+- The archive's manifest must name the version asked for, so a signed release cannot be served as another.
 - It may hold only regular files and directories inside itself, within a size bound.
 - The unpacked tree must be changeable by root alone, and its agent must start on this host's interpreter and read the configuration this install writes; otherwise the current install stays and the run reports why.
 
-It does not verify a signature or a build attestation: a release asset replaced by someone with write access to the repository is not told apart from the one the workflow built.
+The signature says the release workflow built the archive, not that what was merged is sound. How the key is made and replaced is in [docs/releases.md](releases.md#the-signing-key).
 
 The interpreter and `ansible-core` stay as `site.yml` installed them; a release that needs newer ones fails its check run and waits for `site.yml`, which also goes back to an older release.
 
