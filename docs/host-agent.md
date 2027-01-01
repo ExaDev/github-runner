@@ -121,9 +121,9 @@ The agent evaluates and applies only state composed by the release it holds. Wit
 
 ### Who can publish code the host runs as root
 
-The new `agent.py` runs as root. So turning this on trusts whoever can have a release of [ExaDev/github-runner](https://github.com/ExaDev/github-runner/releases) signed: anyone who can merge to the branch it releases from, which holds the release workflow too, administer the repository's `release` environment, or read the signing key. Write access to the releases alone is not enough, since a replaced tarball has no valid signature. This is the same repository an operator installs the collection from and runs as root with `site.yml`; what changes is that a host takes a new release up without an operator choosing to.
+The new `agent.py` runs as root. So turning this on trusts whoever can have a release of [ExaDev/github-runner](https://github.com/ExaDev/github-runner/releases) signed: anyone who can merge to a branch it releases from, which holds the release workflow too, administer the repository or its `release` environment, or read one of that environment's keys. Write access to the releases alone is not enough, since a replaced tarball has no valid signature. This is the same repository an operator installs the collection from and runs as root with `site.yml`; what changes is that a host takes a new release up without an operator choosing to.
 
-The cluster, the fleet's repository and the reconciler cannot supply code. They only name a version, and the agent refuses one that is not newer than its own, so they cannot put back a release with a known fault either, or one of another major version.
+The cluster, the fleet's repository and the reconciler cannot supply the code of an update. They only name its version, and the agent refuses one that is not newer than its own, so they cannot put back a release with a known fault either, or one of another major version.
 
 ### What the host verifies
 
@@ -133,7 +133,9 @@ The cluster, the fleet's repository and the reconciler cannot supply code. They 
 - It may hold only regular files and directories inside itself, within a size bound.
 - The unpacked tree must be changeable by root alone, and its agent must start on this host's interpreter and read the configuration this install writes; otherwise the current install stays and the run reports why.
 
-The signature says the release workflow built the archive, not that what was merged is sound. How the key is made and replaced is in [docs/releases.md](releases.md#the-signing-key).
+The signature covers the collection and nothing else: it says that the release workflow built the archive, not that what was merged is sound, and nothing about the settings in the published state, which the role is run with whether or not updates are on. A setting that chooses what the host downloads or runs is not made safe by it.
+
+How the keys are held and replaced, and the order in which to turn updates on, is in [docs/releases.md](releases.md#the-signing-key).
 
 The interpreter and `ansible-core` stay as `site.yml` installed them; a release that needs newer ones fails its check run and waits for `site.yml`, which also goes back to an older release.
 
