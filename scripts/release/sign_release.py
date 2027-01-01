@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Sign a release's collection tarball (`sign <tarball>`), leaving the signature beside it as <tarball>.sig, or check the one there (`verify <tarball>`).
+"""Sign a release's collection tarball (`sign <tarball> <sha256>`), leaving the signature beside it as <tarball>.sig, or check the one there (`verify <tarball>`).
 
-The release workflow signs in a job of its own, which is given the archive and nothing that built it, with the private key in the RELEASE_SIGNING_KEY environment variable, a secret of the repository's release environment (docs/releases.md). .releaserc.json's prepareCmd then verifies, which needs no key, before the release commit and tag are made. Both check with the host agent's own code against the signers file this release is built from, so a signature that hosts would refuse fails the release with nothing published.
+The release workflow signs in a job of its own, which is given the archive and nothing that built it, with the private key in the RELEASE_SIGNING_KEY environment variable, a secret of the repository's release environment (docs/releases.md). The SHA-256 is the one the build job reported of the archive it made. The publish job then verifies, which needs no key, before the release commit and tag are made. Both check with the host agent's own code against the signers file this release is built from, so a signature that hosts would refuse fails the release with nothing published.
 """
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import os
 import subprocess
@@ -53,14 +54,16 @@ def sign(agent: ModuleType, tarball: Path) -> bytes:
 
 
 def main() -> None:
-    if len(sys.argv) != 3 or sys.argv[1] not in ("sign", "verify"):
-        raise SystemExit(f"usage: {sys.argv[0]} sign|verify <tarball>")
+    if (sys.argv[1:2], len(sys.argv)) not in ((["sign"], 4), (["verify"], 3)):
+        raise SystemExit(f"usage: {sys.argv[0]} sign <tarball> <sha256> | verify <tarball>")
     agent, tarball = load_agent(), Path(sys.argv[2])
     signature_file = tarball.with_name(tarball.name + agent.SIGNATURE_SUFFIX)
     if sys.argv[1] == "sign":
         # The archive comes from the job that built it, so nothing else that job may have put beside it is accepted, a link in the signature's place included.
         if tarball.is_symlink() or not tarball.is_file() or [path.name for path in tarball.parent.iterdir()] != [tarball.name]:
             raise SystemExit(f"{tarball.parent} must hold {tarball.name} and nothing but that")
+        if hashlib.sha256(tarball.read_bytes()).hexdigest() != sys.argv[3]:
+            raise SystemExit(f"{tarball.name} is not the archive the build made")
         signature = sign(agent, tarball)
         verify(agent, tarball, signature)
         signature_file.write_bytes(signature)
