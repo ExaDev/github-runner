@@ -5,6 +5,7 @@
   connection: local
   gather_facts: false
   vars:
+    github_runner_cluster_docker_read_timeout: 120
     github_runner_cluster_docker_cli_environment: "{{ {'DOCKER_CONTEXT': github_runner_cluster_docker_context} if github_runner_cluster_docker_context | length > 0 else {} }}"
     github_runner_cluster_docker_role: server
     github_runner_cluster_effective_node_name: "{{ inventory_hostname }}"
