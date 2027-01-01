@@ -4,9 +4,9 @@ name: Release
 #
 # The collection archive is built, signed and published by three jobs, so that the signing key (secret RELEASE_SIGNING_KEY) is never on a runner that runs the build, npm packages or semantic-release's plugins: `build` works out the version and builds the archive, `sign` is handed that archive alone, and `release` runs semantic-release, which makes no commit, tag or release unless the archive carries a signature by a key in roles/github_runner_cluster/files/release_signers. Host agents check the same signature before they install a release.
 #
-# The release commit and tag are pushed over SSH with a write-enabled deploy key (secret RELEASE_DEPLOY_KEY): actions/checkout loads it for every later git command, and .releaserc.json's repositoryUrl is the SSH remote, so @semantic-release/git pushes with it. A deploy key is scoped to this one repository and can be listed as a ruleset bypass actor. It can't call the GitHub API, so the semantic-release process uses the ordinary secrets.GITHUB_TOKEN for creating the Release and uploading the collection tarball, which need no bypass.
+# The release commit and tag are pushed over SSH with a write-enabled deploy key (secret RELEASE_PUSH_KEY): actions/checkout loads it for every later git command, and .releaserc.json's repositoryUrl is the SSH remote, so @semantic-release/git pushes with it. A deploy key is scoped to this one repository and can be listed as a ruleset bypass actor. It can't call the GitHub API, so the semantic-release process uses the ordinary secrets.GITHUB_TOKEN for creating the Release and uploading the collection tarball, which need no bypass.
 #
-# Both keys are secrets of the `release` environment, whose branch policy names the release branches alone, and never of the repository: a repository secret can be read by a workflow on any branch, and the deploy key bypasses the release branches' rulesets, so either would let such a workflow have code released that nobody merged (docs/releases.md).
+# Both keys are secrets of the `release` environment, whose branch policy names the release branches alone, and never of the repository: a repository secret can be read by a workflow on any branch, and the deploy key bypasses the release branches' rulesets, so either would let such a workflow have code released that nobody merged (docs/releases.md). The jobs that are handed an artifact unpack it outside the checkout and take the files they expect from it by name, since whoever controls the build could otherwise replace the code that runs beside a key.
 #
 # The release commit message carries [skip ci]: the image build happens in this same job/run immediately after semantic-release publishes, using the exact version it just decided, so there is nothing useful for a second, separately-triggered run of this workflow (or of ci.yml) to do against that commit - ci.yml's own lint jobs already ran against every commit before it reached main, and re-running them again against a commit that only changed a version stamp and a changelog is pure cost.
 
@@ -32,11 +32,20 @@ jobs:
     outputs:
       version: ${{ steps.archive.outputs.version }}
     steps:
+      - name: Require the release environment's push key
+        # Without one, actions/checkout and semantic-release would fall back to this job's own token.
+        env:
+          RELEASE_PUSH_KEY: ${{ secrets.RELEASE_PUSH_KEY }}
+        run: |
+          if [ -z "$RELEASE_PUSH_KEY" ]; then
+            echo "RELEASE_PUSH_KEY is not a secret of the release environment (docs/releases.md)" >&2
+            exit 1
+          fi
       - uses: actions/checkout@v7
         with:
           # semantic-release analyses the full commit history since the last release.
           fetch-depth: 0
-          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+          ssh-key: ${{ secrets.RELEASE_PUSH_KEY }}
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
@@ -72,15 +81,16 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: release-archive
+          path: ${{ runner.temp }}/release-archive
       - name: Sign the archive
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           VERSION: ${{ needs.build.outputs.version }}
-        run: python3 scripts/release/sign_release.py sign "exadev-github_runner-${VERSION}.tar.gz"
+        run: python3 scripts/release/sign_release.py sign "${RUNNER_TEMP}/release-archive/exadev-github_runner-${VERSION}.tar.gz"
       - uses: actions/upload-artifact@v7
         with:
           name: release-signature
-          path: exadev-github_runner-${{ needs.build.outputs.version }}.tar.gz.sig
+          path: ${{ runner.temp }}/release-archive/exadev-github_runner-${{ needs.build.outputs.version }}.tar.gz.sig
           if-no-files-found: error
           overwrite: true
 
@@ -99,11 +109,20 @@ jobs:
       published: ${{ steps.before.outputs.version != steps.after.outputs.version }}
       version: ${{ steps.after.outputs.version }}
     steps:
+      - name: Require the release environment's push key
+        # Without one, actions/checkout and semantic-release would fall back to this job's own token.
+        env:
+          RELEASE_PUSH_KEY: ${{ secrets.RELEASE_PUSH_KEY }}
+        run: |
+          if [ -z "$RELEASE_PUSH_KEY" ]; then
+            echo "RELEASE_PUSH_KEY is not a secret of the release environment (docs/releases.md)" >&2
+            exit 1
+          fi
       - uses: actions/checkout@v7
         with:
           # semantic-release analyses the full commit history since the last release.
           fetch-depth: 0
-          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+          ssh-key: ${{ secrets.RELEASE_PUSH_KEY }}
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
@@ -112,9 +131,17 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: release-archive
+          path: ${{ runner.temp }}/release-archive
       - uses: actions/download-artifact@v8
         with:
           name: release-signature
+          path: ${{ runner.temp }}/release-signature
+      - name: Take the archive and its signature
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          archive="exadev-github_runner-${VERSION}.tar.gz"
+          cp "${RUNNER_TEMP}/release-archive/${archive}" "${RUNNER_TEMP}/release-signature/${archive}.sig" .
       - name: Read pre-release version
         id: before
         run: echo "version=$(grep '^version:' galaxy.yml | awk '{print $2}')" >> "$GITHUB_OUTPUT"
