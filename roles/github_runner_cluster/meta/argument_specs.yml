@@ -22,7 +22,7 @@ argument_specs:
       github_runner_cluster_host_agent_update:
         type: bool
         default: false
-        description: Let the host agent take up a newer release from this repository's GitHub releases, replacing the copy of the role it runs and itself. See docs/host-agent.md for who that trusts.
+        description: Let the host agent take up a newer signed release from this repository's GitHub releases, replacing the copy of the role it runs and itself. See docs/host-agent.md for who that trusts.
       github_runner_cluster_node_mode:
         type: str
         default: compose
