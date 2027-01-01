@@ -7,7 +7,12 @@ Every push to `main` runs `.github/workflows/release.yml`, driven by [semantic-r
 A release:
 
 1. Stamps the new version into `galaxy.yml`'s `version:` field (which stays `0.0.0` in source between releases) and into the published-image tag defaults in `roles/github_runner_arc/defaults/main.yml` (`github_runner_arc_heartbeat_image`, `github_runner_arc_autoscaler_image`, `github_runner_arc_image_pull_secret_renewer_image`, `github_runner_arc_node_recovery_image`), and into each role's `*_collection_version` default, which the deployed-state stamps record - `scripts/release/stamp_version.py` does this by matching each variable's own name, not a line number, so it stays correct even while those files are edited concurrently by unrelated work.
-2. Builds the collection tarball (`ansible-galaxy collection build --force`), signs it and attaches both the tarball and its `.sig` to the GitHub Release. Three jobs do this, so that the signing key is on no runner that runs the build, npm packages or semantic-release's plugins: `build` works the version out in a dry run and builds the archive (`scripts/release/build_archive.mjs`), `sign` is handed the archive and runs nothing but `scripts/release/sign_release.py`, and `release` runs semantic-release, whose first step refuses an archive without a valid signature before anything is committed, tagged or published.
+2. Builds the collection tarball (`ansible-galaxy collection build --force`), signs it and attaches both the tarball and its `.sig` to the GitHub Release. Separate jobs do this, by what each may hold: npm packages, semantic-release's own among them, are code this repository does not control, so they never run beside a key.
+   - `plan` runs semantic-release in a dry run, with a token that can only read, and hands on the version and the release notes (`scripts/release/plan_release.mjs`).
+   - `build` stamps them and builds the archive.
+   - `sign` holds the signing key. It is handed the archive and runs only `scripts/release/sign_release.py`.
+   - `publish` holds the push key. It refuses an archive without a valid signature, then commits, tags, pushes and makes the GitHub Release with git, gh and `scripts/release/publish_release.sh` alone. Run again after a failure, it takes up where it stopped.
+   - `announce` comments on the issues and pull requests the release resolves.
 3. Updates `CHANGELOG.md` and commits it, `galaxy.yml`, and the stamped defaults file back to `main` as `chore(release): <version> [skip ci]`.
 4. Builds and pushes every container image (`Dockerfile`, `heartbeat/Dockerfile`, `autoscaler/Dockerfile`, `pull-secret-renewer/Dockerfile`, `node-recovery/Dockerfile`, `fleet-role/Dockerfile`, `reconciler/Dockerfile`) multi-arch (`linux/arm64,linux/amd64`) to their `ghcr.io/exadev/github-runner*` repositories, each tagged with the exact version, the floating major version, and `latest` - all three tags on the same manifest, via `docker/metadata-action`'s `type=semver` patterns. To pin a host to a specific release rather than floating on `latest`, set `roles/github_runner_arc/defaults/main.yml`'s image variables (or a host's own override) to an exact version tag instead.
 5. Optionally publishes the collection to Ansible Galaxy, only if a `GALAXY_API_KEY` secret is present - the `[skip ci]` release commit and the image build both happen unconditionally, in this same run, regardless of whether Galaxy publishing is configured.
@@ -29,26 +34,39 @@ The release jobs hold two keys, both secrets of the repository's `release` envir
 
 The environment's branch policy names the release branches, `main` and `3.x`, and nothing else, so a workflow on any other branch or on a pull request cannot read either. Neither may be a repository secret: any branch's workflow can read those, and one that pushed to a release branch would have its code signed. For the same reason **every branch the policy names needs a ruleset** like `main`'s, which lets nobody push to it without a pull request: whoever can push to it can change its workflow to print both keys. Administrators of the repository can change all of this, and are trusted.
 
-An administrator sets it up with `scripts/release/release_environment.sh`, which protects every release branch as `main` is, creates the environment for those branches alone, and reads the rules in force and the branch policies back before it makes or stores a key. It stops at the first command that fails or setting that is not as it should be, and can be run again. It needs `gh`, `jq` and `ssh-keygen`. Run it on the branch that is to carry the signing key's public half, which it adds to the signers file, then commit that file to every release branch:
+### Setting it up
 
-```bash
-scripts/release/release_environment.sh set-up &&
-  git add roles/github_runner_cluster/files/release_signers &&
-  git commit -m 'feat(release): trust the release signing key' &&
-  git push
-```
+An administrator runs `scripts/release/release_environment.sh`, with `gh` signed in and `jq` and `ssh-keygen` there, in two parts with the release branches' pull requests merged in between. It takes the place of a deploy key that was the repository secret `RELEASE_DEPLOY_KEY`, which npm packages ran beside.
 
-The private keys are then held by GitHub alone; they cannot be read back, and a lost one is replaced.
+1. On the branch that is to carry the signing key's public half:
 
-The workflow once pushed with a deploy key held as the repository secret `RELEASE_DEPLOY_KEY`. The environment's has another name, so that a release which pushed can only have used it: a repository secret of the same name would stand in for one that was never stored. Once `main` and `3.x` have each made a release with the environment's keys, this checks that they have and removes the old secret and its deploy key:
+   ```bash
+   scripts/release/release_environment.sh set-up
+   ```
 
-```bash
-scripts/release/release_environment.sh retire-old-key
-```
+   This protects every release branch as `main` is, creates the environment for those branches alone, and reads the rules in force and the branch policies back before it makes a key. It stores the push key, and adds the signing key's public half to `release_signers`. The signing key itself waits in `~/.local/state/github-runner-release`, for its owner alone to read.
+2. Commit `release_signers` to every release branch, with the workflow that uses these keys. The release each merge starts stops at its `sign` job, before anything is published, since the signing key is not stored yet.
+3. Once both are merged:
+
+   ```bash
+   scripts/release/release_environment.sh finish
+   ```
+
+   This checks that both branches carry the signer and name the new push key alone, removes the old secret and its deploy key, checks that no other deploy key can push, and only then stores the signing key and deletes the local copy. In any other order, code that ran beside the old credential could write a release branch and have its workflow hand the signing key over.
+4. Run each branch's stopped release again:
+
+   ```bash
+   for branch in main 3.x; do
+     run=$(gh run list --repo ExaDev/github-runner --workflow release.yml --branch "$branch" --limit 1 --json databaseId --jq '.[0].databaseId')
+     gh run rerun "$run" --failed --repo ExaDev/github-runner
+   done
+   ```
+
+Either part stops at the first command that fails or setting that is not as it should be, and is put right by running it again. Once it has finished, the private keys are held by GitHub alone; they cannot be read back, and a lost one is replaced.
 
 ## The signing key
 
-A [host agent](host-agent.md#new-releases) that updates itself installs a release only if an SSH key it trusts signed the tarball. Signing checks the signature with the agent's own code against `release_signers`, and the release job checks it again, so a release with no key, or with one hosts would refuse, fails and publishes nothing.
+A [host agent](host-agent.md#new-releases) that updates itself installs a release only if an SSH key it trusts signed the tarball. Signing checks the signature with the agent's own code against `release_signers`, and the publish job checks it again, so a release with no key, or with one hosts would refuse, fails and publishes nothing.
 
 **Turning updates on for the first time:** an agent installed from a release older than the first signed one verifies nothing, so it must not be what takes the first signed release up.
 
