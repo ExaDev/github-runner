@@ -19,6 +19,7 @@
     - github_runner_cluster_lan_cidr | trim | length == 0
 
 - name: Read the containers running on the node's Docker engine, and their Compose projects
+  timeout: "{{ github_runner_cluster_docker_read_timeout | int }}"
   # With the host network the node's Tailscale client, k3s routes and kube-proxy rules live in the Docker host's network namespace, so any other container on the engine gets a route into the mesh through it. docker ps without --all lists exactly the containers that can use one (running, restarting and paused). Runs under --check too, since the check below depends on it.
   ansible.builtin.command:
     argv:

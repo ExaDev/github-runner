@@ -2,6 +2,7 @@
 # Waits, through this server's own container, until its node reports Ready on a heartbeat from the container that was just started, for about github_runner_cluster_server_ready_timeout seconds. Ready alone is not enough: the API keeps the old container's Ready condition until the node controller's grace period runs out, so a wait for it can pass at once on state the recreated container has not yet confirmed, and the next server's turn would then recreate a server beside one that is still coming back. The node's lease (kube-node-lease/<node>) is renewed by the running kubelet, so a renewal later than the container's start is proof the new kubelet is alive. Each attempt is one read of both, followed by a short delay, so a container whose API has not started listening yet (the read fails at once) is retried at the same pace as one whose node has not registered; the retries are the timeout divided by an attempt and its delay, and the first attempt is not a retry. The run fails when the node does not come back, before the next server is touched.
 
 - name: Read when this server's container started
+  timeout: "{{ github_runner_cluster_docker_read_timeout | int }}"
   # Both timestamps are UTC, so their first nineteen characters (to the second) order as text.
   ansible.builtin.command:
     argv: [docker, inspect, --format, "{{ '{{' }}.State.StartedAt{{ '}}' }}", "{{ github_runner_cluster_node_container }}"]

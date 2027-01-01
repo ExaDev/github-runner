@@ -8,6 +8,7 @@
          | exadev.github_runner.cluster_container_runtime(github_runner_cluster_runtime, github_runner_cluster_colima_profile) }}
 
 - name: Read the Docker host of the Colima profile's context
+  timeout: "{{ github_runner_cluster_docker_read_timeout | int }}"
   # Where the profile lives: Colima points the context at <COLIMA_HOME>/<profile>/docker.sock. Needed only when github_runner_cluster_colima_home does not say, which is also why a host whose context has no such socket (one that uses DOCKER_HOST) sets the variable. Read-only and answered by the context file alone, so it works with the VM stopped and under --check. It runs with the environment of every other docker call, so it reads the same context store.
   ansible.builtin.command:
     argv: [docker, context, inspect, --format, "{{ '{{' }}.Endpoints.docker.Host{{ '}}' }}", "{{ github_runner_cluster_docker_cli_context }}"]
