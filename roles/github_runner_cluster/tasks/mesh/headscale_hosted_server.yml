@@ -55,6 +55,7 @@
         wait_timeout: 120
 
     - name: Look for the follower's copy of the database, left from when this host was the standby
+      timeout: "{{ github_runner_cluster_docker_read_timeout | int }}"
       ansible.builtin.command:
         argv: [docker, volume, inspect, "{{ github_runner_cluster_headscale_project }}_headscale-standby"]
       environment: "{{ github_runner_cluster_docker_cli_environment }}"

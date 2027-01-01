@@ -12,6 +12,7 @@
 # A node whose container is not running (a first install, or a node stopped by hand) takes nothing from the cluster, so its VM is only stopped and started. When a step fails the node is uncordoned again and the run fails, saying whether the VM was stopped. Under --check the cluster and the Lease are read, a refusal fails as it would in a real run, and the resize is reported and not made.
 
 - name: Read whether this node's container runs
+  timeout: "{{ github_runner_cluster_docker_read_timeout | int }}"
   # docker ps rather than docker inspect, so that a container that does not exist reads as not running while a daemon that cannot be reached fails the run.
   ansible.builtin.command:
     argv: [docker, ps, --all, --filter, "name=^/{{ github_runner_cluster_node_container }}$", --format, "{{ '{{' }}.State{{ '}}' }}"]

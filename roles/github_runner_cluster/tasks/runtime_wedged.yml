@@ -105,6 +105,7 @@
             quiet: true
 
         - name: Read the Docker host of the context the probes used
+          timeout: "{{ github_runner_cluster_docker_read_timeout | int }}"
           # On its own and allowed to fail: a host whose context says nothing about a Colima socket (DOCKER_HOST, an empty or unknown context) sets github_runner_cluster_colima_home and may have no context to read. An unreadable context means the socket is not proven to be this profile's, so nothing is stopped.
           ansible.builtin.command:
             argv: [docker, context, inspect, --format, "{{ '{{' }}.Endpoints.docker.Host{{ '}}' }}", "{{ github_runner_cluster_docker_cli_context }}"]

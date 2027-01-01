@@ -2,6 +2,7 @@
 # Removes what earlier versions of the role bind-mounted into the node containers from the Compose project directory, which the node services now read from volumes instead (see the role README's Nothing from the host's share): the entrypoint's copy (k3s/node-entrypoint.sh) and the role directory (fleet-role.d, whose files tasks/fleet_role_move.yml copied into the fleet-role volume). Each goes only once no container on this host's Docker daemon, running or stopped, bind-mounts it: a node container of an earlier version reads both at its start, and Docker would create a missing bind source as an empty directory owned by root, so a container this run did not recreate (the idle service of the role the host does not run, a server whose recreate the quorum guard refused) keeps what it starts from until Compose recreates it. Under --check each removal is reported and not made.
 
 - name: Read which host paths the containers on this host's Docker daemon bind-mount
+  timeout: "{{ github_runner_cluster_docker_read_timeout | int }}"
   # Read-only, so it runs under --check too. Docker Desktop reports a source under its own /host_mnt prefix, so the paths are matched by their ending below.
   ansible.builtin.shell: |
     set -eu
