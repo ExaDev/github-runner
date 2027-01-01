@@ -1,4 +1,4 @@
-"""Tests for the release workflow's signing: no release is published unsigned, or signed by a key hosts do not trust, and the key reaches nothing but the step that signs."""
+"""Tests for the release workflow's signing: no release is published unsigned, or signed by a key hosts do not trust, and the key reaches nothing but the job that signs."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 
 import yaml
 from release_signing_support import make_key, signers_line
@@ -41,11 +42,11 @@ class SignReleaseTest(unittest.TestCase):
         self.scratch = self.root / "scratch"
         self.scratch.mkdir()
 
-    def run_script(self, secret: str | None) -> subprocess.CompletedProcess[str]:
+    def run_script(self, secret: str | None, action: str = "sign") -> subprocess.CompletedProcess[str]:
         environment = {name: value for name, value in os.environ.items() if name != SECRET} | {"TMPDIR": str(self.scratch)}
         if secret is not None:
             environment[SECRET] = secret
-        return subprocess.run([sys.executable, str(self.root / "scripts/release/sign_release.py"), str(self.archive)], env=environment, capture_output=True, text=True, check=False)
+        return subprocess.run([sys.executable, str(self.root / "scripts/release/sign_release.py"), action, str(self.archive)], env=environment, capture_output=True, text=True, check=False)
 
     def test_it_leaves_a_signature_a_host_accepts_and_no_copy_of_the_key(self) -> None:
         # GitHub's CLI strips a secret's last newline, without which OpenSSH cannot read a private key.
@@ -74,6 +75,16 @@ class SignReleaseTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("release_signers", result.stderr)
 
+    def test_verifying_needs_no_key_and_fails_unless_this_archive_is_signed(self) -> None:
+        self.assertNotEqual(self.run_script(None, "verify").returncode, 0)
+        self.assertEqual(self.run_script(self.key.read_text()).returncode, 0)
+        result = self.run_script(None, "verify")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.archive.write_bytes(b"another build")
+        result = self.run_script(None, "verify")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("release_signers", result.stderr)
+
     def test_it_replaces_an_earlier_signature(self) -> None:
         self.signature.write_text("stale")
         result = self.run_script(self.key.read_text())
@@ -81,20 +92,52 @@ class SignReleaseTest(unittest.TestCase):
         self.assertNotEqual(self.signature.read_text(), "stale")
 
 
+def steps_with(job: dict[str, Any], text: str) -> list[dict[str, Any]]:
+    return [step for step in job["steps"] if text in json.dumps(step)]
+
+
 class ReleaseWorkflowTest(unittest.TestCase):
-    def test_it_signs_after_the_build_and_before_anything_is_published(self) -> None:
+    def test_the_signing_key_reaches_a_job_that_runs_nothing_but_the_signing(self) -> None:
+        # Another step of the same job could read the key from the runner, so the job itself has to hold none that runs the build's, npm's or a plugin's code.
+        holders = [name for name, job in WORKFLOW["jobs"].items() if SECRET in json.dumps(job)]
+        self.assertEqual(holders, ["sign"])
+        job = WORKFLOW["jobs"]["sign"]
+        self.assertEqual([step["run"] for step in job["steps"] if "run" in step], ['python3 scripts/release/sign_release.py sign "exadev-github_runner-${VERSION}.tar.gz"'])
+        used = [step["uses"].split("@")[0] for step in job["steps"] if "uses" in step]
+        self.assertEqual(used, ["actions/checkout", "actions/download-artifact", "actions/upload-artifact"])
+        self.assertEqual(steps_with(job, SECRET), [step for step in job["steps"] if "run" in step])
+        self.assertEqual(job["permissions"], {"contents": "read"})
+        self.assertIs(steps_with(job, "actions/checkout")[0]["with"]["persist-credentials"], False)
+        for setting in ("env", "defaults", "container", "services"):
+            self.assertNotIn(setting, job)
+        self.assertNotIn("env", WORKFLOW)
+
+    def test_no_workflow_takes_a_release_key_outside_the_release_environment(self) -> None:
+        for path in sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml")):
+            text = path.read_text()
+            # Forms that hand over every secret at once, or one whose name is worked out.
+            self.assertNotRegex(text, r"toJSON\(\s*secrets|secrets\[|secrets:\s*inherit", path.name)
+            for name, job in yaml.safe_load(text)["jobs"].items():
+                if any(f"secrets.{key}" in json.dumps(job) for key in (SECRET, "RELEASE_DEPLOY_KEY")):
+                    with self.subTest(workflow=path.name, job=name):
+                        self.assertEqual(path.name, "release.yml")
+                        self.assertEqual(job.get("environment"), "release")
+
+    def test_the_archive_is_built_then_signed_then_released(self) -> None:
+        jobs = WORKFLOW["jobs"]
+        self.assertEqual(jobs["sign"]["needs"], ["build"])
+        self.assertEqual(jobs["release"]["needs"], ["build", "sign"])
+        self.assertEqual([step["with"]["name"] for step in steps_with(jobs["release"], "actions/download-artifact")], ["release-archive", "release-signature"])
+        for name in ("sign", "release"):
+            self.assertEqual(jobs[name]["if"], "needs.build.outputs.version != ''")
+
+    def test_nothing_is_tagged_or_published_before_the_signature_is_verified(self) -> None:
+        # semantic-release tags and publishes only once every prepare command has succeeded; this one must not build, which would replace what was signed.
         steps = PLUGINS["@semantic-release/exec"]["prepareCmd"].split(" && ")
-        self.assertEqual(steps[-2:], ["ansible-galaxy collection build --force", "python3 scripts/release/sign_release.py exadev-github_runner-${nextRelease.version}.tar.gz"])
+        self.assertEqual(steps, ["python3 scripts/release/stamp_version.py ${nextRelease.version}", "python3 scripts/release/sign_release.py verify exadev-github_runner-${nextRelease.version}.tar.gz"])
 
     def test_the_signature_is_a_release_asset(self) -> None:
         self.assertIn("exadev-github_runner-*.tar.gz.sig", [asset["path"] for asset in PLUGINS["@semantic-release/github"]["assets"]])
-
-    def test_only_the_signing_step_of_the_release_environment_reads_the_key(self) -> None:
-        self.assertEqual(WORKFLOW["jobs"]["release"]["environment"], "release")
-        readers = [(name, step.get("name")) for name, job in WORKFLOW["jobs"].items() for step in job["steps"] if SECRET in json.dumps(step)]
-        self.assertEqual(readers, [("release", "Release")])
-        for job in WORKFLOW["jobs"].values():
-            self.assertNotIn(SECRET, json.dumps({key: value for key, value in job.items() if key != "steps"}))
 
     def test_the_committed_signers_hold_a_release_key(self) -> None:
         # Without one every release fails at its signing step, so this fails first, on the pull request.

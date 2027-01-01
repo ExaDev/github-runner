@@ -2,9 +2,11 @@ name: Release
 
 # Runs semantic-release against every push to main. Almost every conventional-commit type triggers at least a patch release (see .releaserc.json's commit-analyzer releaseRules), so in practice this fires on nearly every push, stamping the collection version into galaxy.yml and the arc role's heartbeat, autoscaler, pull-secret-renewer, node-recovery, role controller and reconciler image defaults, building the collection tarball, and, if a release was actually published, building and pushing every container image (runner, heartbeat, autoscaler, pull-secret-renewer, node-recovery, fleet-role, reconciler) tagged with the exact new version alongside floating major and latest tags on the same manifest.
 #
+# The collection archive is built, signed and published by three jobs, so that the signing key (secret RELEASE_SIGNING_KEY) is never on a runner that runs the build, npm packages or semantic-release's plugins: `build` works out the version and builds the archive, `sign` is handed that archive alone, and `release` runs semantic-release, which makes no commit, tag or release unless the archive carries a signature by a key in roles/github_runner_cluster/files/release_signers. Host agents check the same signature before they install a release.
+#
 # The release commit and tag are pushed over SSH with a write-enabled deploy key (secret RELEASE_DEPLOY_KEY): actions/checkout loads it for every later git command, and .releaserc.json's repositoryUrl is the SSH remote, so @semantic-release/git pushes with it. A deploy key is scoped to this one repository and can be listed as a ruleset bypass actor. It can't call the GitHub API, so the semantic-release process uses the ordinary secrets.GITHUB_TOKEN for creating the Release and uploading the collection tarball, which need no bypass.
 #
-# The collection tarball is signed before anything is published, with an SSH key (secret RELEASE_SIGNING_KEY) whose public half is committed in roles/github_runner_cluster/files/release_signers, so that a host agent can refuse a tarball this workflow did not build. The key is a secret of the `release` environment, which only main may deploy to, so that a workflow on another branch cannot read it. Without it, or with one that is not in that file, the release fails before its commit and tag are pushed (docs/releases.md).
+# Both keys are secrets of the `release` environment, whose branch policy names the release branches alone, and never of the repository: a repository secret can be read by a workflow on any branch, and the deploy key bypasses the release branches' rulesets, so either would let such a workflow have code released that nobody merged (docs/releases.md).
 #
 # The release commit message carries [skip ci]: the image build happens in this same job/run immediately after semantic-release publishes, using the exact version it just decided, so there is nothing useful for a second, separately-triggered run of this workflow (or of ci.yml) to do against that commit - ci.yml's own lint jobs already ran against every commit before it reached main, and re-running them again against a commit that only changed a version stamp and a changelog is pure cost.
 
@@ -20,8 +22,72 @@ permissions:
   contents: read
 
 jobs:
+  build:
+    name: Build the archive
+    environment: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write  # semantic-release refuses to work out a version, even in a dry run, without push access
+    outputs:
+      version: ${{ steps.archive.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # semantic-release analyses the full commit history since the last release.
+          fetch-depth: 0
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Build the archive of the release that is due
+        id: archive
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/release/build_archive.mjs
+      - uses: actions/upload-artifact@v7
+        if: steps.archive.outputs.version != ''
+        with:
+          name: release-archive
+          path: exadev-github_runner-${{ steps.archive.outputs.version }}.tar.gz
+          if-no-files-found: error
+          overwrite: true
+
+  sign:
+    name: Sign the archive
+    needs: [build]
+    if: needs.build.outputs.version != ''
+    environment: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    # This job holds the signing key, so nothing may run here but the script that signs: no package install, no build, no other action.
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-archive
+      - name: Sign the archive
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: python3 scripts/release/sign_release.py sign "exadev-github_runner-${VERSION}.tar.gz"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-signature
+          path: exadev-github_runner-${{ needs.build.outputs.version }}.tar.gz.sig
+          if-no-files-found: error
+          overwrite: true
+
   release:
     name: Release
+    needs: [build, sign]
+    if: needs.build.outputs.version != ''
     environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -43,6 +109,12 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-archive
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-signature
       - name: Read pre-release version
         id: before
         run: echo "version=$(grep '^version:' galaxy.yml | awk '{print $2}')" >> "$GITHUB_OUTPUT"
@@ -50,7 +122,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GALAXY_API_KEY: ${{ secrets.GALAXY_API_KEY }}
-          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: npx semantic-release
       - name: Read post-release version
         id: after

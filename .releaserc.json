@@ -51,7 +51,7 @@
     [
       "@semantic-release/exec",
       {
-        "prepareCmd": "python3 scripts/release/stamp_version.py ${nextRelease.version} && ansible-galaxy collection build --force && python3 scripts/release/sign_release.py exadev-github_runner-${nextRelease.version}.tar.gz",
+        "prepareCmd": "python3 scripts/release/stamp_version.py ${nextRelease.version} && python3 scripts/release/sign_release.py verify exadev-github_runner-${nextRelease.version}.tar.gz",
         "publishCmd": "if [ -n \"$GALAXY_API_KEY\" ]; then ansible-galaxy collection publish exadev-github_runner-${nextRelease.version}.tar.gz --api-key \"$GALAXY_API_KEY\"; else echo 'GALAXY_API_KEY is not set, skipping Ansible Galaxy publish.'; fi"
       }
     ],
