@@ -1,3 +1,9 @@
+## [4.29.5](https://github.com/ExaDev/github-runner/compare/v4.29.4...v4.29.5) (2027-01-01)
+
+### Bug Fixes
+
+* **tart:** stop additional instances when the role is disabled ([34c2a65](https://github.com/ExaDev/github-runner/commit/34c2a65c19e48a7ccb0a3580840fc4d27fa489af))
+
 ## [4.29.4](https://github.com/ExaDev/github-runner/compare/v4.29.3...v4.29.4) (2027-01-01)
 
 ### Bug Fixes
