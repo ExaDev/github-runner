@@ -42,7 +42,7 @@ The controller reads the inventory alone, so it can compose every host's state i
 | `api_candidates` | the other servers, then the other voter-eligible hosts | the topology, as `github_runner_cluster_api_candidates` orders them |
 | `peers` | every other member: host, node name, address, role, eligibility, and how it is reached (`docker_context`, `container_name`, `compose_project`, `native_bin_dir`, `native_server_service`, `etcd_lan_address`, each only where its inventory sets it) | the topology and each peer's inventory variables |
 | `headscale.part` | `server` or `standby`, on those hosts only | `github_runner_cluster_headscale_host` (default the bootstrap host) and `_standby_host` |
-| `variables` | the host's own `github_runner_cluster_*` inventory settings, and `github_runner_arc_platform_namespace`, without secrets and settings that only work on a control machine | the host's `hostvars`; unset settings take the role's defaults on the host, from the same release |
+| `variables` | the host's own `github_runner_cluster_*` inventory settings, and `github_runner_arc_platform_namespace`, without secrets and settings that only work on a control machine | the host's `hostvars`; unset settings take the role's defaults on the host, from the same release. The host agent takes only some of them from here ([What the published state may choose](host-agent.md#what-the-published-state-may-choose)) |
 
 ## Where the secrets come from
 
