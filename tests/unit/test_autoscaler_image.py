@@ -108,7 +108,7 @@ class ReleaseTest(unittest.TestCase):
         matrix = {entry["name"]: entry for entry in self.build["strategy"]["matrix"]["include"]}
         self.assertEqual(matrix["autoscaler"]["image"], IMAGE_REPOSITORY)
         self.assertEqual(matrix["autoscaler"]["dockerfile"], "autoscaler/Dockerfile")
-        self.assertEqual(self.build["if"], "needs.release.outputs.published == 'true'")
+        self.assertEqual(self.build["if"], "needs.publish.outputs.published == 'true'")
         defaults = yaml.safe_load((ROLE / "defaults" / "main.yml").read_text())
         self.assertTrue(defaults["github_runner_arc_autoscaler_image"].startswith(IMAGE_REPOSITORY + ":"))
 
@@ -116,11 +116,11 @@ class ReleaseTest(unittest.TestCase):
         build = next(step for step in self.build["steps"] if step.get("uses", "").startswith("docker/build-push-action"))
         self.assertEqual(build["with"]["context"], ".")
         meta = next(step for step in self.build["steps"] if step.get("id") == "meta")
-        self.assertIn("type=semver,pattern={{version}},value=v${{ needs.release.outputs.version }}", meta["with"]["tags"])
+        self.assertIn("type=semver,pattern={{version}},value=v${{ needs.plan.outputs.version }}", meta["with"]["tags"])
 
     def test_the_images_are_built_from_the_tag_the_release_pushed_not_from_whatever_main_has_become(self) -> None:
         checkout = next(step for step in self.build["steps"] if step.get("uses", "").startswith("actions/checkout"))
-        self.assertEqual(checkout["with"]["ref"], "v${{ needs.release.outputs.version }}")
+        self.assertEqual(checkout["with"]["ref"], "v${{ needs.plan.outputs.version }}")
 
     def test_the_stamp_covers_the_autoscaler_image_default(self) -> None:
         stamp = (ROOT / "scripts" / "release" / "stamp_version.py").read_text()
