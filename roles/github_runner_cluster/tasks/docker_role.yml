@@ -15,6 +15,7 @@
   check_mode: false
 
 - name: Read which of this host's node containers run
+  timeout: "{{ github_runner_cluster_docker_read_timeout | int }}"
   # docker ps rather than docker inspect, so that a container that does not exist reads as absent while a daemon that cannot be reached fails the run. A container that runs is counted whatever its k3s does: one that idles because the role file names the other role (k3s/node-entrypoint.sh) still holds the node's name and volumes until it is removed.
   ansible.builtin.shell: |
     set -eu

@@ -147,6 +147,8 @@ github_runner_cluster_k3s_tested_version: "v1.34.1-k3s1"
 github_runner_cluster_allow_k3s_version_jump: false
 # The most seconds the version check spends reading what one server runs, a positive whole number: it bounds the whole read on that server's host (its Docker daemon, the docker exec and the API call, through the task's own timeout) and is also the API call's --request-timeout. Long enough for a busy API server to list the nodes, short enough that a server whose Docker daemon or API server hangs does not hold up every host's run; a server that does not answer in time counts as one that could not be read. 0 is refused, since kubectl reads it as no timeout at all. A read cut off this way can leave its docker process running on that host until the daemon answers.
 github_runner_cluster_cluster_read_timeout: 30
+# The most seconds a task that reads containers from a Docker daemon (docker ps or docker inspect) runs, a positive whole number. One wedged container can keep docker inspect from ever returning while the daemon answers everything else; the task then fails instead of holding the run.
+github_runner_cluster_docker_read_timeout: 120
 # Derived, never set directly: true makes tasks/cluster_nodes_read.yml read the cluster through its servers even when github_runner_cluster_allow_k3s_version_jump skips the version comparison, for a read the role needs for another reason (whether a cluster exists for a native bootstrap host to join, tasks/native/role.yml). The task that needs it passes it as a variable of the include.
 github_runner_cluster_running_read_always: false
 

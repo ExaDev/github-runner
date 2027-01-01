@@ -2,6 +2,7 @@
 # Whether the node's container runs, on which kind of network, and whether the network mode asked for would move it, for tasks/host_network.yml and the host agent's tasks/host_network_check.yml. Publishes github_runner_cluster_network_running, github_runner_cluster_network_on_host and github_runner_cluster_network_switching. Only reads, under --check too.
 
 - name: Read whether the node's container runs, and on which network
+  timeout: "{{ github_runner_cluster_docker_read_timeout | int }}"
   # docker ps rather than docker inspect, so that a container that does not exist (a first run) reads as absent while a daemon that cannot be reached fails the run.
   ansible.builtin.command:
     argv:
