@@ -14,7 +14,7 @@ from unittest import mock
 
 import yaml
 
-from test_host_agent import AGENT, DEFAULTS, ROOT, TASKS, TOKEN, Evaluation, agent, b64, configuration, state
+from test_host_agent import AGENT, DEFAULTS, ROOT, TASKS, TOKEN, Evaluation, agent, b64, configuration, installed_for, state
 
 SETTING = "github_runner_cluster_host_agent_apply"
 ETCD_LABEL = "node-role.kubernetes.io/etcd"
@@ -323,7 +323,7 @@ class PerHostApplyTest(Evaluation):
         # The directories a run of site.yml creates before this part.
         (self.work / "home" / ".github-runner" / "k3s").mkdir(exist_ok=True)
         with mock.patch.dict("os.environ", {"DOCKER_LOG": str(self.log)}):
-            records, returncode = agent.run_play(document, self.configuration, check=False, extra_environment={"DOCKER_LOG": str(self.log)})
+            records, returncode = agent.run_play(document, installed_for(document, self.configuration), check=False, extra_environment={"DOCKER_LOG": str(self.log)})
         return records, returncode
 
     def test_it_writes_the_project_files_and_entrypoint_and_starts_nothing(self) -> None:
@@ -337,7 +337,7 @@ class PerHostApplyTest(Evaluation):
         self.assertIn("project_files.yml", {record["file"] for record in records if record["changed"]})
 
     def test_the_check_run_names_the_file_each_change_is_in(self) -> None:
-        report, records = agent.check(state(), self.configuration, extra_environment={"DOCKER_LOG": str(self.log)})
+        report, records = agent.check(state(), installed_for(state(), self.configuration), extra_environment={"DOCKER_LOG": str(self.log)})
         self.assertEqual(report["result"], "would_change", report)
         self.assertLessEqual({"project_files.yml", "node_files.yml"}, {record["file"] for record in records if record["changed"]})
 
@@ -350,7 +350,12 @@ class UnmovedTest(Evaluation):
 
     def found(self, part: str, docker: str = APPLY_DOCKER, **variables: Any) -> bool:
         (self.work / "bin" / "docker").write_text(docker)
-        records, returncode = agent.run_play(state(github_runner_cluster_runtime_path=self.configuration["path"], **variables), self.configuration, check=True, part=part, extra_environment={"DOCKER_LOG": str(self.log)})
+        document = state(github_runner_cluster_runtime_path=self.configuration["path"], **variables)
+        # What the tasks before this part work out on the host. The agent takes no such name from the published state, so they are added to what it gives the play.
+        facts = {name: value for name, value in variables.items() if name.startswith("github_runner_cluster_docker_cli_")}
+        given = agent.extra_variables
+        with mock.patch.object(agent, "extra_variables", lambda *arguments, **options: {**given(*arguments, **options), **facts}):
+            records, returncode = agent.run_play(document, installed_for(document, self.configuration), check=True, part=part, extra_environment={"DOCKER_LOG": str(self.log)})
         self.assertEqual((returncode, [record["task"] for record in records if record["failed"]]), (0, []), records)
         return any(record["changed"] for record in records)
 
@@ -388,7 +393,7 @@ class EnvTest(Evaluation):
     def write(self, document: dict[str, Any]) -> dict[str, str]:
         (self.work / "bin" / "docker").write_text(APPLY_DOCKER)
         with mock.patch.dict("os.environ", {"DOCKER_LOG": str(self.log)}):
-            records, returncode = agent.run_play(document, self.configuration, check=False, secrets=SECRETS, extra_environment={"DOCKER_LOG": str(self.log)})
+            records, returncode = agent.run_play(document, installed_for(document, self.configuration), check=False, secrets=SECRETS, extra_environment={"DOCKER_LOG": str(self.log)})
         self.assertEqual((returncode, [record["task"] for record in records if record["failed"]]), (0, []), records)
         self.assertNotIn("sentinel", json.dumps(records))
         text = (self.work / "home" / ".github-runner" / ".env").read_text()
@@ -412,12 +417,12 @@ class EnvTest(Evaluation):
         self.bootstrapped("K3S_IMAGE_MAXIMUM_GC_AGE=24h\nK3S_NODE_LABELS=github-runner.exadev.com/link=wifi\n")
         document = enabled_state(github_runner_cluster_voter_eligible=True)
         self.assertEqual(self.write(document)["K3S_IMAGE_MAXIMUM_GC_AGE"], "24h")
-        _, records = agent.check(document, self.configuration, secrets=SECRETS, extra_environment={"DOCKER_LOG": str(self.log)})
+        _, records = agent.check(document, installed_for(document, self.configuration), secrets=SECRETS, extra_environment={"DOCKER_LOG": str(self.log)})
         self.assertNotIn("env_file.yml", {record["file"] for record in records if record["changed"]})
 
     def test_a_check_run_reports_the_env_and_writes_nothing(self) -> None:
         project = self.bootstrapped()
-        _, records = agent.check(state(), self.configuration, secrets=SECRETS, extra_environment={"DOCKER_LOG": str(self.log)})
+        _, records = agent.check(state(), installed_for(state(), self.configuration), secrets=SECRETS, extra_environment={"DOCKER_LOG": str(self.log)})
         self.assertIn("env_file.yml", {record["file"] for record in records if record["changed"]})
         self.assertEqual((project / ".env").read_text(), "K3S_TOKEN=old\n")
 
@@ -643,7 +648,7 @@ class RecreateTaskTest(Evaluation):
         (self.work / "bin" / "docker").write_text(RECREATE_DOCKER)
         (self.work / "home" / ".github-runner" / "k3s").mkdir(exist_ok=True)
         with mock.patch.dict("os.environ", {"DOCKER_LOG": str(self.log)}):
-            records, returncode = agent.run_play(enabled_state(), self.configuration, check=False, restart=restart, part="host_restart.yml" if restart else "", extra_environment={"DOCKER_LOG": str(self.log)})
+            records, returncode = agent.run_play(enabled_state(), installed_for(enabled_state(), self.configuration), check=False, restart=restart, part="host_restart.yml" if restart else "", extra_environment={"DOCKER_LOG": str(self.log)})
         self.assertEqual((returncode, [record["task"] for record in records if record["failed"]]), (0, []), records)
         return records
 

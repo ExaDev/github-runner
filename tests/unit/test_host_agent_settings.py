@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
@@ -11,9 +14,9 @@ from unittest import mock
 
 import jinja2
 import yaml
-from test_host_agent import AGENT, DEFAULTS, ROLE, TASKS, agent, configuration, flatten, state
+from test_host_agent import AGENT, DEFAULTS, PLAYBOOK, ROLE, TASKS, agent, b64, configuration, flatten, state
 
-from plugins.filter import desired_state
+from plugins.filter import cluster_topology, desired_state
 
 PREFIX = "github_runner_cluster_"
 SETTINGS: dict[str, Any] = json.loads((ROLE / "files" / "host_agent_settings.json").read_text())
@@ -157,7 +160,9 @@ class AcceptedSettingsTest(unittest.TestCase):
         for name, value in (
             ("k3s_version", "../../../../other/repository/releases/download/v1.34.1-k3s1"),
             ("k3s_version", "v1.34.1-k3s1@sha256:" + "0" * 64),
-            ("k3s_version", "v1.34.1-k3s1\n"),
+            ("k3s_version", "v1.34.1-k3s1\nX=y"),
+            ("k3s_version", "v1.34.1+k3s1"),
+            ("etcd_lan_address", "192.0.2.4\nX=y"),
             ("tailscale_version", "latest"),
             ("container_log_max_size", "100m\nK3S_VERSION=other"),
             ("k3s_kube_reserved_cpu", "300m,x=$(id)"),
@@ -177,7 +182,7 @@ class AcceptedSettingsTest(unittest.TestCase):
         self.assertEqual(self.accept(installed=pinned, **pinned), pinned)
 
     def test_no_other_text_of_the_state_can_add_a_line_or_a_command(self) -> None:
-        for text in ("a\nK3S_VERSION=other", "$(id)", "`id`", 'a" b', "a'b", "a;b", "a\\b", "a|b", "a&b"):
+        for text in ("a\nK3S_VERSION=other", "$(id)", "`id`", 'a" b', "a'b", "a;b", "a\\b", "a|b", "a&b", "a*", "*", "x.*.example.net"):
             for where in ("address", "tls_sans", "candidate", "peer", "headscale"):
                 document = state()
                 if where == "address":
@@ -223,6 +228,99 @@ class AcceptedSettingsTest(unittest.TestCase):
                 run_play.assert_not_called()
                 self.assertEqual(report["result"], "failed")
                 self.assertIn(reason, report["failed"][0])
+
+
+class PublishedStateTest(unittest.TestCase):
+    """The state the controller composes from inventories site.yml takes, given to the agent as the API gives it and run as a pass runs it, up to the play's own command."""
+
+    def setUp(self) -> None:
+        self.work = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.work)
+        self.given = self.work / "given.json"
+
+    def composed(self, own: dict[str, Any], group: dict[str, Any], secrets: dict[str, str]) -> tuple[dict[str, str], dict[str, Any]]:
+        """Return the keys of worker-a's Secret, and what a run of site.yml on it records."""
+        members = ["server-a", "server-b", "server-c", "worker-a"]
+        hostvars: dict[str, dict[str, Any]] = {name: {f"{PREFIX}tailnet_domain": "example.ts.net", **group} for name in members}
+        hostvars["worker-a"].update({f"{PREFIX}node_role": "agent", **own})
+        topology = cluster_topology.github_runner_cluster_topology(members, hostvars, 5, 6443)
+        self.assertEqual(topology["errors"], [])
+        settings = {"mesh": group.get(f"{PREFIX}mesh", "tailscale"), "datastore": "etcd", "api_port": 6443, "network_policy_enforced": False, "etcd_heartbeat_interval": "", "etcd_election_timeout": "", "max_servers": 5, "voters": 3, "role_controller": False}
+        settings |= {"headscale_url": group.get(f"{PREFIX}headscale_url", ""), "headscale_host": "", "headscale_standby": "", "collection_version": "1.2.3"}
+        result = desired_state.cluster_desired_state(members, hostvars, topology, settings, {"k3s_token": "token", "tailscale_join_key": "key", "headscale_join_key": "key", **secrets})
+        self.assertEqual(result["errors"], [])
+        return result["hosts"]["worker-a"]["data"], desired_state.cluster_installed_variables(hostvars, "worker-a", SETTINGS)
+
+    def run_once(self, data: dict[str, str], installed: dict[str, Any], native: bool = False) -> dict[str, Any]:
+        """Run one pass with everything but the API, the Node and ansible-playbook itself in place."""
+        secret = json.dumps({"data": {key: b64(value) for key, value in data.items()}}).encode()
+        keep = "import json, sys; json.dump([json.load(open(path)) for path in sys.argv[2:]], open(sys.argv[1], 'w'))"
+        given = configuration(self.work, host="worker-a", node_name="worker-a", native=native, installed_variables=installed)
+        with (
+            mock.patch.object(agent, "resume"),
+            mock.patch.object(agent, "read_credential", return_value={"token": "t", "ca": "c"}),
+            mock.patch.object(agent, "https_get", return_value=secret),
+            mock.patch.object(agent, "annotate", return_value=True),
+            mock.patch.object(agent, "ansible_command", lambda _, hosts, extra, apply=False: [sys.executable, "-c", keep, str(self.given), str(hosts), str(extra)]),
+        ):
+            report: dict[str, Any] = agent.run_once(given, self.work)
+        return report
+
+    def test_every_value_site_yml_installs_reaches_the_play(self) -> None:
+        cases: dict[str, tuple[dict[str, Any], dict[str, Any], dict[str, str]]] = {
+            "a wildcard name on the certificates": ({"tls_sans": ["*.runners.example.net", "worker-a", "192.0.2.1", "fd7a:115c:a1e0::1"]}, {}, {}),
+            "an address of its own": ({"node_address": "Worker_A.example.net"}, {}, {}),
+            "an IPv6 address": ({"node_address": "[fd7a:115c:a1e0::1]"}, {}, {}),
+            "another server to join": ({"server_url": "https://k3s.example.net:6443/"}, {}, {}),
+            "a Headscale server": ({}, {"mesh": "headscale_existing", "headscale_url": "https://mesh.example.net:8443/control"}, {}),
+            "versions the role strips": ({}, {"k3s_version": "v1.34.1-k3s1\n", "tailscale_version": " v1.102.4 "}, {}),
+            "a LAN address the role strips": ({"etcd_lan_address": "192.0.2.4\n"}, {}, {}),
+            "Ansible's other booleans": ({"voter_eligible": "n", "voter_pinned": "f", "regrade": None, "network_policy_enforced": "y", "cgroup_writable": "t", "host_agent_apply": 0}, {}, {}),
+            "Docker's sizes": ({"container_log_max_size": "100MiB"}, {}, {}),
+            "no taints": ({"node_taints": ""}, {}, {}),
+            "taints": ({"node_taints": ["node-role.kubernetes.io/control-plane:NoSchedule", "example.com/a_b=c.d-e:PreferNoSchedule", "a=:NoExecute"]}, {}, {}),
+            "quantities": ({"native_kube_reserved_cpu": "0.5", "regrade_pressure_threshold": 12.5, "colima_memory_gib": "15.5"}, {}, {}),
+            "secrets that end in a line break": ({}, {}, {"k3s_token": "token\n", "tailscale_join_key": "key\n"}),
+        }
+        for name, (own, group, secrets) in cases.items():
+            data, installed = self.composed({PREFIX + key: value for key, value in own.items()}, {PREFIX + key: value for key, value in group.items()}, secrets)
+            # As installed with these settings, and as installed before the inventory took them, for those a run may change.
+            before = {key: value for key, value in installed.items() if key in INSTALLED}
+            for recorded in (installed, before):
+                self.given.unlink(missing_ok=True)
+                report = self.run_once(data, recorded)
+                with self.subTest(name, known=recorded is installed):
+                    self.assertTrue(self.given.exists(), report["failed"])
+                    hosts, extra = json.loads(self.given.read_text())
+                    variables = hosts["github_runner_cluster"]["hosts"]["worker-a"]
+                    for key in own:
+                        if PREFIX + key in PUBLISHED:
+                            self.assertIn(PREFIX + key, variables)
+                    sans = [san["__ansible_unsafe"] for san in extra[f"{PREFIX}host_state"]["node"]["tls_sans"]]
+                    self.assertEqual(sans, json.loads(data["state.json"])["node"]["tls_sans"])
+
+    def test_the_play_is_the_installed_mode_s_and_never_the_published_one_s(self) -> None:
+        for native, part in ((False, "host_part.yml"), (True, "host_part_native.yml")):
+            data, installed = self.composed({f"{PREFIX}node_mode": "native" if native else "compose"}, {}, {})
+            with self.subTest(part):
+                self.run_once(data, installed, native=native)
+                self.assertEqual(json.loads(self.given.read_text())[1][f"{PREFIX}host_agent_part"], part)
+                self.given.unlink()
+                # The mode's own setting still agrees; only what the controller made of it does not.
+                document = json.loads(data["state.json"])
+                document["node"]["native"] = not native
+                report = self.run_once({**data, "state.json": json.dumps(document)}, installed, native=native)
+                self.assertFalse(self.given.exists())
+                self.assertIn("node_mode", report["failed"][0])
+        play = yaml.safe_load(PLAYBOOK.read_text())[0]["tasks"][0]["ansible.builtin.include_role"]
+        self.assertEqual(play["tasks_from"], "{{ github_runner_cluster_host_agent_part }}")
+
+    def test_no_run_of_the_play_goes_round_the_check(self) -> None:
+        document = state(**{f"{PREFIX}native_k3s_sha256": "0" * 64})
+        for check in (True, False):
+            with mock.patch.object(agent.subprocess, "Popen") as started, self.assertRaisesRegex(agent.AgentError, "native_k3s_sha256"):
+                agent.run_play(document, configuration(self.work), check=check)
+            started.assert_not_called()
 
 
 class ClassificationTest(unittest.TestCase):
