@@ -139,6 +139,7 @@
       ansible.builtin.include_tasks: docker_context.yml
 
     - name: Keep the Headscale image in the bootstrap host's own Docker, for recovery
+      timeout: "{{ github_runner_cluster_docker_read_timeout | int }}"
       # playbooks/recover_in_cluster_mesh.yml runs a temporary Headscale container from this image when the node cannot rejoin, which is exactly when pulling it may not work; kubelet's copy inside k3s is in a different image store. Confirmed in CI: the recovery's own pull timed out against Docker Hub.
       ansible.builtin.shell: |
         if docker image inspect "$image" >/dev/null 2>&1; then echo present; else docker pull --quiet "$image"; fi
@@ -191,6 +192,7 @@
       delay: 5
 
     - name: Read the running server's keys through the Litestream sidecar
+      timeout: "{{ github_runner_cluster_docker_read_timeout | int }}"
       # The Headscale image has no shell or cat; the sidecar mounts the same state.
       ansible.builtin.command:
         argv:

@@ -2,6 +2,7 @@
 # Moves what tasks/fleet_role_volume.yml found in the role directory earlier versions of the role kept in the Compose project directory (github_runner_cluster_fleet_role_moves) into the fleet-role volume. The role actuator's service of an earlier version writes the directory, so it is stopped first, and only when there is something to copy; tasks/role_actuator.yml creates it again later in the run with the volume mounted. The directory itself stays until no container mounts it (tasks/host_share_retire.yml), since a node container of an earlier version reads it at its start. After the lease guard, since it stops a container and writes, and before tasks/docker_role_record.yml, which records a role only when none is recorded. Under --check each copy and the stop are reported and not made.
 
 - name: Stop the role actuator's service, which writes the project directory's copy until it is created again
+  timeout: "{{ github_runner_cluster_docker_read_timeout | int }}"
   # docker stop rather than Compose's, as files/role/fleet-role-actuator-docker.sh stops the regrade service: its profile is not in this command's. A step it was taking is taken again by the controller once the service runs again.
   ansible.builtin.shell: |
     set -eu

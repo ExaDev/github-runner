@@ -16,6 +16,7 @@
     or github_runner_cluster_container_name == github_runner_cluster_agent_container_name
 
 - name: Read every container on this host's Docker daemon, with its Compose project, project directory and published ports
+  timeout: "{{ github_runner_cluster_docker_read_timeout | int }}"
   # docker inspect rather than docker ps, since docker ps shows a stopped container's ports as none, and a stopped container still claims its host port the next time it starts.
   ansible.builtin.shell: |
     set -eu

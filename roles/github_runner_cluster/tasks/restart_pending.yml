@@ -2,6 +2,7 @@
 # Reports, as a change, a running node container whose Compose configuration differs from what the files on the host render now (the comparison tasks/server_recreate_check.yml makes), so that a recreate that was refused is found again. Only reads.
 
 - name: Read the configuration hash this node's container was made from
+  timeout: "{{ github_runner_cluster_docker_read_timeout | int }}"
   ansible.builtin.command:
     argv: [docker, ps, --all, --filter, "name=^/{{ github_runner_cluster_node_container }}$", --format, "{{ '{{' }}.Label \"com.docker.compose.config-hash\"{{ '}}' }}"]
   environment: "{{ github_runner_cluster_docker_cli_environment }}"

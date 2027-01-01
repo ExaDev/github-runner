@@ -12,6 +12,7 @@
           else hostvars[github_runner_cluster_docker_target].github_runner_cluster_docker_context | default('')) | trim }}
 
 - name: Read how the host chooses its Docker daemon, {{ github_runner_cluster_docker_target | default(inventory_hostname) }}
+  timeout: "{{ github_runner_cluster_docker_read_timeout | int }}"
   # Read-only, and every docker task after it depends on its result, so it runs under --check too. Lists the host's context names when the pinned one is missing, for the failure below; the names are not secret, unlike the endpoints `docker context ls` would also print.
   ansible.builtin.shell: |
     if [ -n "${DOCKER_HOST:-}" ]; then echo docker_host=set; fi

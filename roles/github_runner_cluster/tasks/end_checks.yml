@@ -12,6 +12,7 @@
     - not ansible_check_mode
 
 - name: Read the state of this node's k3s container
+  timeout: "{{ github_runner_cluster_docker_read_timeout | int }}"
   # docker ps rather than docker inspect, so that a container that does not exist reads as no state at all and fails below with the message, not with docker's own.
   ansible.builtin.command:
     argv: [docker, ps, --all, --filter, "name=^/{{ github_runner_cluster_node_container }}$", --format, "{{ '{{' }}.State{{ '}}' }}"]
