@@ -5,6 +5,7 @@
   connection: local
   gather_facts: false
   vars:
+    github_runner_cluster_docker_read_timeout: 120
     github_runner_cluster_docker_cli_environment: {}
     github_runner_cluster_container_name: github-runner-k3s
     github_runner_cluster_agent_container_name: github-runner-k3s-agent
