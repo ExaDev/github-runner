@@ -50,6 +50,7 @@ build_ignore:
   - secrets
   - logs
   - "*.tar.gz"
+  - "*.tar.gz.sig"
   - node_modules
   - package.json
   - package-lock.json
