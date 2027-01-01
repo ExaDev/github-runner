@@ -58,6 +58,9 @@ def main() -> None:
     agent, tarball = load_agent(), Path(sys.argv[2])
     signature_file = tarball.with_name(tarball.name + agent.SIGNATURE_SUFFIX)
     if sys.argv[1] == "sign":
+        # The archive comes from the job that built it, so nothing else that job may have put beside it is accepted, a link in the signature's place included.
+        if tarball.is_symlink() or not tarball.is_file() or [path.name for path in tarball.parent.iterdir()] != [tarball.name]:
+            raise SystemExit(f"{tarball.parent} must hold {tarball.name} and nothing but that")
         signature = sign(agent, tarball)
         verify(agent, tarball, signature)
         signature_file.write_bytes(signature)
