@@ -1,4 +1,4 @@
-"""Tests for scripts/release/release_environment.sh, run against a stand-in gh that keeps the repository's settings in a file: no key is stored before the release branches are seen to be protected and the environment to admit them alone, and the old credential goes only once both branches have released without it."""
+"""Tests for scripts/release/release_environment.sh, run against a stand-in gh that keeps the repository's settings in a file. No key is stored before the release branches are seen to be protected and the environment to admit them alone; the signing key is stored only once the old push credential is gone and no branch's workflow names it; and a run that fails anywhere is put right by running it again."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
@@ -47,7 +48,16 @@ STUB = textwrap.dedent(
     name = " ".join([method, endpoint.split("?")[0].removeprefix("repos/ExaDev/github-runner/")]) if args[0] == "api" else " ".join(args[:3] if args[0] == "repo" else args[:2])
     if name.split()[0] != "GET" and name not in ("secret list", "release view"):
         state["calls"].append(f"{name} {args[2]}" if args[0] == "secret" else name)
-    if name in state["fail"]:
+    state["count"] = state.get("count", 0) + 1
+    # A call may be cut off before it has done anything, or after it has.
+    late = state.get("fail_late") == state["count"]
+    if late:
+        import atexit
+        def cut():
+            sys.stdout.flush()
+            os._exit(1)
+        atexit.register(cut)
+    if name in state["fail"] or state.get("fail_at") == state["count"]:
         print("gh: refused", file=sys.stderr)
         done(status=1)
     fields = dict(args[i + 1].split("=", 1) for i, a in enumerate(args) if a == "-f")
@@ -118,7 +128,7 @@ class ReleaseEnvironment(unittest.TestCase):
         (self.root / "bin").mkdir()
         (self.root / "scratch").mkdir()
         gh = self.root / "bin" / "gh"
-        gh.write_text(STUB)
+        gh.write_text(STUB.replace("/usr/bin/env python3", sys.executable))
         gh.chmod(0o755)
         self.file = self.root / "state.json"
         self.write(
@@ -139,11 +149,29 @@ class ReleaseEnvironment(unittest.TestCase):
         return state
 
     def run_script(self, action: str) -> subprocess.CompletedProcess[str]:
-        environment = {**os.environ, "PATH": f"{self.root / 'bin'}{os.pathsep}{os.environ['PATH']}", "GH_STATE": str(self.file), "TMPDIR": str(self.root / "scratch")}
+        environment = {**os.environ, "PATH": f"{self.root / 'bin'}{os.pathsep}{os.environ['PATH']}", "GH_STATE": str(self.file), "TMPDIR": str(self.root / "scratch"), "XDG_STATE_HOME": str(self.root / "kept")}
         done = subprocess.run(["/bin/bash", str(self.root / "scripts" / "release" / SCRIPT.name), action], env=environment, capture_output=True, text=True, check=False)
         # A call the stand-in does not know would stop the script for the wrong reason.
         self.assertNotIn("unexpected", done.stderr)
         return done
+
+    def public_half(self, private: str) -> str:
+        path = self.root / "private"
+        path.unlink(missing_ok=True)
+        path.touch(mode=0o600)
+        path.write_text(private)
+        return subprocess.run(["ssh-keygen", "-y", "-f", str(path)], capture_output=True, text=True, check=True).stdout.split()[1]
+
+    def signer_keys(self) -> list[str]:
+        return [line.split()[3] for line in self.signers.read_text().splitlines() if not line.startswith("#")]
+
+    def kept(self) -> list[str]:
+        return sorted(path.name for path in (self.root / "kept").rglob("*") if path.is_file())
+
+    def merge(self) -> None:
+        """What merging both pull requests does to the branches."""
+        files = {".github/workflows/release.yml": "RELEASE_PUSH_KEY: ${{ secrets.RELEASE_PUSH_KEY }}\n", SIGNERS: self.signers.read_text()}
+        self.state(branches={"main": dict(files), "3.x": dict(files)})
 
 
 class SetUpTest(ReleaseEnvironment):
@@ -155,30 +183,81 @@ class SetUpTest(ReleaseEnvironment):
         state = self.state()
         self.assertEqual(state["environment_secrets"], {})
         self.assertEqual([key["title"] for key in state["keys"]], ["semantic-release"])
-        self.assertEqual(self.signers.read_text(), "# signers\n")
+        self.assertEqual((self.signers.read_text(), self.kept()), ("# signers\n", []))
 
-    def test_it_protects_then_admits_then_stores(self) -> None:
-        result = self.run_script("set-up")
-        self.assertEqual(result.returncode, 0, result.stderr)
+    def assert_set_up(self) -> None:
+        """Everything is in place, and each public half is that of the private half that will sign or push."""
         state = self.state()
-        policy = "POST environments/release/deployment-branch-policies"
-        self.assertEqual(state["calls"], ["POST rulesets", "PUT environments/release", policy, policy, "secret set RELEASE_SIGNING_KEY", "repo deploy-key add", "secret set RELEASE_PUSH_KEY"])
+        self.assertEqual([rules["name"] for rules in state["rulesets"]], ["main", "3.x"])
         self.assertEqual(state["rulesets"][1]["conditions"]["ref_name"]["include"], ["refs/heads/3.x"])
         self.assertEqual(state["environment"]["deployment_branch_policy"], {"protected_branches": False, "custom_branch_policies": True})
         self.assertEqual(sorted(policy["name"] for policy in state["policies"]), ["3.x", "main"])
-        self.assertIs(state["keys"][1]["read_only"], False)
-        # Each public half is that of the private key stored, and no private key is left on the disk.
-        for secret, public in (("RELEASE_SIGNING_KEY", self.signers.read_text().splitlines()[1]), ("RELEASE_PUSH_KEY", state["keys"][1]["key"])):
-            private = self.root / secret
-            private.touch(mode=0o600)
-            private.write_text(state["environment_secrets"][secret])
-            self.assertIn(subprocess.run(["ssh-keygen", "-y", "-f", str(private)], capture_output=True, text=True, check=True).stdout.split()[1], public)
-        self.assertEqual(list((self.root / "scratch").iterdir()), [])
-        self.assertEqual(state["repository_secrets"], {"RELEASE_DEPLOY_KEY": "old"})
-        # A second run changes nothing.
-        before = self.signers.read_text()
+        self.assertEqual(list(state["environment_secrets"]), ["RELEASE_PUSH_KEY"])
+        [push] = [key for key in state["keys"] if key["title"] == "release-environment"]
+        self.assertIs(push["read_only"], False)
+        self.assertEqual(push["key"].split()[1], self.public_half(state["environment_secrets"]["RELEASE_PUSH_KEY"]))
+        [private] = [path for path in (self.root / "kept").rglob("signing")]
+        self.assertEqual(self.signer_keys(), [self.public_half(private.read_text())])
+        self.assertEqual((private.stat().st_mode & 0o77, private.parent.stat().st_mode & 0o77), (0, 0))
+        self.assertEqual(self.kept(), ["signing", "signing.pub"])
+
+    def test_it_protects_then_admits_then_stores_the_push_key_alone(self) -> None:
+        result = self.run_script("set-up")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        policy = "POST environments/release/deployment-branch-policies"
+        self.assertEqual(self.state()["calls"], ["POST rulesets", "PUT environments/release", policy, policy, "repo deploy-key add", "secret set RELEASE_PUSH_KEY"])
+        self.assert_set_up()
+        # While the old push credential can still write a release branch, a stored signing key could be read by what it writes.
+        self.assertNotIn("RELEASE_SIGNING_KEY", self.state()["environment_secrets"])
+        self.assertEqual(self.state()["repository_secrets"], {"RELEASE_DEPLOY_KEY": "old"})
+        calls = self.state()["calls"]
         self.assertEqual(self.run_script("set-up").returncode, 0)
-        self.assertEqual((self.state(), self.signers.read_text()), (state, before))
+        self.assertEqual(self.state()["calls"], calls)
+        self.assert_set_up()
+
+    def test_it_is_put_right_by_running_it_again_from_any_failure(self) -> None:
+        self.assertEqual(self.run_script("set-up").returncode, 0)
+        calls = self.state()["count"]
+        for when in ("fail_at", "fail_late"):
+            for number in range(1, calls + 1):
+                with self.subTest(when, call=number):
+                    self.setUp()
+                    self.state(**{when: number})
+                    self.run_script("set-up")
+                    self.state(**{when: 0})
+                    result = self.run_script("set-up")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assert_set_up()
+
+    def test_it_is_put_right_when_the_signers_file_could_not_be_written(self) -> None:
+        self.signers.chmod(0o444)
+        self.assertNotEqual(self.run_script("set-up").returncode, 0)
+        self.signers.chmod(0o644)
+        self.assertEqual(self.run_script("set-up").returncode, 0)
+        self.assert_set_up()
+
+    def test_it_is_put_right_when_a_key_was_half_made(self) -> None:
+        for left in (["signing.new"], ["signing.new", "signing.new.pub"], ["signing.pub"], ["push.new"]):
+            with self.subTest(left):
+                self.setUp()
+                directory = self.root / "kept" / "github-runner-release"
+                directory.mkdir(parents=True, mode=0o700)
+                for name in left:
+                    (directory / name).write_text("half\n")
+                result = self.run_script("set-up")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assert_set_up()
+
+    def test_a_deploy_key_whose_private_half_is_lost_is_replaced(self) -> None:
+        self.state(keys=[*self.state()["keys"], {"id": 901, "title": "release-environment", "last_used": None, "read_only": False, "key": "ssh-ed25519 LOST"}])
+        self.assertEqual(self.run_script("set-up").returncode, 0)
+        self.assert_set_up()
+
+    def test_a_signer_whose_private_half_is_nowhere_stops_it(self) -> None:
+        self.signers.write_text('# signers\nrelease@github-runner.exadev.com namespaces="release@github-runner.exadev.com" ssh-ed25519 LOST\n')
+        result = self.run_script("set-up")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("private half", result.stderr)
 
     def test_any_step_that_fails_stops_it_before_a_key(self) -> None:
         for call in ("GET rulesets", "POST rulesets", "GET rules/branches/3.x", "GET environments", "PUT environments/release", "POST environments/release/deployment-branch-policies", "GET environments/release/deployment-branch-policies"):
@@ -224,39 +303,73 @@ class SetUpTest(ReleaseEnvironment):
         self.assert_stops_with_no_key("RELEASE_PUSH_KEY")
 
 
-class RetireTest(ReleaseEnvironment):
+class FinishTest(ReleaseEnvironment):
     def setUp(self) -> None:
         super().setUp()
-        self.branches = {name: {".github/workflows/release.yml": "ssh-key: ${{ secrets.RELEASE_PUSH_KEY }}\n", "galaxy.yml": f"name: x\nversion: {version}\n"} for name, version in (("main", "4.30.0"), ("3.x", "3.41.0"))}
-        self.releases = {f"v{version}": [f"exadev-github_runner-{version}.tar.gz", f"exadev-github_runner-{version}.tar.gz.sig"] for version in ("4.30.0", "3.41.0")}
-        old = self.state()["keys"]
-        self.state(branches=self.branches, releases=self.releases, environment_secrets={"RELEASE_SIGNING_KEY": "s", "RELEASE_PUSH_KEY": "p"}, keys=[*old, {"id": 900, "title": "release-environment", "last_used": "2027-01-02", "read_only": False, "key": "new"}])
+        self.assertEqual(self.run_script("set-up").returncode, 0)
+        self.merge()
+        self.state(calls=[], count=0)
 
-    def test_it_removes_the_old_secret_and_key_alone(self) -> None:
-        result = self.run_script("retire-old-key")
-        self.assertEqual(result.returncode, 0, result.stderr)
+    def assert_finished(self) -> None:
         state = self.state()
-        self.assertEqual(state["calls"], ["secret delete RELEASE_DEPLOY_KEY", "DELETE keys/7"])
         self.assertEqual((state["repository_secrets"], [key["title"] for key in state["keys"]]), ({}, ["release-environment"]))
         self.assertEqual(sorted(state["environment_secrets"]), ["RELEASE_PUSH_KEY", "RELEASE_SIGNING_KEY"])
+        self.assertEqual(self.signer_keys(), [self.public_half(state["environment_secrets"]["RELEASE_SIGNING_KEY"])])
+        self.assertEqual(self.kept(), [])
 
-    def test_it_removes_nothing_while_a_branch_may_still_need_it(self) -> None:
-        old_workflow = {**self.branches, "3.x": {**self.branches["3.x"], ".github/workflows/release.yml": "ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}\n"}}
-        new_key = self.state()["keys"]
+    def test_the_old_credential_goes_before_the_signing_key_is_stored(self) -> None:
+        result = self.run_script("finish")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.state()["calls"], ["secret delete RELEASE_DEPLOY_KEY", "DELETE keys/7", "secret set RELEASE_SIGNING_KEY"])
+        self.assert_finished()
+        self.assertEqual(self.run_script("finish").returncode, 0)
+        self.assert_finished()
+
+    def test_it_is_put_right_by_running_it_again_from_any_failure(self) -> None:
+        self.assertEqual(self.run_script("finish").returncode, 0)
+        calls = self.state()["count"]
+        for when in ("fail_at", "fail_late"):
+            for number in range(1, calls + 1):
+                with self.subTest(when, call=number):
+                    self.setUp()
+                    self.state(**{when: number})
+                    self.run_script("finish")
+                    state = self.state(**{when: 0})
+                    if "RELEASE_SIGNING_KEY" in state["environment_secrets"]:
+                        self.assertEqual((state["repository_secrets"], len(state["keys"])), ({}, 1))
+                    result = self.run_script("finish")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assert_finished()
+
+    def test_nothing_is_removed_or_stored_before_both_branches_are_ready(self) -> None:
+        state = self.state()
+        files, other = state["branches"]["main"], "secrets.RELEASE_DEPLOY_KEY"
         for name, changes in {
-            "3.x still names the old secret": {"branches": old_workflow},
-            "3.x's release is unsigned": {"releases": {**self.releases, "v3.41.0": ["exadev-github_runner-3.41.0.tar.gz"]}},
-            "main has no such release": {"releases": {"v3.41.0": self.releases["v3.41.0"]}},
-            "the push secret was never stored": {"environment_secrets": {"RELEASE_SIGNING_KEY": "s"}},
-            "the new key was never used": {"keys": [new_key[0], {**new_key[1], "last_used": None}]},
-            "a read failed": {"fail": ["GET contents/galaxy.yml"]},
+            "3.x names the old secret": {"branches": {"main": files, "3.x": {**files, ".github/workflows/release.yml": other}}},
+            "main names both": {"branches": {"3.x": files, "main": {**files, ".github/workflows/release.yml": files[".github/workflows/release.yml"] + other}}},
+            "3.x lacks the signer": {"branches": {"main": files, "3.x": {**files, SIGNERS: "# signers\n"}}},
+            "the push secret is missing": {"environment_secrets": {}},
+            "the new deploy key is missing": {"keys": state["keys"][:1]},
+            "3.x is no longer protected": {"rulesets": state["rulesets"][:1], "rulesets_ignored": True},
+            "the environment admits another branch": {"policies": [*state["policies"], {"name": "*", "type": "branch"}]},
         }.items():
             with self.subTest(name):
                 self.setUp()
                 self.state(**changes)
-                result = self.run_script("retire-old-key")
-                self.assertNotEqual(result.returncode, 0, result.stdout)
-                self.assertEqual(self.state()["calls"], [])
+                self.assertNotEqual(self.run_script("finish").returncode, 0)
+                after = self.state()
+                self.assertEqual(after["repository_secrets"], {"RELEASE_DEPLOY_KEY": "old"})
+                self.assertIn("semantic-release", [key["title"] for key in after["keys"]])
+                self.assertNotIn("RELEASE_SIGNING_KEY", after["environment_secrets"])
+                self.assertEqual(self.kept(), ["signing", "signing.pub"])
+
+    def test_another_key_that_can_push_keeps_the_signing_key_out(self) -> None:
+        # Every deploy key that may write bypasses the rulesets.
+        self.state(keys=[*self.state()["keys"], {"id": 8, "title": "someone's", "last_used": None, "read_only": False, "key": "ssh-ed25519 X"}])
+        result = self.run_script("finish")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("someone's", result.stderr)
+        self.assertNotIn("RELEASE_SIGNING_KEY", self.state()["environment_secrets"])
 
 
 del ReleaseEnvironment
