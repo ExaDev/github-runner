@@ -9,8 +9,9 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+import jinja2
 import yaml
-from test_host_agent import DEFAULTS, ROLE, TASKS, agent, configuration, flatten, state
+from test_host_agent import AGENT, DEFAULTS, ROLE, TASKS, agent, configuration, flatten, state
 
 from plugins.filter import desired_state
 
@@ -39,19 +40,73 @@ def facts(node: Any) -> set[str]:
     return found
 
 
+def tasks_in(node: Any) -> list[dict[str, Any]]:
+    """Every task of a task file, a block's own included."""
+    found: list[dict[str, Any]] = []
+    for task in node or []:
+        found += [task, *(inner for part in ("block", "rescue", "always") for inner in tasks_in(task.get(part)))]
+    return found
+
+
+def rendered(text: str, **variables: Any) -> str:
+    """Return text as the role's own defaults give it. A name that is not among them or variables fails the test, rather than leaving a file unread."""
+    for _ in range(10):
+        if "{{" not in text:
+            return text
+        text = jinja2.Environment(undefined=jinja2.StrictUndefined).from_string(text).render({**DEFAULTS, **variables})
+    raise AssertionError(f"{text} does not resolve")
+
+
+def sources(task: dict[str, Any], module: str) -> list[str]:
+    """The file names a template or include task takes, one for each item of its loop."""
+    given = task[module]
+    name = given if isinstance(given, str) else given.get("src") or given.get("file")
+    if "{{" not in name:
+        return [name]
+    found = []
+    for item in task["loop"]:
+        item = {key: rendered(value) for key, value in item.items()} if isinstance(item, dict) else rendered(item)
+        found.append(rendered(name, item=item))
+    return found
+
+
 def evaluated() -> set[Path]:
     """Every task file and template the agent's runs reach."""
     reached: set[Path] = set()
     pending = [TASKS / name for name in ENTRY_POINTS]
     while pending:
         path = pending.pop()
-        if path in reached or not path.is_file():
+        if path in reached:
             continue
         reached.add(path)
-        text = path.read_text()
-        pending += [TASKS / name for name in re.findall(r"include_tasks:\s*([\w/.-]+\.yml)", text)]
-        pending += [ROLE / "templates" / name for name in re.findall(r"[\w./-]+\.j2", text)]
+        for task in tasks_in(yaml.safe_load(path.read_text())):
+            if {"ansible.builtin.import_tasks", "ansible.builtin.include_role", "ansible.builtin.import_role", "ansible.builtin.include_vars"} & set(task) or re.search(r"lookup\(.{0,20}template", str(task)):
+                raise AssertionError(f"{path.name}: {task['name']} reads a file this does not follow")
+            if "ansible.builtin.include_tasks" in task:
+                # The name is relative to the file's own directory or to tasks/.
+                for name in sources(task, "ansible.builtin.include_tasks"):
+                    pending.append(path.parent / name if (path.parent / name).is_file() else TASKS / name)
+            if "ansible.builtin.template" in task:
+                for name in sources(task, "ansible.builtin.template"):
+                    template = ROLE / "templates" / name
+                    if re.search(r"{%-?\s*(include|import|from|extends)", template.read_text()):
+                        raise AssertionError(f"{name} reads a template this does not follow")
+                    reached.add(template)
     return reached
+
+
+def settings_read() -> set[str]:
+    """Every variable of the role's those files, the agent itself and the defaults they lead to name."""
+    source = (ROLE / "defaults" / "main.yml").read_text()
+    defaults = dict(re.findall(r"^(github_runner_\w+):(.*(?:\n[ -].*)*)", source, re.MULTILINE))
+    read: set[str] = set()
+    pending = [name for path in (*evaluated(), AGENT) for name in re.findall(r"github_runner_\w+", path.read_text())]
+    while pending:
+        name = pending.pop()
+        if name not in read:
+            read.add(name)
+            pending += re.findall(r"github_runner_\w+", defaults.get(name, ""))
+    return read
 
 
 class AcceptedSettingsTest(unittest.TestCase):
@@ -123,16 +178,40 @@ class AcceptedSettingsTest(unittest.TestCase):
 
     def test_no_other_text_of_the_state_can_add_a_line_or_a_command(self) -> None:
         for text in ("a\nK3S_VERSION=other", "$(id)", "`id`", 'a" b', "a'b", "a;b", "a\\b", "a|b", "a&b"):
-            for where in ("address", "tls_sans", "candidate"):
+            for where in ("address", "tls_sans", "candidate", "peer", "headscale"):
                 document = state()
                 if where == "address":
                     document["node"]["address"] = text
                 elif where == "tls_sans":
                     document["node"]["tls_sans"] = ["server-a", text]
+                elif where == "peer":
+                    document["peers"][0]["address"] = text
+                elif where == "headscale":
+                    document["cluster"]["headscale"] = {"url": text, "server": "server-b", "standby": ""}
                 else:
                     document["api_candidates"][0]["address"] = text
                 with self.subTest(text=text, where=where), self.assertRaisesRegex(agent.AgentError, "characters"):
                     agent.accept_settings(document, configuration(Path("/w"), installed_variables={}))
+
+    def test_what_a_peer_is_called_or_keeps_to_itself_blocks_no_other_host(self) -> None:
+        document = state()
+        document["peers"][0].update({"host": "büro 'mac'", "native_bin_dir": "/opt/größe/bin", "docker_context": "l'été", "compose_project": "p"})
+        document["cluster"]["bootstrap"] = "büro 'mac'"
+        document["cluster"]["headscale"] = {"url": "https://mesh.example.com", "server": "büro 'mac'", "standby": ""}
+        accepted = agent.accept_settings(document, configuration(Path("/w"), installed_variables={}))
+        self.assertEqual(accepted["peers"][0], {"host": "büro 'mac'", "node_name": "server-b", "address": "server-b.example.ts.net", "role": "server", "eligible": False, "native": False})
+        self.assertEqual(accepted["cluster"], document["cluster"])
+
+    def test_a_peer_s_lan_address_still_refuses_an_apply(self) -> None:
+        document = state()
+        document["peers"][0]["etcd_lan_address"] = "192.0.2.4"
+        self.assertEqual(agent.accept_settings(document, configuration(Path("/w"), installed_variables={}))["peers"][0]["etcd_lan_address"], "192.0.2.4")
+
+    def test_the_names_left_unchecked_are_written_to_no_file(self) -> None:
+        for path in evaluated():
+            if path.suffix == ".j2":
+                # The expressions alone, without the comments around them.
+                self.assertNotRegex(" ".join(re.findall(r"{[{%].*?[%}]}", path.read_text(), re.DOTALL)), r"inventory_hostname|\.bootstrap|topology|\.peers|candidate\.key", path.name)
 
     def test_a_run_goes_no_further_than_the_refusal(self) -> None:
         document = state(**{f"{PREFIX}native_k3s_sha256": "0" * 64})
@@ -149,19 +228,16 @@ class AcceptedSettingsTest(unittest.TestCase):
 class ClassificationTest(unittest.TestCase):
     """host_agent_settings.json names every setting the agent's runs read, so that a new one is decided on rather than taken."""
 
+    def test_the_files_read_are_those_an_apply_reads(self) -> None:
+        names = {str(path.relative_to(ROLE)) for path in evaluated()}
+        # Chosen by a loop over the units' names, over a list of files, and by name.
+        self.assertLessEqual({"templates/native/k3s-agent.service.j2", "templates/native/k3s.service.j2", "templates/native/server.yaml.j2", "templates/env.j2", "tasks/native/k3s_binary.yml"}, names)
+
     def test_every_setting_the_per_host_part_reads_is_classified(self) -> None:
-        source = (ROLE / "defaults" / "main.yml").read_text()
-        text = {name: block for name, block in re.findall(r"^(github_runner_\w+):(.*(?:\n[ -].*)*)", source, re.MULTILINE)}
-        read: set[str] = set()
-        pending = [name for path in evaluated() for name in re.findall(r"github_runner_\w+", path.read_text())]
-        while pending:
-            name = pending.pop()
-            if name not in read:
-                read.add(name)
-                pending += re.findall(r"github_runner_\w+", text.get(name, ""))
-        self.assertIn(f"{PREFIX}native_k3s_sha256", read)
-        set_by_the_role = set().union(*(facts(yaml.safe_load(path.read_text())) for path in TASKS.rglob("*.yml")))
-        undecided = (read & set(DEFAULTS)) - set(PUBLISHED) - set(INSTALLED) - set_by_the_role
+        read = settings_read()
+        self.assertLessEqual({f"{PREFIX}native_k3s_sha256", f"{PREFIX}native_tailscale_cli"}, read)
+        worked_out = set().union(*(facts(yaml.safe_load(path.read_text())) for path in evaluated() if path.suffix == ".yml"))
+        undecided = (read & set(DEFAULTS)) - set(PUBLISHED) - set(INSTALLED) - worked_out
         self.assertEqual(sorted(undecided), [], "add each to host_agent_settings.json: under published only if no value of it can choose what root downloads or runs")
 
     def test_no_published_setting_names_a_source_an_image_or_a_place(self) -> None:
