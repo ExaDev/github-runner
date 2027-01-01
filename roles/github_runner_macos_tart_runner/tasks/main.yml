@@ -27,7 +27,7 @@
       ansible.builtin.include_tasks: stop_supervisors.yml
       vars:
         github_runner_macos_tart_runner_stop_labels: >-
-          {{ [github_runner_macos_tart_runner_launchd_label] + (github_runner_macos_tart_runner_installed_agents.files | map(attribute='path') | map('basename') | map('regex_replace', '\\.plist$', '') | list) }}
+          {{ [github_runner_macos_tart_runner_launchd_label] + (github_runner_macos_tart_runner_installed_agents.files | map(attribute='path') | map('basename') | map('regex_replace', '[.]plist$', '') | list) }}
 
     - name: Remove the disabled supervisors' launch agents
       ansible.builtin.file:
