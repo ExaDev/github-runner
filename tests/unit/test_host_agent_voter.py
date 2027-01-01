@@ -19,7 +19,7 @@ from unittest import mock
 
 import yaml
 
-from test_host_agent import DEFAULTS, ROLE, ROOT, TASKS, Evaluation, agent, configuration
+from test_host_agent import DEFAULTS, ROLE, ROOT, TASKS, Evaluation, agent, configuration, installed_for
 from test_host_agent_apply import APPLY_DOCKER, CREDENTIAL, ETCD_LABEL, FakeApi, FakeShell, change, change_restart, enabled_state, node
 
 DOMAIN = "github-runner.exadev.com/"
@@ -714,7 +714,7 @@ class TaskTest(Evaluation):
         project = self.work / "home" / ".github-runner"
         (project / "k3s").mkdir(exist_ok=True)
         (project / ".env").write_text("K3S_NODE_LABELS=github-runner.exadev.com/link=wired\nK3S_IMAGE_MAXIMUM_GC_AGE=24h\n")
-        records, returncode = agent.run_play(voter_state(), self.configuration, check=False, part=part, extra_environment={"DOCKER_LOG": str(self.log)}, **options)
+        records, returncode = agent.run_play(voter_state(), installed_for(voter_state(), self.configuration), check=False, part=part, extra_environment={"DOCKER_LOG": str(self.log)}, **options)
         return records, returncode
 
     def docker(self, role: str = "server", pull: int = 0) -> str:
@@ -753,7 +753,7 @@ case "$1 $2" in
 
     def test_the_actuator_s_files_are_compared_and_never_written(self) -> None:
         (self.work / "bin" / "docker").write_text(self.docker())
-        report, records = agent.check(voter_state(), self.configuration, extra_environment={"DOCKER_LOG": str(self.log)})
+        report, records = agent.check(voter_state(), installed_for(voter_state(), self.configuration), extra_environment={"DOCKER_LOG": str(self.log)})
         self.assertIn("role_actuator_files.yml", {record["file"] for record in records if record["changed"]}, report)
         included = [task.get("ansible.builtin.include_tasks") for task in yaml.safe_load((TASKS / "host_part.yml").read_text())]
         self.assertLess(included.index("role_actuator_files.yml"), included.index("compose_files_in_use.yml"), "in a check run that file shortens the list of Compose files the settings name")

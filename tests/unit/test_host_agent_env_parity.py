@@ -15,7 +15,7 @@ from unittest import mock
 
 import yaml
 
-from test_host_agent import DEFAULTS, ROOT, TASKS, Evaluation, agent, configuration
+from test_host_agent import DEFAULTS, ROOT, TASKS, Evaluation, agent, configuration, installed_for
 from test_host_agent_apply import APPLY_DOCKER
 
 SITE = ROOT / "tests" / "host_state" / "render_env_site.yml"
@@ -87,14 +87,14 @@ class ParityTest(Evaluation):
         self.configuration.update(host=host, node_name=host)
         secrets = {"k3s-token": TOKEN, "mesh-join-key": KEY}
         with mock.patch.dict(os.environ, {"DOCKER_LOG": str(self.log)}):
-            _, records = agent.check(document, self.configuration, secrets=secrets, extra_environment={"DOCKER_LOG": str(self.log)})
+            _, records = agent.check(document, installed_for(document, self.configuration), secrets=secrets, extra_environment={"DOCKER_LOG": str(self.log)})
         env = [record for record in records if record["file"] == "env_file.yml" and record["task"].endswith("Template .env for this node")]
         self.assertEqual(len(env), 1, "the agent evaluated .env")
         self.assertEqual([record["task"] for record in records if record["failed"]], [])
         if env[0]["changed"]:
             (self.work / "home" / ".github-runner" / "k3s").mkdir(exist_ok=True)
             with mock.patch.dict(os.environ, {"DOCKER_LOG": str(self.log)}):
-                agent.run_play(document, self.configuration, check=False, secrets=secrets, extra_environment={"DOCKER_LOG": str(self.log)})
+                agent.run_play(document, installed_for(document, self.configuration), check=False, secrets=secrets, extra_environment={"DOCKER_LOG": str(self.log)})
             self.assertEqual((self.work / "home" / ".github-runner" / ".env").read_text(), site)
         self.assertFalse(env[0]["changed"])
         return site

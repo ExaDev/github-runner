@@ -93,8 +93,16 @@ def configuration(work: Path, **overrides: Any) -> dict[str, Any]:
         "node_containers": ["github-runner-k3s", "github-runner-k3s-agent"],
         "docker_environment": {},
         "annotation": DEFAULTS["github_runner_cluster_host_agent_annotation"],
+        "native": False,
+        "installed_variables": {},
         **overrides,
     }
+
+
+def installed_for(document: dict[str, Any], configuration: dict[str, Any]) -> dict[str, Any]:
+    """Return configuration as a run of site.yml with document's own settings leaves it, which is what the agent holds the published state to."""
+    settings = json.loads((ROOT / agent.SETTINGS_FILE).read_text())
+    return {**configuration, "native": document["node"]["native"], "installed_variables": {name: value for name, value in document["variables"].items() if name in settings["published"] or name in settings["installed"]}}
 
 
 def tree(root: Path) -> dict[str, bytes]:
@@ -117,7 +125,7 @@ class Evaluation(unittest.TestCase):
 
     def evaluate(self, document: dict[str, Any]) -> dict[str, Any]:
         with mock.patch.dict(os.environ, {"DOCKER_LOG": str(self.log)}):
-            report = agent.evaluate(document, self.configuration, extra_environment={"DOCKER_LOG": str(self.log)})
+            report = agent.evaluate(document, installed_for(document, self.configuration), extra_environment={"DOCKER_LOG": str(self.log)})
         assert isinstance(report, dict)
         return report
 
