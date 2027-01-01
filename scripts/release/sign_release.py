@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Sign a release's collection tarball, leaving the signature beside it as <tarball>.sig, for the host agents that verify it before they install the release.
+"""Sign a release's collection tarball (`sign <tarball>`), leaving the signature beside it as <tarball>.sig, or check the one there (`verify <tarball>`).
 
-Called from .releaserc.json's @semantic-release/exec prepareCmd with the tarball as the only argument, after the build and before anything is published, so a failure here publishes nothing. The private key is the RELEASE_SIGNING_KEY environment variable, a secret of the repository's release environment (docs/releases.md). The signature is then verified by the agent's own code against the signers file this release is built from, so a key that hosts would refuse fails the release.
+The release workflow signs in a job of its own, which is given the archive and nothing that built it, with the private key in the RELEASE_SIGNING_KEY environment variable, a secret of the repository's release environment (docs/releases.md). .releaserc.json's prepareCmd then verifies, which needs no key, before the release commit and tag are made. Both check with the host agent's own code against the signers file this release is built from, so a signature that hosts would refuse fails the release with nothing published.
 """
 
 from __future__ import annotations
@@ -27,30 +27,45 @@ def load_agent() -> ModuleType:
     return module
 
 
-def main() -> None:
-    if len(sys.argv) != 2:
-        raise SystemExit(f"usage: {sys.argv[0]} <tarball>")
-    tarball = Path(sys.argv[1])
+def verify(agent: ModuleType, tarball: Path, signature: bytes) -> None:
+    """Exit with the reason unless hosts that trust this checkout's signers would accept signature for tarball."""
+    try:
+        agent.verify_release(tarball.read_bytes(), signature, REPO_ROOT / agent.RELEASE_SIGNERS)
+    except agent.AgentError as error:
+        raise SystemExit(f"hosts would refuse {tarball.name}, checked against {agent.RELEASE_SIGNERS}: {error}") from error
+
+
+def sign(agent: ModuleType, tarball: Path) -> bytes:
+    """Return the signature of tarball by the key in KEY_VARIABLE."""
     # An absent GitHub secret is an empty variable.
     key = os.environ.get(KEY_VARIABLE, "").strip()
     if not key:
         raise SystemExit(f"{KEY_VARIABLE} is not set, and a release is never published unsigned; docs/releases.md says how a maintainer makes the key")
-    agent = load_agent()
-    archive = tarball.read_bytes()
     with tempfile.TemporaryDirectory() as scratch:
         key_file = Path(scratch) / "key"
         key_file.touch(mode=0o600)
         # OpenSSH cannot read a private key without its last newline, which `gh secret set` strips.
         key_file.write_text(key + "\n")
-        signed = subprocess.run([agent.SSH_KEYGEN, "-q", "-Y", "sign", "-n", agent.RELEASE_NAMESPACE, "-f", str(key_file)], input=archive, capture_output=True, check=False)
+        signed = subprocess.run([agent.SSH_KEYGEN, "-q", "-Y", "sign", "-n", agent.RELEASE_NAMESPACE, "-f", str(key_file)], input=tarball.read_bytes(), capture_output=True, check=False)
     if signed.returncode != 0:
         raise SystemExit(f"ssh-keygen could not sign {tarball.name}: {signed.stderr.decode().strip()}")
-    try:
-        agent.verify_release(archive, signed.stdout, REPO_ROOT / agent.RELEASE_SIGNERS)
-    except agent.AgentError as error:
-        raise SystemExit(f"hosts would refuse {tarball.name}, signed with {KEY_VARIABLE} and checked against {agent.RELEASE_SIGNERS}: {error}") from error
-    tarball.with_name(tarball.name + agent.SIGNATURE_SUFFIX).write_bytes(signed.stdout)
-    print(f"Signed {tarball.name}")
+    return signed.stdout
+
+
+def main() -> None:
+    if len(sys.argv) != 3 or sys.argv[1] not in ("sign", "verify"):
+        raise SystemExit(f"usage: {sys.argv[0]} sign|verify <tarball>")
+    agent, tarball = load_agent(), Path(sys.argv[2])
+    signature_file = tarball.with_name(tarball.name + agent.SIGNATURE_SUFFIX)
+    if sys.argv[1] == "sign":
+        signature = sign(agent, tarball)
+        verify(agent, tarball, signature)
+        signature_file.write_bytes(signature)
+    elif signature_file.is_file():
+        verify(agent, tarball, signature_file.read_bytes())
+    else:
+        raise SystemExit(f"{tarball.name} has no signature, so hosts would refuse it")
+    print(f"{tarball.name} carries a signature hosts accept")
 
 
 if __name__ == "__main__":
