@@ -1,3 +1,9 @@
+## [4.29.3](https://github.com/ExaDev/github-runner/compare/v4.29.2...v4.29.3) (2027-01-01)
+
+### Bug Fixes
+
+* **host-agent:** pass the role user no more groups than the system takes ([3153cd8](https://github.com/ExaDev/github-runner/commit/3153cd886a9883906f1c7cab4ea8af3a73098136))
+
 ## [4.29.2](https://github.com/ExaDev/github-runner/compare/v4.29.1...v4.29.2) (2026-12-31)
 
 ### Bug Fixes
