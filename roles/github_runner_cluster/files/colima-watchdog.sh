@@ -85,6 +85,13 @@ read_vm() {
   COLIMA_HOME="$colima_home" perl "$vm_reader" "$WATCHDOG_PROFILE" 2>&1
 }
 
+# True while the profile is stopped, or about to be, on purpose.
+held() {
+  local until
+  until="$(cat "$hold_file" 2>/dev/null)"
+  is_number "$until" && [ "$until" -gt "$(date +%s)" ]
+}
+
 # Exits when the profile is stopped, or about to be, on purpose. The failures counted so far say nothing of the VM that comes back.
 leave_a_held_profile() {
   local until now
@@ -319,7 +326,8 @@ if [ "$probe" -eq 0 ]; then
   healthy=0
   # The checks that failed, each after a blank.
   problems=''
-  check_service_rules || problems="$problems node_restart_failed"
+  # A node that comes back from a stop on purpose writes its rules in its own time, and whoever stopped it waits for it.
+  held || check_service_rules || problems="$problems node_restart_failed"
   bound_storage || problems="$problems storage_unreadable"
   check_host_mount
   case $? in
