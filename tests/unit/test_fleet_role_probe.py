@@ -14,6 +14,7 @@ import http.server
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -698,6 +699,21 @@ class LateTest(ProbeCase):
             output, _ = process.communicate(timeout=60)
         # The pause that was under way when it stopped may have had all of its ten milliseconds left.
         self.assertGreaterEqual(float(output), stopped_s * 1000 - 10)
+
+    def test_a_stall_is_read_wherever_in_the_loop_it_falls(self) -> None:
+        # The stall is put at a named command by a trap bash runs before it, so nothing here depends on when a signal lands. The loop's condition is between two pauses, where no pause is under way to be late.
+        for place, command in (("between two pauses", '[ "$stopping" = false ]'), ("going into a pause", 'read -r -t "$pause" -u "$pipe"')):
+            with self.subTest(place), tempfile.TemporaryDirectory() as directory:
+                setup = Path(directory) / "env"
+                setup.write_text(
+                    "set -o functrace\nseen=0\n"
+                    f"stall() {{ [ \"$1\" = {shlex.quote(command)} ] || return 0; seen=$((seen + 1)); if [ \"$seen\" = 3 ]; then sleep 0.5; fi; }}\n"
+                    "trap 'stall \"$BASH_COMMAND\"' DEBUG\n"
+                )
+                env = {**os.environ, "BASH_ENV": str(setup), "ELECTION_TIMEOUT_MS": "1000", "NODE_LINK": str(NODE_LINK), "FLEET_REGRADE_CORE": str(REGRADE_CORE)}
+                completed = subprocess.run(["bash", str(SCRIPT), "check", "late"], env=env, capture_output=True, text=True, check=False)
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                self.assertGreaterEqual(float(completed.stdout), 490)
 
     def test_a_stall_between_two_samples_is_in_the_next_one(self) -> None:
         self.cluster.nodes = [node("me", eligible=True)]
