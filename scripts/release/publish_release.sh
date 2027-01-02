@@ -64,17 +64,27 @@ push() {
     git push --atomic "git@github.com:${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${GITHUB_REF_NAME}" "refs/tags/${tag}" "refs/notes/semantic-release-${tag}"
 }
 
+# The releases of this tag, drafts included, which GitHub's read of a release by its tag leaves out.
+releases_of_tag() {
+  gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" | jq -c --arg tag "$tag" 'map(select(.tag_name == $tag))'
+}
+
 release() {
-  local latest=false
+  local latest=false found drafts id wanted held
   [ "$(cat "$state")" != superseded ] || return 0
-  if gh release view "$tag" > /dev/null 2>&1; then
-    echo "${tag} has its release already."
-    return
+  found=$(releases_of_tag)
+  # gh uploads to a draft and publishes it last, so a draft is what an earlier attempt left when it was cut off.
+  drafts=$(jq -r '.[] | select(.draft) | .id' <<< "$found")
+  for id in $drafts; do gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/${id}"; done
+  if jq -e 'all(.draft)' <<< "$found" > /dev/null; then
+    if [ "$GITHUB_REF_NAME" = main ]; then latest=true; fi
+    gh release create "$tag" --verify-tag --title "$tag" --notes-file "$notes" "--latest=${latest}" \
+      "${assets}/${archive}#Ansible collection tarball" "${assets}/${archive}.sig#Signature of the Ansible collection tarball"
   fi
-  if [ "$GITHUB_REF_NAME" = main ]; then latest=true; fi
-  # gh publishes the release only once both files are uploaded.
-  gh release create "$tag" --verify-tag --title "$tag" --notes-file "$notes" "--latest=${latest}" \
-    "${assets}/${archive}#Ansible collection tarball" "${assets}/${archive}.sig#Signature of the Ansible collection tarball"
+  # The job succeeds only on a published release that holds both files as they were signed.
+  wanted=$(cd "$assets" && sha256sum "$archive" "${archive}.sig" | sed -E 's/^([0-9a-f]+) +(.*)$/\2 sha256:\1/' | sort)
+  held=$(releases_of_tag | jq -r '.[] | select(.draft | not) | .assets[] | select(.state == "uploaded") | "\(.name) \(.digest)"' | sort)
+  [ "$held" = "$wanted" ] || fail "the published release ${tag} does not hold the archive and its signature as they were signed; it holds: ${held:-nothing}"
 }
 
 case "${1:-}" in
