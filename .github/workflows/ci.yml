@@ -299,7 +299,6 @@ jobs:
           tar -tzf "$tarball" | grep -Fx roles/github_runner_cluster/files/docker-compose.yml
           tar -tzf "$tarball" | grep -Fx roles/github_runner_cluster/files/k3s/node-entrypoint.sh
           tar -tzf "$tarball" | grep -Fx roles/github_runner_cluster/files/node-link.sh
-          tar -tzf "$tarball" | grep -Fx roles/github_runner_cluster/files/release_signers
           for file in Dockerfile fleet-regrade.sh fleet-regrade-core.sh fleet-regrade-k3s.sh fleet-regrade-docker.sh fleet-regrade-systemd.sh; do
             tar -tzf "$tarball" | grep -Fx "roles/github_runner_cluster/files/regrade/${file}"
           done

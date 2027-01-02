@@ -17,5 +17,5 @@ docker-compose.mesh.yml
 /headscale/
 node_modules/
 *.tar.gz
-*.tar.gz.sig
+*.tar.gz.sigstore.json
 .ansible/

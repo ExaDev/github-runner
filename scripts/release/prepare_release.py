@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Make this checkout that of a release: `prepare_release.py <version> <notes file>` puts the notes at the top of CHANGELOG.md and stamps the version (stamp_version.py).
 
-The build job runs it before it builds the archive and the publish job before it commits, each in a checkout of its own. The version and the notes come from the plan job, which runs npm packages, so the version must be a release's and newer than the one here before anything is written.
+The release workflow's build job runs it before it builds the archive, so that the archive holds what the release commit will: semantic-release's own changelog plugin and the same stamping write that commit. The version and the notes come from the plan job, which runs npm packages, so the version must be a release's and newer than the one here before anything is written.
 """
 
 from __future__ import annotations

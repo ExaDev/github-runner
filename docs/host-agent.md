@@ -13,7 +13,7 @@ Files are in `/Library/github-runner-host-agent` on macOS and `/usr/local/lib/gi
 
 ## What root runs
 
-The unit runs as root, so no user may be able to change anything it runs. No interpreter on the host is used, a Homebrew, mise or system Python included: the role downloads the CPython [python-build-standalone](https://github.com/astral-sh/python-build-standalone) release that the [`github_runner_standalone_python`](../roles/github_runner_standalone_python/README.md) role pins, checks its SHA-256, and unpacks it into the agent's directory. macOS and Linux on arm64 and x86-64 are pinned; other platforms fail the run. The download needs the host to reach GitHub and PyPI. `ansible-core` is pinned to the release running the play; its dependencies are resolved by pip and not pinned by checksum.
+The unit runs as root, so no user may be able to change anything it runs. No interpreter on the host is used, a Homebrew, mise or system Python included: the role downloads the CPython [python-build-standalone](https://github.com/astral-sh/python-build-standalone) release that the [`github_runner_standalone_python`](../roles/github_runner_standalone_python/README.md) role pins, checks its SHA-256, and unpacks it into the agent's directory. macOS and Linux on arm64 and x86-64 are pinned; other platforms fail the run. The download needs the host to reach GitHub and PyPI. The [GitHub CLI](https://github.com/cli/cli) that verifies releases is installed beside it in the same way, from its own pinned release and checksum: root must not run one that Homebrew made writable by a user. `ansible-core` is pinned to the release running the play; its dependencies are resolved by pip and not pinned by checksum.
 
 One check, made by the role and again by the agent, refuses any file or directory in the agent's directory, its interpreter, and every directory they or the unit are reached through, following links, that is not owned by root or that its group or others may write. A sticky directory such as `/tmp` is refused too.
 
@@ -117,27 +117,37 @@ A Docker host may not be on the mesh itself, since Tailscale runs in the node's 
 
 ## New releases
 
-The agent evaluates and applies only state composed by the release it holds. With `github_runner_cluster_host_agent_update: true` (a YAML boolean, off by default, set and published like the apply setting) it takes up a newer one itself: when the published state names a later version of the same major, it downloads `exadev-github_runner-<version>.tar.gz` from that version's GitHub release, verifies its signature, unpacks it beside the current install, replaces its copy of the role, its callback, its configuration and itself, and starts again as the new agent.
+The agent evaluates and applies only state composed by the release it holds. With `github_runner_cluster_host_agent_update: true` (a YAML boolean, off by default, set and published like the apply setting) it takes up a newer one itself: when the published state names a later version of the same major, it downloads `exadev-github_runner-<version>.tar.gz` from that version's GitHub release, verifies that this repository's release workflow built it, unpacks it beside the current install, replaces its copy of the role, its callback, its configuration and itself, and starts again as the new agent.
 
 ### Who can publish code the host runs as root
 
-The new `agent.py` runs as root. So turning this on trusts whoever can have a release of [ExaDev/github-runner](https://github.com/ExaDev/github-runner/releases) signed: anyone who can merge to a branch it releases from, which holds the release workflow too, administer the repository or its `release` environment, or read one of that environment's keys. Write access to the releases alone is not enough, since a replaced tarball has no valid signature. This is the same repository an operator installs the collection from and runs as root with `site.yml`; what changes is that a host takes a new release up without an operator choosing to.
+The new `agent.py` runs as root. So turning this on trusts whoever can push to the branch [ExaDev/github-runner](https://github.com/ExaDev/github-runner/releases) releases this major version from, which holds the release workflow too. **The check below is worth no more than that branch's protection:** it means something only while nobody can push to `main`, or to `3.x`, without review, and nothing else can, a deploy key that bypasses the branch's rules included. Write access to the releases alone is not enough, since a replaced archive has no valid attestation. That is the same repository an operator installs the collection from and runs as root with `site.yml`; what changes is that a host takes a new release up without an operator choosing to.
 
 The cluster, the fleet's repository and the reconciler cannot supply the code of an update. They only name its version, and the agent refuses one that is not newer than its own, so they cannot put back a release with a known fault either, or one of another major version.
 
 ### What the host verifies
 
 - The source is fixed in the installed agent: this repository's release, over HTTPS checked against the system's certificate authorities, never a URL from the cluster.
-- The archive must carry a signature (`<archive>.sig`) by a key in `roles/github_runner_cluster/files/release_signers` of the release the host holds, never of the download. The system's `/usr/bin/ssh-keygen` checks it (OpenSSH 8.1 or newer), itself changeable by root alone, before anything of the archive is read. A release with no signature, or another one, is refused.
-- The archive's manifest must name the version asked for, so a signed release cannot be served as another.
+- The release must carry an [artifact attestation](https://docs.github.com/en/actions/concepts/security/artifact-attestations) (`<archive>.sigstore.json`), which `gh attestation verify` has to accept before anything of the archive is read. It says that this very file was built by this repository's `.github/workflows/release.yml`, run for the branch this major version is released from, on a GitHub-hosted runner. No key is kept anywhere: the workflow is identified to [Sigstore](https://www.sigstore.dev/) by GitHub. A release without one, or with another's, is refused, and nothing is installed in its place.
+- The agent's own pinned `gh` makes the check, with no login and none of a user's configuration. It fetches Sigstore's trusted roots, so the host must reach `tuf-repo-cdn.sigstore.dev` and `tuf-repo.github.com`; one that cannot takes up no release.
+- The archive's manifest must name the version asked for, so an attested release cannot be served as another.
 - It may hold only regular files and directories inside itself, within a size bound.
 - The unpacked tree must be changeable by root alone, and its agent must start on this host's interpreter and read the configuration this install writes; otherwise the current install stays and the run reports why.
 
-The signature covers the collection and nothing else: it says that the release workflow built the archive, not that what was merged is sound, and nothing about the settings in the published state, which the role is run with whether or not updates are on. A setting that chooses what the host downloads or runs is not made safe by it.
+The attestation covers the collection and nothing else. It does not say that what was merged is sound, and says nothing about the settings in the published state, which the role is run with whether or not updates are on.
 
-How the keys are held and replaced, and the order in which to turn updates on, is in [docs/releases.md](releases.md#the-signing-key).
+An agent whose major version moves to a maintenance branch of its own goes on asking for the branch it was released from, so it takes up nothing released from the new one until `site.yml` has installed a release made there.
 
-The interpreter and `ansible-core` stay as `site.yml` installed them; a release that needs newer ones fails its check run and waits for `site.yml`, which also goes back to an older release.
+### Turning updates on for the first time
+
+An agent from a release older than the first attested one verifies nothing, so it must not be what takes that release up.
+
+1. Keep `github_runner_cluster_host_agent_update` off on every host.
+2. Once the first attested release is out, [verify it by hand](releases.md#verifying-a-release-by-hand), install it in the fleet's repository and run `site.yml` on every host. Each agent now has the check and its `gh`.
+3. On one host, set `github_runner_cluster_host_agent_update: true` and run `site.yml`. When the next release is out and published as the desired state, check that the host took it up: its `configuration.json` names that release and `status.json` no longer reads `version_mismatch`.
+4. Then set it on the others.
+
+The interpreter, `gh` and `ansible-core` stay as `site.yml` installed them; a release that needs newer ones fails its check run and waits for `site.yml`, which also goes back to an older release.
 
 ## Native nodes
 
