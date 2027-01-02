@@ -63,18 +63,17 @@ POLL_SECONDS = 15
 UPDATE_SETTING = "github_runner_cluster_host_agent_update"
 # Where a release is downloaded from. The repository is fixed here, in the installed agent: the cluster names a version, never a source.
 RELEASE_URL = "https://github.com/ExaDev/github-runner/releases/download/v{version}/exadev-github_runner-{version}.tar.gz"
-# Its detached signature, which scripts/release/sign_release.py makes, is the asset of the same name with this after it.
-SIGNATURE_SUFFIX = ".sig"
-# The public keys a release may be signed with, in ssh-keygen's allowed signers format, as a path inside the collection. They are read from the installed release, never from the download.
-RELEASE_SIGNERS = "roles/github_runner_cluster/files/release_signers"
-# Who the signers file names as the signer, and the namespace that keeps a signature the same key made for another use from passing for a release's.
-RELEASE_SIGNER = "release@github-runner.exadev.com"
-RELEASE_NAMESPACE = "release@github-runner.exadev.com"
-# The system's own, by its path on macOS and Linux: root must not run one a user's Homebrew put earlier on a PATH.
-SSH_KEYGEN = "/usr/bin/ssh-keygen"
+# The attestation that the release workflow built it, as a Sigstore bundle, is the asset of the same name with this after it. gh reads a bundle only from a name that ends in .json.
+BUNDLE_SUFFIX = ".sigstore.json"
+# What has to have built a release for root to run it here: this repository's release workflow, run for the branch this major version is released from. The branch is fixed too, since an update never crosses a major version.
+RELEASE_REPOSITORY = "ExaDev/github-runner"
+RELEASE_WORKFLOW = "ExaDev/github-runner/.github/workflows/release.yml"
+RELEASE_REF = "refs/heads/main"
+# gh fetches Sigstore's trusted roots before it verifies, and tries each fetch again.
+VERIFY_TIMEOUT_SECONDS = 120
 RELEASE_VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
 # Raised when a release's agent needs something of configuration.json that an older install did not write, so that such a release waits for site.yml.
-CONFIGURATION_PROTOCOL = 1
+CONFIGURATION_PROTOCOL = 3
 # Far above what the collection's archive holds; a bound on what root will read into memory and write.
 MAX_RELEASE_BYTES = 50 * 1024 * 1024
 # The task files whose changes an apply makes: files a node's container reads when it is next started or recreated, so writing them restarts nothing.
@@ -951,24 +950,22 @@ def download(url: str) -> bytes:
     return body
 
 
-def verify_release(archive: bytes, signature: bytes, signers: Path) -> None:
-    """Return only when signature is a release signature of archive by a key that signers names for it.
+def verify_release(archive: bytes, bundle: bytes, gh: str) -> None:
+    """Return only when bundle attests that the release workflow built archive, for the branch releases of this major version come from, on a runner of GitHub's.
 
-    :raises AgentError: it is not, or the system's ssh-keygen or the signers file cannot be relied on.
+    gh is run with no login and a home of its own, which is gone afterwards: a bundle given as a file needs none, and nothing a user configured has a say.
+
+    :raises AgentError: it does not, or gh could not fetch the trusted roots to tell.
     """
-    problems = untrusted(paths=[SSH_KEYGEN])
-    if problems:
-        raise AgentError(f"the release's signature cannot be checked: {'; '.join(problems)}")
-    if not signers.is_file():
-        raise AgentError("the installed release holds no release signers, so no download can be trusted; run site.yml")
     with tempfile.TemporaryDirectory() as scratch:
-        # ssh-keygen reads what was signed from standard input and the signature from a file alone.
-        signature_file = Path(scratch) / "signature"
-        signature_file.write_bytes(signature)
-        command = [SSH_KEYGEN, "-Y", "verify", "-f", str(signers), "-I", RELEASE_SIGNER, "-n", RELEASE_NAMESPACE, "-s", str(signature_file)]
-        verified = subprocess.run(command, input=archive, capture_output=True, timeout=REQUEST_TIMEOUT_SECONDS, check=False).returncode == 0
+        archive_file, bundle_file = Path(scratch) / "release.tar.gz", Path(scratch) / f"release.tar.gz{BUNDLE_SUFFIX}"
+        archive_file.write_bytes(archive)
+        bundle_file.write_bytes(bundle)
+        command = [gh, "attestation", "verify", str(archive_file), "--bundle", str(bundle_file), "--repo", RELEASE_REPOSITORY, "--signer-workflow", RELEASE_WORKFLOW, "--source-ref", RELEASE_REF, "--deny-self-hosted-runners"]
+        environment = {"HOME": scratch, "PATH": "/usr/bin:/bin", "GH_NO_UPDATE_NOTIFIER": "1", "GH_TELEMETRY": "false"}
+        verified = subprocess.run(command, env=environment, cwd=scratch, stdin=subprocess.DEVNULL, capture_output=True, timeout=VERIFY_TIMEOUT_SECONDS, check=False).returncode == 0
     if not verified:
-        raise AgentError("the release is not signed by a key the installed release trusts")
+        raise AgentError(f"the release could not be verified as built by {RELEASE_WORKFLOW} for {RELEASE_REF}")
 
 
 def unpack(archive: bytes, destination: Path) -> None:
@@ -1007,7 +1004,7 @@ def _replace(path: Path, content: bytes) -> None:
 def update(configuration: Mapping[str, Any], version: str, directory: Path, fetch: Callable[[str], bytes] = download, trusted: Callable[[Path], list[str]] | None = None) -> None:
     """Replace this install's copy of the role, its agent and configuration with release version's.
 
-    The release comes from the repository's GitHub release over HTTPS, never from the cluster, which only names the version; an older one than the installed is refused, so the cluster cannot put back a release with a known fault, and so is another major version, whose breaking changes a run of site.yml takes up. Nothing of the download is read before its signature is verified against the keys the installed release trusts. Everything is unpacked and checked beside the current install, which stays whole until the last file is moved into place.
+    The release comes from the repository's GitHub release over HTTPS, never from the cluster, which only names the version; an older one than the installed is refused, so the cluster cannot put back a release with a known fault, and so is another major version, whose breaking changes a run of site.yml takes up. Nothing of the download is read before its attestation is verified. Everything is unpacked and checked beside the current install, which stays whole until the last file is moved into place.
 
     :raises AgentError: why the release was not taken up; nothing of the current install has changed.
     """
@@ -1019,6 +1016,9 @@ def update(configuration: Mapping[str, Any], version: str, directory: Path, fetc
         raise AgentError(f"release {version} is not newer than the installed {current}; only site.yml goes back")
     if wanted.group(1) != installed.group(1):
         raise AgentError(f"release {version} is another major version than the installed {current}; only site.yml crosses one")
+    judge = trusted or (lambda path: untrusted(trees=[str(path)]))
+    if judge(Path(configuration["gh"])):
+        raise AgentError("the gh that verifies releases could be changed by another user")
     releases = directory / "releases"
     releases.mkdir(mode=0o755, exist_ok=True)
     staged, final = releases / f".{version}", releases / version
@@ -1032,18 +1032,17 @@ def update(configuration: Mapping[str, Any], version: str, directory: Path, fetc
         url = RELEASE_URL.format(version=version)
         archive = fetch(url)
         try:
-            signature = fetch(url + SIGNATURE_SUFFIX)
+            bundle = fetch(url + BUNDLE_SUFFIX)
         except urllib.error.HTTPError as error:
             if error.code != http.client.NOT_FOUND:
                 raise
-            raise AgentError(f"release {version} has no signature") from error
-        installed_collection = Path(configuration["collections_path"]) / "ansible_collections" / "exadev" / "github_runner"
-        verify_release(archive, signature, installed_collection / RELEASE_SIGNERS)
+            raise AgentError(f"release {version} has no attestation") from error
+        verify_release(archive, bundle, configuration["gh"])
         unpack(archive, collection)
         manifest = json.loads((collection / "MANIFEST.json").read_text())["collection_info"]
         role = collection / "roles" / "github_runner_cluster"
         agent_file = role / "files" / "host_agent" / "agent.py"
-        if manifest["version"] != version or not agent_file.is_file() or not (collection / RELEASE_SIGNERS).is_file():
+        if manifest["version"] != version or not agent_file.is_file():
             raise AgentError("the download is not that release of the collection")
         text = agent_file.read_text()
         protocol = re.search(r"^CONFIGURATION_PROTOCOL = (\d+)$", text, re.MULTILINE)
@@ -1052,8 +1051,7 @@ def update(configuration: Mapping[str, Any], version: str, directory: Path, fetc
         # It has to start on this host's interpreter before it takes this one's place.
         if subprocess.run([sys.executable, "-I", str(agent_file), "check-trust", "--path", "/"], capture_output=True, timeout=REQUEST_TIMEOUT_SECONDS, check=False).returncode != 0:
             raise AgentError("the release's agent does not start on this host")
-        problems = (trusted or (lambda tree: untrusted(trees=[str(tree)])))(staged)
-        if problems:
+        if judge(staged):
             raise AgentError("the unpacked release could be changed by another user")
         staged.rename(final)
     except (OSError, tarfile.TarError, ValueError, KeyError, subprocess.TimeoutExpired) as error:

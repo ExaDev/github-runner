@@ -1,5 +1,5 @@
 ---
-# Works out, from the standalone Python role's pins, the interpreter and virtualenv this host's agent runs from, for tasks/host_agent_install.yml.
+# Works out, from the standalone Python role's pins, the interpreter and virtualenv this host's agent runs from, and the gh it verifies releases with, for tasks/host_agent_install.yml.
 
 - name: Work out the interpreter and virtualenv this host's agent runs from
   # Both names carry the pin, so a changed interpreter is installed beside the old one and its virtualenv is made anew. Nothing here runs what is already installed, which has not been checked yet.
@@ -13,8 +13,15 @@
       Darwin-x86_64: x86_64-apple-darwin
       Linux-aarch64: aarch64-unknown-linux-gnu
       Linux-x86_64: x86_64-unknown-linux-gnu
+    github_runner_cluster_host_agent_gh_archives:
+      Darwin-arm64: macOS_arm64.zip
+      Darwin-x86_64: macOS_amd64.zip
+      Linux-aarch64: linux_arm64.tar.gz
+      Linux-x86_64: linux_amd64.tar.gz
   ansible.builtin.set_fact:
     github_runner_cluster_host_agent_triple: "{{ github_runner_cluster_host_agent_python_triples[ansible_facts['system'] ~ '-' ~ ansible_facts['architecture']] }}"
     github_runner_cluster_host_agent_python_dir: "python-{{ github_runner_cluster_host_agent_python_version }}-{{ github_runner_cluster_host_agent_python_release }}"
     github_runner_cluster_host_agent_interpreter: "{{ github_runner_cluster_host_agent_dir }}/python-{{ github_runner_cluster_host_agent_python_version }}-{{ github_runner_cluster_host_agent_python_release }}/bin/python3"
     github_runner_cluster_host_agent_venv: "venv-{{ github_runner_cluster_host_agent_ansible_core_version }}-python-{{ github_runner_cluster_host_agent_python_version }}-{{ github_runner_cluster_host_agent_python_release }}"
+    github_runner_cluster_host_agent_gh_archive: "{{ github_runner_cluster_host_agent_gh_archives[ansible_facts['system'] ~ '-' ~ ansible_facts['architecture']] }}"
+    github_runner_cluster_host_agent_gh: "{{ github_runner_cluster_host_agent_dir }}/gh-{{ github_runner_cluster_host_agent_gh_version }}/bin/gh"

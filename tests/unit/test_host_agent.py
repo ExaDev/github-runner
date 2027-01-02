@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import base64
 import getpass
+import hashlib
 import importlib.util
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -505,7 +507,7 @@ class InterpreterTest(unittest.TestCase):
             self.assertIn(triple, text)
 
     def test_the_download_is_checked(self) -> None:
-        [download] = [task for task in self.tasks if "ansible.builtin.get_url" in task]
+        [download] = [task for task in self.tasks if "ansible.builtin.get_url" in task]  # gh's has tests of its own below.
         self.assertTrue(download["ansible.builtin.get_url"]["checksum"].startswith("sha256:"))
         self.assertIs(download["become"], True)
 
@@ -558,6 +560,51 @@ class InstallTasksRunTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         version, release = InterpreterTest.PINS["github_runner_standalone_python_version"], InterpreterTest.PINS["github_runner_standalone_python_release"]
         self.assertIn(f"got {self.work}/agent/python-{version}-{release}/bin/python3 venv-9.9-python-{version}-{release}", done.stdout)
+
+    def install_gh(self, content: bytes | None = None) -> subprocess.CompletedProcess[str]:
+        """Install an archive shaped as GitHub's for this platform, whose checksum is pinned, or content in its place."""
+        name = f"gh_9.8.7_{'macOS' if sys.platform == 'darwin' else 'linux'}_{'arm64' if platform.machine() in ('arm64', 'aarch64') else 'amd64'}"
+        suffix = ".zip" if sys.platform == "darwin" else ".tar.gz"
+        source = self.work / "source" / name / "bin"
+        source.mkdir(parents=True, exist_ok=True)
+        (source / "gh").write_text("#!/bin/sh\n")
+        (source / "gh").chmod(0o775)
+        archive = Path(shutil.make_archive(str(self.work / name), "zip" if suffix == ".zip" else "gztar", self.work / "source"))
+        checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+        if content is not None:
+            archive.write_bytes(content)
+        (self.work / "agent").mkdir(exist_ok=True)
+        pins = {name.removeprefix("gh_9.8.7_") + suffix: checksum}
+        return self.play([self.include("host_agent_pins.yml"), self.include("host_agent_gh.yml")], github_runner_cluster_host_agent_gh_version="9.8.7", github_runner_cluster_host_agent_gh_sha256=pins, github_runner_cluster_host_agent_gh_url=archive.as_uri(), github_runner_cluster_host_agent_ansible_core_version="9.9")
+
+    def test_gh_is_installed_from_the_pinned_archive_alone(self) -> None:
+        done = self.install_gh()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual([path.name for path in (self.work / "agent").iterdir()], ["gh-9.8.7"])
+        installed = self.work / "agent" / "gh-9.8.7" / "bin" / "gh"
+        self.assertEqual(installed.stat().st_mode & 0o777, 0o755)
+        self.assertIn("changed=0", self.install_gh().stdout)
+
+    def test_a_gh_of_another_checksum_is_not_installed(self) -> None:
+        done = self.install_gh(b"another gh")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("checksum", done.stdout)
+        self.assertFalse((self.work / "agent" / "gh-9.8.7").exists())
+
+    def test_gh_is_pinned_for_every_platform_the_interpreter_is(self) -> None:
+        pins = DEFAULTS["github_runner_cluster_host_agent_gh_sha256"]
+        facts = str(yaml.safe_load((TASKS / "host_agent_pins.yml").read_text()))
+        self.assertEqual(len(pins), len(InterpreterTest.PINS["github_runner_standalone_python_platform_sha256"]))
+        for archive, checksum in pins.items():
+            self.assertRegex(checksum, r"^[0-9a-f]{64}$", archive)
+            self.assertIn(archive, facts)
+
+    def test_gh_is_in_place_before_the_directory_is_checked_and_an_old_one_goes(self) -> None:
+        tasks = list(flatten(yaml.safe_load((TASKS / "host_agent_install.yml").read_text())))
+        included = [task.get("ansible.builtin.include_tasks") for task in tasks]
+        self.assertLess(included.index("host_agent_gh.yml"), included.index("host_agent_check.yml"))
+        [left] = [task for task in tasks if task.get("name") == "Read what an earlier interpreter or gh left"]
+        self.assertLessEqual({"gh-*", ".gh-staging", "gh.archive"}, set(left["ansible.builtin.find"]["patterns"]))
 
     def test_an_untrusted_agent_directory_fails_the_play_before_anything_after_the_check(self) -> None:
         if os.getuid() == 0:

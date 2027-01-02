@@ -51,11 +51,11 @@
     - name: Work out what the agent runs from
       ansible.builtin.include_tasks: host_agent_pins.yml
 
-    - name: Read what an earlier interpreter left
+    - name: Read what an earlier interpreter or gh left
       become: true
       ansible.builtin.find:
         paths: "{{ github_runner_cluster_host_agent_dir }}"
-        patterns: ["python-*", "venv-*", ".python-staging", "python.tar.gz"]
+        patterns: ["python-*", "venv-*", ".python-staging", "python.tar.gz", "gh-*", ".gh-staging", "gh.archive"]
         file_type: any
         hidden: true
       register: github_runner_cluster_host_agent_leftovers
@@ -68,7 +68,8 @@
       loop: >-
         {{ github_runner_cluster_host_agent_leftovers.files | map(attribute='path')
            | reject('in', [github_runner_cluster_host_agent_dir ~ '/' ~ github_runner_cluster_host_agent_python_dir,
-                           github_runner_cluster_host_agent_dir ~ '/' ~ github_runner_cluster_host_agent_venv]) | list }}
+                           github_runner_cluster_host_agent_dir ~ '/' ~ github_runner_cluster_host_agent_venv,
+                           github_runner_cluster_host_agent_gh | dirname | dirname]) | list }}
 
     - name: Read whether the interpreter is installed
       become: true
@@ -120,6 +121,9 @@
           loop:
             - "{{ github_runner_cluster_host_agent_dir }}/python.tar.gz"
             - "{{ github_runner_cluster_host_agent_staging }}"
+
+    - name: Install the gh the agent verifies releases with
+      ansible.builtin.include_tasks: host_agent_gh.yml
 
     - name: Place the agent and its callback
       become: true
@@ -244,6 +248,7 @@
           apply: "{{ github_runner_cluster_host_agent_apply | bool }}"
           restart: "{{ github_runner_cluster_host_agent_restart | bool }}"
           update: "{{ github_runner_cluster_host_agent_update | bool }}"
+          gh: "{{ github_runner_cluster_host_agent_gh }}"
           project_dir: "{{ github_runner_cluster_dir }}"
           runner_wait_seconds: "{{ github_runner_cluster_native_runner_wait_timeout | int }}"
           ready_seconds: "{{ github_runner_cluster_server_ready_timeout | int }}"
