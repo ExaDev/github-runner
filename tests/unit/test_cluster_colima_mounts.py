@@ -66,6 +66,8 @@ class TheList(unittest.TestCase):
     def test_a_folder_inside_another_is_shared_through_it(self) -> None:
         # Colima refuses to start with overlapping mounts (checkOverlappingMounts in environment/vm/lima/yaml.go).
         self.assertEqual(wanted({"path": f"{CLUSTER}/regrade"}, {"path": CLUSTER, "writable": True}), [{"path": CLUSTER, "writable": True}])
+        # A name that only starts the same is no overlap: Colima compares the paths with a slash at their end (CleanPath in util/util.go).
+        self.assertEqual(wanted({"path": f"{CLUSTER}-cache"}), [{"path": CLUSTER, "writable": True}, {"path": f"{CLUSTER}-cache", "writable": False}])
         self.assertEqual(wanted({"path": f"{HOME}/data"}, {"path": f"{HOME}/data-2"}), [{"path": CLUSTER, "writable": True}, {"path": f"{HOME}/data", "writable": False}, {"path": f"{HOME}/data-2", "writable": False}])
 
     def test_a_writable_folder_inside_a_read_only_one_is_refused(self) -> None:
@@ -120,6 +122,48 @@ class WhatItWouldCutOff(unittest.TestCase):
         self.assertEqual(self.cut(f"true {HOME}/data/out", f"false {HOME}/data/in", folders=folders), [f"{HOME}/data/out (writable)"])
 
 
+class WhatAComposeFileBinds(unittest.TestCase):
+    """The binds of an operator's own Compose file, read before the VM is stopped or created: no container may have them yet."""
+
+    def binds(self, text: str) -> list[str]:
+        result: list[str] = mounts.cluster_colima_compose_binds(text, "extra.yml", CLUSTER, HOME)
+        return result
+
+    def test_every_form_of_a_bind_is_found(self) -> None:
+        text = """
+services:
+  k3s:
+    volumes: ["./local:/a", "~/data:/b:ro", "${HOME}/c:/c", "$HOME/d:/d:ro,z", "${UNSET:-/srv}/e:/e", "named:/f", {type: bind, source: ../g, target: /g, read_only: true}, {type: volume, source: named, target: /h}, /anonymous]
+  none: {}
+volumes:
+  named: {}
+  disk: {driver: local, driver_opts: {type: none, o: bind, device: /Users/example/disk}}
+secrets:
+  key: {file: ./key}
+  outside: {external: true}
+configs:
+  conf: {file: /Users/example/conf}
+"""
+        self.assertEqual(
+            self.binds(text),
+            [f"true {CLUSTER}/local", f"false {HOME}/data", f"true {HOME}/c", f"false {HOME}/d", "true /srv/e", f"false {HOME}/g", f"true {HOME}/disk", f"false {CLUSTER}/key", f"false {HOME}/conf"],
+        )
+
+    def test_composes_own_tags_and_an_empty_file_are_read(self) -> None:
+        self.assertEqual(self.binds("services:\n  k3s:\n    volumes: !override\n      - ./x:/x\n    ports: !reset null\n"), [f"true {CLUSTER}/x"])
+        self.assertEqual(self.binds(""), [])
+
+    def test_a_source_that_cannot_be_worked_out_is_refused_by_name(self) -> None:
+        with self.assertRaisesRegex(mounts.AnsibleFilterError, "extra.yml.*DATA_DIR"):
+            self.binds("services: {k3s: {volumes: ['${DATA_DIR}/x:/x']}}")
+
+    def test_one_under_the_home_that_is_not_shared_is_named_whatever_the_vm_shares_now(self) -> None:
+        for text in ("", listing(WHOLE_HOME)):
+            plan = mounts.cluster_colima_mounts_plan(text, "node", wanted(), HOME)
+            binds = [f"true {HOME}/elsewhere", f"true {CLUSTER}/x", "true /srv/guest"]
+            self.assertEqual(mounts.cluster_colima_mounts_cut_off(binds, plan, HOME), [f"{HOME}/elsewhere"])
+
+
 class TheWayBack(unittest.TestCase):
     """files/colima-previous-mounts.sh, which restarts the profile with the folders the role saved."""
 
@@ -137,6 +181,11 @@ class TheWayBack(unittest.TestCase):
         colima.write_text(f'#!/bin/sh\necho "${{COLIMA_HOME:--}} $*" >> "{self.calls}"\n')
         colima.chmod(0o755)
 
+    def folder(self, name: str) -> Path:
+        path = self.work.parent / "folders" / name
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
     def run_script(self) -> subprocess.CompletedProcess[str]:
         # As over SSH, where the PATH has neither colima nor docker.
         env = {"PATH": "/usr/bin:/bin", "HOME": str(self.work), "COLIMA_BRIDGE_PID_DIR": str(self.work / "none")}
@@ -146,24 +195,37 @@ class TheWayBack(unittest.TestCase):
         for home, shown in (("", "-"), ("/opt/colima-home", "/opt/colima-home")):
             with self.subTest(home=home):
                 self.calls.write_text("")
-                (self.work / "previous-mounts-node").write_text(f"{self.path}\n{home}\n{HOME}:w\n/opt/with space\n")
+                folders = [self.folder("home"), self.folder("with space"), self.folder("a, b # c")]
+                (self.work / "previous-mounts-node").write_text(f'{self.path}\n{home}\n{folders[0]}:w\n{folders[1]}\n"{folders[2]}:/at:w"\n')
                 result = self.run_script()
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(self.calls.read_text().splitlines(), [f"{shown} stop --profile node", f"{shown} start --profile node --activate=false --mount {HOME}:w --mount /opt/with space"])
+                self.assertEqual(self.calls.read_text().splitlines(), [f"{shown} stop --profile node", f"{shown} start --profile node --activate=false --mount {folders[0]}:w --mount {folders[1]} --mount \"{folders[2]}:/at:w\""])
+
+    def test_a_folder_that_cannot_be_put_back_is_refused_before_anything_stops(self) -> None:
+        here = self.folder("here")
+        file = self.work / "file"
+        file.touch()
+        for line in ("relative:w", str(self.work / "missing") + ":w", str(file), f'"{here}', ""):
+            with self.subTest(line=line):
+                (self.work / "previous-mounts-node").write_text(f"{self.path}\n\n{here}:w\n{line}\n")
+                self.assertEqual(self.run_script().returncode, 2)
+                self.assertEqual(self.calls.read_text(), "")
 
     def test_the_watchdog_leaves_the_profile_alone_while_it_runs_and_has_it_back_after(self) -> None:
-        # The watchdog starts a stopped VM, here with the folders the script is to replace.
         hold = self.work.parent / "colima-watchdog-node" / "state" / "stopped-until"
         hold.parent.mkdir(parents=True)
-        (self.work / "previous-mounts-node").write_text(f"{self.path}\n\n{HOME}:w\n")
-        colima = self.work / "colima"
-        colima.write_text(f'#!/bin/sh\n[ "$(cat "{hold}")" -gt "$(date +%s)" ] && echo held >> "{self.calls}"\nexit "${{STUB_EXIT:-0}}"\n')
-        self.assertEqual(self.run_script().returncode, 0)
-        self.assertEqual(self.calls.read_text().splitlines(), ["held", "held"])
-        self.assertFalse(hold.exists())
-        hold.write_text("99999999999\n")
-        self.run_script()
-        self.assertEqual(hold.read_text(), "99999999999\n")
+        (self.work / "previous-mounts-node").write_text(f"{self.path}\n\n{self.folder('x')}:w\n")
+        (self.work / "colima").write_text(f'#!/bin/sh\n[ "$(cat "{hold}")" -gt "$(date +%s)" ] && echo held >> "{self.calls}"\n')
+        # Nothing there, a time that has run out, one that is no time, and one a person set for longer.
+        for before in (None, "1\n", "tomorrow\n", "99999999999\n"):
+            with self.subTest(before=before):
+                self.calls.write_text("")
+                hold.unlink(missing_ok=True)
+                if before is not None:
+                    hold.write_text(before)
+                self.assertEqual(self.run_script().returncode, 0)
+                self.assertEqual(self.calls.read_text().splitlines(), ["held", "held"])
+                self.assertEqual(hold.read_text() if hold.exists() else None, before)
 
     def test_nothing_is_stopped_when_nothing_was_saved(self) -> None:
         for saved in (None, "", "/usr/bin:/bin\n/opt/colima-home\n"):
@@ -173,8 +235,12 @@ class TheWayBack(unittest.TestCase):
                 self.assertEqual(self.run_script().returncode, 2)
                 self.assertEqual(self.calls.read_text(), "")
 
+    def test_a_folder_colima_could_not_be_given_again_is_named(self) -> None:
+        plan = mounts.cluster_colima_mounts_plan(listing({"location": "/a:b", "writable": True}, {"location": "/c$d", "writable": True}, {"location": "/e", "writable": True}), "node", wanted(), HOME)
+        self.assertEqual(plan["unrestorable"], ["/a:b", "/c$d"])
+
     def test_what_the_vm_shares_now_is_given_as_colima_takes_it(self) -> None:
-        for shared, expected in (([WHOLE_HOME], [f"{HOME}:w"]), ([{"location": "/a/", "mountPoint": "/b/", "writable": True}], ["/a:/b:w"]), ([], ["none"])):
+        for shared, expected in (([WHOLE_HOME], [f"{HOME}:w"]), ([{"location": "/a/", "mountPoint": "/b/", "writable": True}], ["/a:/b:w"]), ([{"location": "/a, b", "writable": True}], ['"/a, b:w"']), ([], ["none"])):
             with self.subTest(shared=shared):
                 self.assertEqual(mounts.cluster_colima_mounts_plan(listing(*shared), "node", wanted(), HOME)["previous"], expected)
 

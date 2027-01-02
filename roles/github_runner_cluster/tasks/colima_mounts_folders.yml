@@ -8,20 +8,56 @@
     mode: "0755"
   loop: "{{ github_runner_cluster_colima_own_dirs }}"
 
-- name: Read whether the other folders the VM is to share exist
+- name: Read whether the folders the VM is to share, and those it shares now, are there
+  # Those it shares now because files/colima-previous-mounts.sh has to be able to put them back.
   ansible.builtin.stat:
-    path: "{{ item.path }}"
+    path: "{{ item }}"
     get_checksum: false
   register: github_runner_cluster_colima_mounts_stat
-  loop: "{{ github_runner_cluster_colima_mounts_plan.wanted | rejectattr('path', 'in', github_runner_cluster_colima_own_dirs) | list }}"
-  loop_control:
-    label: "{{ item.path }}"
+  loop: "{{ (github_runner_cluster_colima_mounts_plan.wanted + github_runner_cluster_colima_mounts_plan.shared) | map(attribute='path') | unique | reject('in', github_runner_cluster_colima_own_dirs) | list }}"
 
-- name: Fail if one of them does not
+- name: Fail if one of them is no folder
   vars:
-    github_runner_cluster_colima_mounts_missing: "{{ github_runner_cluster_colima_mounts_stat.results | rejectattr('stat.isdir', 'defined') | map(attribute='item.path') | list }}"
+    github_runner_cluster_colima_mounts_missing: >-
+      {{ github_runner_cluster_colima_mounts_stat.results | rejectattr('stat.isdir', 'defined') | map(attribute='item') | list
+         + github_runner_cluster_colima_mounts_stat.results | selectattr('stat.isdir', 'defined') | rejectattr('stat.isdir') | map(attribute='item') | list }}
   ansible.builtin.fail:
     msg: >-
-      {{ inventory_hostname }} has no folder {{ github_runner_cluster_colima_mounts_missing | join(', ') }}, which its Colima VM is to share
-      (github_runner_cluster_colima_extra_mounts). Create it or correct the path. The VM was not touched.
+      {{ github_runner_cluster_colima_mounts_missing | join(', ') }} is no folder on {{ inventory_hostname }}, and its Colima VM is to share it
+      (github_runner_cluster_colima_extra_mounts) or shares it now. Make the folder or correct the path. The VM was not touched.
   when: github_runner_cluster_colima_mounts_missing | length > 0
+
+- name: Fail if a folder the VM shares now could not be put back
+  ansible.builtin.fail:
+    msg: >-
+      The Colima VM of {{ inventory_hostname }} shares {{ github_runner_cluster_colima_mounts_plan.unrestorable | join(', ') }}, whose path
+      `colima start --mount` cannot be given, so a change of its folders could not be taken back. Move that folder, or change the mounts in the profile's
+      colima.yaml by hand. The VM was not touched.
+  when: github_runner_cluster_colima_mounts_plan.unrestorable | length > 0
+
+- name: Read the operator's own Compose files
+  # What they bind is in no container yet when the file is new, so the containers on the host do not show it.
+  ansible.builtin.slurp:
+    src: "{{ item.0 if item.0.startswith('/') else item.1 ~ '/' ~ item.0 }}"
+  register: github_runner_cluster_colima_mounts_compose
+  # Each with the project directory its relative paths start from.
+  loop: >-
+    {{ github_runner_cluster_compose_files | product([github_runner_cluster_dir]) | list
+       + (github_runner_cluster_headscale_compose_files | product([github_runner_cluster_headscale_dir or github_runner_cluster_dir ~ '/headscale']) | list
+          if github_runner_cluster_headscale_compose_files | length > 0 and github_runner_cluster_colima_runs_headscale | bool else []) }}
+  loop_control:
+    label: "{{ item.0 }}"
+
+- name: Fail if one of them binds a folder the VM is not to share
+  vars:
+    github_runner_cluster_colima_mounts_unshared: >-
+      {{ item.content | b64decode | exadev.github_runner.cluster_colima_compose_binds(item.item.0, item.item.1, ansible_facts['env']['HOME'])
+         | exadev.github_runner.cluster_colima_mounts_cut_off(github_runner_cluster_colima_mounts_plan, ansible_facts['env']['HOME']) }}
+  ansible.builtin.fail:
+    msg: >-
+      {{ item.item.0 }} binds {{ github_runner_cluster_colima_mounts_unshared | join(', ') }}, which the Colima VM of {{ inventory_hostname }} is not to share
+      (or not writable), so Docker would bind an empty folder of the VM's own. Add it to github_runner_cluster_colima_extra_mounts. The VM was not touched.
+  loop: "{{ github_runner_cluster_colima_mounts_compose.results }}"
+  loop_control:
+    label: "{{ item.item.0 }}"
+  when: github_runner_cluster_colima_mounts_unshared | length > 0

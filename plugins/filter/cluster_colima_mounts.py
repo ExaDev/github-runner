@@ -9,11 +9,18 @@ import posixpath
 import re
 from typing import Any
 
+import yaml
+
 from ansible.errors import AnsibleFilterError
 
 EXTRA_VARIABLE = "github_runner_cluster_colima_extra_mounts"
 # What `colima start --mount` gives a meaning of its own: a comma separates values and a quote groups them (pflag's StringSlice reads CSV), a colon separates the path from its flag (mountsFromFlag in abiosoft/colima cmd/start.go), and $ and ~ are expanded (CleanPath in util/util.go).
 MISREAD = re.compile(r'[,:"$~\x00-\x1f]')
+
+
+# What no quoting passes through `colima start --mount` as it is: the colon that ends the path, the variable Colima expands, and a control character, which the file the role saves the folders in could not hold either.
+UNRESTORABLE = re.compile(r'[:$\x00-\x1f]')
+VARIABLE = re.compile(r"\$(?:\$|\{(\w+)(?::?-([^}]*))?\}|(\w+))")
 
 
 def _inside(path: str, folder: str) -> bool:
@@ -73,8 +80,9 @@ def _shared(record: dict[str, Any], home: str) -> list[dict[str, Any]]:
 
 
 def _argument(folder: dict[str, Any]) -> str:
-    """A folder as `colima start --mount` takes it."""
-    return str(folder["path"]) + (f":{folder['at']}" if "at" in folder else "") + (":w" if folder["writable"] else "")
+    """A folder as `colima start --mount` takes it, quoted as CSV does when its path holds a comma or a double quote."""
+    value = str(folder["path"]) + (f":{folder['at']}" if "at" in folder else "") + (":w" if folder["writable"] else "")
+    return '"' + value.replace('"', '""') + '"' if re.search('[,"]', value) else value
 
 
 def _text(folders: list[dict[str, Any]]) -> str:
@@ -85,7 +93,7 @@ def cluster_colima_mounts_plan(listing: Any, profile: str, wanted: list[dict[str
     """Compare the folders a profile's VM shares with the ones wanted.
 
     :param listing: what files/colima_vm.pl printed for the profile: the folders are those of the instance's lima.yaml, which Colima writes at each start, so a change written to the profile's configuration and not applied yet still counts. Empty for a profile with no instance. :param profile: the Colima profile. :param wanted: what cluster_colima_mounts returned. :param home: the home directory of the user the VM runs as.
-    :returns: ``{"exists": <the profile has a VM>, "shared": [...], "wanted": [...], "changes": [<a sentence part, when they differ>], "arguments": [<the colima start arguments that set the folders wanted>], "previous": [<the value of each --mount that sets the folders shared now, none for a VM that shares nothing>]}``.
+    :returns: ``{"exists": <the profile has a VM>, "shared": [...], "wanted": [...], "changes": [<a sentence part, when they differ>], "arguments": [<the colima start arguments that set the folders wanted>], "previous": [<the value of each --mount that sets the folders shared now, none for a VM that shares nothing>], "unrestorable": [<the folders shared now that no --mount can name>]}``.
     :raises AnsibleFilterError: if the listing is not JSON.
     """
     try:
@@ -101,19 +109,85 @@ def cluster_colima_mounts_plan(listing: Any, profile: str, wanted: list[dict[str
         "changes": [] if shared == sorted(wanted, key=lambda folder: str(folder["path"])) else [f"shared folders from {_text(shared)} to {_text(wanted)}"],
         "arguments": [argument for folder in wanted for argument in ("--mount", _argument(folder))],
         "previous": [_argument(folder) for folder in shared] or ["none"],
+        "unrestorable": [folder["path"] for folder in shared if any(UNRESTORABLE.search(folder.get(key, "")) for key in ("path", "at"))],
     }
 
 
-def cluster_colima_mounts_cut_off(binds: list[str], plan: dict[str, Any]) -> list[str]:
+class _ComposeLoader(yaml.SafeLoader):
+    """Reads a Compose file's own tags (!reset, !override) as the value they stand on."""
+
+
+def _untagged(loader: yaml.SafeLoader, _suffix: str, node: yaml.Node) -> Any:
+    if isinstance(node, yaml.MappingNode):
+        return loader.construct_mapping(node, deep=True)
+    if isinstance(node, yaml.SequenceNode):
+        return loader.construct_sequence(node, deep=True)
+    return loader.construct_object(yaml.ScalarNode("tag:yaml.org,2002:null", ""))
+
+
+_ComposeLoader.add_multi_constructor("!", _untagged)
+
+
+def cluster_colima_compose_binds(text: str, name: str, directory: str, home: str) -> list[str]:
+    """Find what an operator's Compose file binds from the host: bind mounts, local volumes whose device is a folder, and the files of secrets and configs.
+
+    :param text: the file. :param name: what to call it in a message. :param directory: the project directory, which a relative path starts from. :param home: what ~ and HOME stand for.
+    :returns: one line each, ``<true when writable, else false> <absolute path>``, as cluster_colima_mounts_cut_off takes them.
+    :raises AnsibleFilterError: if a path holds a variable other than HOME that has no default, whose value only Compose knows.
+    """
+
+    def resolved(source: str) -> str:
+        def value(match: re.Match[str]) -> str:
+            variable = match[1] or match[3]
+            if variable is None:
+                return "$"
+            if variable == "HOME":
+                return home
+            if match[2] is None:
+                raise AnsibleFilterError(f"{name} binds {source!r} from the host, and only Compose knows its {variable}, so whether the Colima VM shares the folder cannot be checked. Write the path out.")
+            return match[2]
+
+        return VARIABLE.sub(value, source)
+
+    def absolute(path: str) -> str:
+        return posixpath.normpath(posixpath.join(directory, re.sub(r"^~(?=/|$)", home, path)))
+
+    found: list[str] = []
+
+    def bind(path: str, writable: bool) -> None:
+        found.append(f"{'true' if writable else 'false'} {absolute(path)}")
+
+    document = yaml.load(text, Loader=_ComposeLoader) or {}  # noqa: S506 - a subclass of SafeLoader
+    for service in (document.get("services") or {}).values():
+        for volume in (service or {}).get("volumes") or []:
+            if isinstance(volume, dict):
+                if volume.get("type") == "bind":
+                    bind(resolved(volume["source"]), not volume.get("read_only", False))
+                continue
+            source, _, rest = resolved(volume).partition(":")
+            if rest and source.startswith(("/", ".", "~")):
+                bind(source, "ro" not in rest.partition(":")[2].split(","))
+    for volume in (document.get("volumes") or {}).values():
+        options = (volume or {}).get("driver_opts") or {}
+        if "bind" in str(options.get("o", "")).split(","):
+            bind(resolved(options["device"]), True)
+    for kind in ("secrets", "configs"):
+        for entry in (document.get(kind) or {}).values():
+            if entry.get("file"):
+                bind(resolved(entry["file"]), False)
+    return found
+
+
+def cluster_colima_mounts_cut_off(binds: list[str], plan: dict[str, Any], home: str = "") -> list[str]:
     """Find the host folders containers bind-mount that the VM shares now and would no longer share, or only read-only.
 
-    :param binds: one line per bind mount, ``<true when writable, else false> <source>``. :param plan: what cluster_colima_mounts_plan returned.
-    :returns: the sources, sorted, each once. A source outside every folder shared now is one of the VM's own paths and is left out.
+    :param binds: one line per bind mount, ``<true when writable, else false> <source>``. :param plan: what cluster_colima_mounts_plan returned. :param home: the home directory, for binds no container has yet, which count under it whatever the VM shares now; left out for those of containers that exist.
+    :returns: the sources, sorted, each once. A source outside every folder shared now, and the home when it is given, is one of the VM's own paths and is left out.
     """
     lost = set()
     for line in binds:
         writable, _, source = line.strip().partition(" ")
-        if not any(_inside(source, folder.get("at", folder["path"])) for folder in plan["shared"]):
+        if not any(_inside(source, folder) for folder in [*(folder.get("at", folder["path"]) for folder in plan["shared"]), *([home] if home else [])]):
             continue
         around = next((folder for folder in plan["wanted"] if _inside(source, folder["path"])), None)
         if around is None:
@@ -128,4 +202,4 @@ class FilterModule:
 
     def filters(self) -> dict[str, Any]:
         """Return the filters this plugin provides."""
-        return {"cluster_colima_mounts": cluster_colima_mounts, "cluster_colima_mounts_plan": cluster_colima_mounts_plan, "cluster_colima_mounts_cut_off": cluster_colima_mounts_cut_off}
+        return {"cluster_colima_mounts": cluster_colima_mounts, "cluster_colima_mounts_plan": cluster_colima_mounts_plan, "cluster_colima_mounts_cut_off": cluster_colima_mounts_cut_off, "cluster_colima_compose_binds": cluster_colima_compose_binds}
