@@ -11,6 +11,9 @@
 #
 # A node whose container is not running (a first install, or a node stopped by hand) takes nothing from the cluster, so its VM is only stopped and started. When a step fails the node is uncordoned again and the run fails, saying whether the VM was stopped. Under --check the cluster and the Lease are read, a refusal fails as it would in a real run, and the resize is reported and not made.
 
+- name: Check that the VM runs no other node
+  ansible.builtin.include_tasks: colima_vm_nodes.yml
+
 - name: Check that no container loses a folder the VM shares now
   ansible.builtin.include_tasks: colima_mounts_check.yml
   when: github_runner_cluster_colima_mounts_turn | bool
