@@ -462,6 +462,53 @@ class HeartbeatTest(unittest.TestCase):
         deployed: dict[str, object] = json.loads(files[HEALTH_FILE])["deployed"]
         return deployed
 
+    # What each Mac's Colima watchdog last recorded on its Node.
+
+    WATCHDOG = "github-runner.exadev.com/colima-watchdog"
+
+    def watchdogs(self, report: str | None, previous: dict[str, object] | None = None, **node: object) -> list[dict[str, object]]:
+        item = self.node("mac1", None, **node)  # type: ignore[arg-type]
+        if report is not None:
+            item["metadata"]["annotations"][self.WATCHDOG] = report  # type: ignore[index]
+        result, files = self.tick(nodes=[item], previous=previous)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        watchdogs: list[dict[str, object]] = json.loads(files[HEALTH_FILE])["watchdogs"]
+        return watchdogs
+
+    def report(self, seconds_ago: int, *problems: object) -> str:
+        return json.dumps({"at": self.ago(seconds_ago), "problems": problems})
+
+    def test_a_node_without_a_watchdogs_report_is_not_listed(self) -> None:
+        self.assertEqual(self.watchdogs(None), [])
+
+    def test_a_recent_report_is_published_with_its_problems_and_keeps_the_fleet_healthy(self) -> None:
+        [good] = self.watchdogs(self.report(60))
+        self.assertEqual((good["node"], good["problems"], good["since"]), ("mac1", [], None))
+        [bad] = self.watchdogs(self.report(60, "mount_unreadable"))
+        self.assertEqual(bad["problems"], ["mount_unreadable"])
+        self.assertIsNotNone(bad["since"])
+
+    def test_a_problem_keeps_the_time_it_was_first_seen(self) -> None:
+        since = self.ago(5000)
+        previous = {"healthy": True, "watchdogs": [{"node": "mac1", "reported_at": since, "problems": ["mount_unreadable"], "since": since}]}
+        self.assertEqual(self.watchdogs(self.report(60, "mount_unreadable"), previous)[0]["since"], since)
+
+    def test_a_report_older_than_three_intervals_is_silence_since_it_passed_them(self) -> None:
+        self.assertEqual(self.watchdogs(self.report(890))[0]["problems"], [])
+        [entry] = self.watchdogs(self.report(1000, "mount_unreadable"))
+        self.assertEqual(entry["problems"], ["silent"])
+        self.assertLess(str(entry["since"]), self.ago(60))
+
+    def test_a_server_regrading_has_stepped_down_is_not_silent(self) -> None:
+        # At etcd-only it has no API server or kubelet of its own to record a report through.
+        self.assertEqual(self.watchdogs(self.report(5000), control_plane=True, regrade_level="etcd-only")[0]["problems"], [])
+
+    def test_a_report_that_is_no_report_is_a_problem_and_its_text_is_not_published(self) -> None:
+        for text in ("nonsense", "[]", '{"at": "yesterday"}', '{"problems": []}'):
+            with self.subTest(text=text):
+                self.assertEqual(self.watchdogs(text)[0]["problems"], ["unreadable"])
+        self.assertEqual(self.watchdogs(self.report(1, "/Users/example", 7, "no_address"))[0]["problems"], ["no_address"])
+
     def test_each_scope_reports_the_version_it_last_recorded(self) -> None:
         deployed = self.deployed(configmap={"arc": "1.17.0"}, nodes=[self.node("mini", "1.17.0"), self.node("m3", "1.16.0")])
         self.assertEqual(deployed, {"platform": "1.17.0", "nodes": {"mini": "1.17.0", "m3": "1.16.0"}})

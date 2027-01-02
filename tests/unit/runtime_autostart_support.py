@@ -187,6 +187,11 @@ elif name == "docker":
         if "--interactive" not in args[:args.index("nsenter")]:
             sys.stdin = open(os.devnull)
         in_vm(guest)
+    elif args[0] == "exec" and "kubectl" in args:
+        # The Node's record of the watchdog's last run: a fresh one, or none while the file watchdog-silent is there.
+        if "annotate" not in args and not exists("watchdog-silent"):
+            import time
+            print('{{"at":"' + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + '","problems":[]}}', end="")
     elif args[0] == "ps":
         container = args[args.index("--filter") + 1].removeprefix("name=^/").removesuffix("$")
         if exists(container + ".state"):

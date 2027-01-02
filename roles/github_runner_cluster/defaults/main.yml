@@ -347,6 +347,12 @@ github_runner_cluster_runtime_watchdog_dir: "{{ ansible_facts['env']['HOME'] }}/
 github_runner_cluster_runtime_watchdog_mount_probe_dirs:
   - "{{ github_runner_cluster_dir }}/mount-probe"
   - "{{ ansible_facts['env']['HOME'] }}/.local/share/exadev-github-runner/mount-probe"
+# Not settings: the annotation on the node's own Node in which the watchdog records when it ran and which checks failed, and the most seconds between two such records. scripts/heartbeat.sh reads the annotation by this key (WATCHDOG_ANNOTATION) and calls a watchdog silent after three of these intervals.
+github_runner_cluster_runtime_watchdog_annotation: github-runner.exadev.com/colima-watchdog
+github_runner_cluster_runtime_watchdog_report_interval: 300
+# How often, and how many seconds apart, a run looks for the first report of a watchdog it installed: three of the watchdog's own runs at the default interval.
+github_runner_cluster_runtime_watchdog_report_tries: 18
+github_runner_cluster_runtime_watchdog_report_delay: 10
 github_runner_cluster_runtime_watchdog_agent_plist: "{{ ansible_facts['env']['HOME'] }}/Library/LaunchAgents/{{ github_runner_cluster_runtime_watchdog_label }}.plist"
 github_runner_cluster_runtime_watchdog_daemon_plist: "/Library/LaunchDaemons/{{ github_runner_cluster_runtime_watchdog_label }}.plist"
 # Derived, never set directly: the directory under the connecting user's home that holds the script every start of a Colima profile goes through (files/colima-start.sh, tasks/colima_start_script.yml), and the command that starts this host's profile with it, to which `colima start` flags can be added.
