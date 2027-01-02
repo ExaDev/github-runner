@@ -46,7 +46,10 @@ MIRROR = """def mirror(state, home, vm_pid):
     instance = os.path.join(home, "_lima", "colima" if state["name"] == "default" else "colima-" + state["name"])
     os.makedirs(instance, exist_ok=True)
     with open(os.path.join(instance, "lima.yaml"), "w") as config:
-        config.write("vmType: vz\\ncpus: %d\\nmemory: %dMiB\\n" % (state["cpus"], state["memory"] // 1024 ** 2))
+        config.write("vmType: vz\\ncpus: %d\\nmemory: %dMiB\\nmounts:\\n" % (state["cpus"], state["memory"] // 1024 ** 2))
+        # The folders the VM shares, each as colima start --mount takes it; by default the role's own, under the home beside the Colima home.
+        for mount in state.get("mounts", [os.path.join(os.path.dirname(home), ".github-runner") + ":w"]):
+            config.write("    - location: %s/\\n      writable: %s\\n" % (mount.removesuffix(":w"), str(mount.endswith(":w")).lower()))
     pid = os.path.join(instance, "vz.pid")
     if state["status"] == "Running":
         with open(pid, "w") as handle:
@@ -359,6 +362,8 @@ if tool == "colima":
             state["memory"] = int(args[args.index("--memory") + 1]) * 1024 ** 3
         if "--cpus" in args:
             state["cpus"] = int(args[args.index("--cpus") + 1])
+        if "--mount" in args:
+            state["mounts"] = [value for flag, value in zip(args, args[1:]) if flag == "--mount"]
         docker_context_store.colima("start", "colima-" + profile)
         state["status"] = "Running"
         save(state)
@@ -368,6 +373,13 @@ if tool == "colima":
         die("unexpected colima call: " + " ".join(args))
     sys.exit(0)
 command = args[0]
+if args[:3] == ["ps", "--all", "--quiet"]:
+    # The containers with bind mounts, one id for all of them: the file binds of the profile the context names.
+    print("bound")
+    sys.exit(0)
+if command == "inspect" and args[-1] == "bound":
+    print(read("binds-" + os.environ["DOCKER_CONTEXT"].removeprefix("colima-")) or "")
+    sys.exit(0)
 if command == "ps":
     container = args[args.index("--filter") + 1].removeprefix("name=^/").removesuffix("$")
     if not running(container.removesuffix("-k3s")):
@@ -517,6 +529,7 @@ class ColimaSizeRoleTest(unittest.TestCase):
                 "github_runner_cluster_effective_runtime": {"kind": "colima", "colima_profile": name},
                 "github_runner_cluster_runtime_environment": {"DOCKER_CONTEXT": f"colima-{name}", "PATH": f"{self.bin}{os.pathsep}/usr/bin{os.pathsep}/bin", "COLIMA_HOME": str(self.colima_home)},
                 "github_runner_cluster_runtime_colima_home": str(self.colima_home),
+                "runtime_home": str(self.work),
                 "github_runner_cluster_runtime_start_dir": str(self.work / "colima-start"),
                 "github_runner_cluster_runtime_watchdog_dir": str(self.stub / "watchdog"),
             }
@@ -838,6 +851,62 @@ class ColimaSizeRoleTest(unittest.TestCase):
         self.assertIn("The Colima VM of agent1 was stopped to resize it", result.stdout)
         self.assertEqual(self.mutating()[-1], "server1-k3s kubectl replace -f -")
         self.assertEqual(self.lease()["spec"]["holderIdentity"], "")
+
+
+    # The folders the VM shares with the host.
+
+    def share_the_home(self, profile: str = "server1") -> None:
+        record = json.loads((self.stub / "vm" / f"{profile}.json").read_text()) | {"mounts": [f"{self.work}:w"]}
+        self.write(f"vm/{profile}.json", json.dumps(record))
+        mirror(record, str(self.colima_home), str(os.getpid()))
+
+    def shared(self, profile: str = "server1") -> list[str] | None:
+        return json.loads((self.stub / "vm" / f"{profile}.json").read_text()).get("mounts")
+
+    def test_a_running_vm_that_shares_the_home_is_reported_and_left_running(self) -> None:
+        self.share_the_home()
+        result = self.run_role(limit="server1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("github_runner_cluster_colima_mounts_apply", result.stdout)
+        self.assertEqual((self.mutating(), self.recap(result, "server1")["changed"]), ([], 0))
+
+    def test_asked_for_the_change_goes_through_the_turn_and_a_second_run_changes_nothing(self) -> None:
+        self.share_the_home()
+        project = self.work / "project"
+        project.mkdir()
+        self.write("binds-server1", f"true {self.work}/.github-runner/kubeconfig\ntrue {project}/data\n")
+        settings: dict[str, Any] = {"github_runner_cluster_colima_mounts_apply": True, "github_runner_cluster_colima_extra_mounts": [{"path": str(project), "writable": True}]}
+        result = self.run_role(limit="server1", **settings)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.shared(), [f"{self.work}/.github-runner:w", f"{project}:w"])
+        calls = self.mutating()
+        self.assertEqual(calls[:3], ["server1-k3s kubectl create -f -", "server1-k3s kubectl cordon server1", "server1-k3s kubectl drain server1 --ignore-daemonsets --delete-emptydir-data --timeout=20s"])
+        self.assertIn("colima stop --profile server1", calls)
+        self.assertEqual(self.run_role(limit="server1", **settings).returncode, 0)
+        self.assertEqual(self.mutating(), calls)
+
+    def test_a_container_that_would_lose_its_folder_refuses_before_anything_changes(self) -> None:
+        self.share_the_home()
+        self.write("binds-server1", f"true {self.work}/project/data\n")
+        for extra in ([], ["--check"]):
+            with self.subTest(extra=extra):
+                result = self.run_role(*extra, limit="server1", github_runner_cluster_colima_mounts_apply=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"{self.work}/project/data", result.stdout)
+                self.assertEqual(self.mutating(), [])
+
+    def test_a_resize_carries_the_shared_folders_since_it_restarts_the_vm_anyway(self) -> None:
+        self.share_the_home()
+        result = self.run_role(limit="server1", github_runner_cluster_colima_memory_gib=8)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.size("server1")[1], self.shared()), (8, [f"{self.work}/.github-runner:w"]))
+
+    def test_check_mode_reports_the_folders_and_changes_nothing(self) -> None:
+        self.share_the_home()
+        result = self.run_role("--check", limit="server1", github_runner_cluster_colima_mounts_apply=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("shared folders from", result.stdout)
+        self.assertEqual(self.mutating(), [])
 
 
 class StaticTest(unittest.TestCase):
