@@ -314,6 +314,18 @@ class ColimaVmTest(RoleFixture):
             self.assertEqual(list(probe.iterdir()), [])
         self.assertLess(result.stdout.index("Create the directories the watchdog reads"), result.stdout.index("Load the watchdog"))
 
+    def test_a_run_cut_off_while_it_replaces_the_watchdog_is_finished_by_the_next(self) -> None:
+        self.state("session", "runtime-up")
+        self.assertEqual(self.run_role(github_runner_cluster_runtime_watchdog=True).returncode, 0)
+        before = len(self.watchdog_calls())
+        self.state("bootout-fails")
+        self.assertNotEqual(self.run_role(github_runner_cluster_runtime_watchdog=True, github_runner_cluster_runtime_watchdog_interval=120).returncode, 0)
+        (self.stub / "bootout-fails").unlink()
+        result = self.run_role(github_runner_cluster_runtime_watchdog=True, github_runner_cluster_runtime_watchdog_interval=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # The cut-off run's own attempt, then the whole reload.
+        self.assertEqual([call.split()[1] for call in self.watchdog_calls()[before:]], ["bootout", "bootout", "bootstrap"])
+
     def test_the_node_profile_gets_the_watchdog_as_a_daemon(self) -> None:
         self.state("runtime-up")
         result = self.run_role(context="colima-node", github_runner_cluster_runtime_watchdog=True)
