@@ -2,9 +2,9 @@
   "published": {
     "github_runner_cluster_api_port": "number",
     "github_runner_cluster_cgroup_writable": "boolean",
-    "github_runner_cluster_colima_cpus": "number",
-    "github_runner_cluster_colima_memory_gib": "number",
-    "github_runner_cluster_colima_memory_reserved_gib": "number",
+    "github_runner_cluster_colima_cpus": "optional_number",
+    "github_runner_cluster_colima_memory_gib": "optional_number",
+    "github_runner_cluster_colima_memory_reserved_gib": "optional_number",
     "github_runner_cluster_container_log_max_files": "number",
     "github_runner_cluster_container_log_max_size": "quantity",
     "github_runner_cluster_docker_read_timeout": "number",
