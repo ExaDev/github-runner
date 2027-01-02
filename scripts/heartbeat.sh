@@ -15,6 +15,8 @@
 # - HEARTBEAT_OOM_CONFIGMAP: name of the ConfigMap, in the state namespace, holding the runner pods killed for running out of memory (scripts/oom-watch.sh; default oom-kills)
 # - HEARTBEAT_SCHEDULED_JOBS: whitespace-separated label=namespace/name=seconds tokens, one per CronJob whose last success is published and how old it may be (default: none)
 # - HEARTBEAT_REGRADE_LEVEL_LABEL: the label memory-pressure regrading puts on a server it has stepped down, with the level as its value (default github-runner.exadev.com/regrade-level, the cluster role's github_runner_cluster_regrade_level_label)
+# - HEARTBEAT_WATCHDOG_ANNOTATION: the node annotation a Mac's Colima watchdog records its last run in (default github-runner.exadev.com/colima-watchdog, the cluster role's github_runner_cluster_runtime_watchdog_annotation)
+# - HEARTBEAT_WATCHDOG_SILENT_AFTER_SECONDS: how old that record may be before the watchdog counts as silent (default 900, three of the watchdog's own intervals)
 # - HEARTBEAT_DEPLOYED_STATE_CONFIGMAP: name of the ConfigMap, in the state namespace, holding the collection version the ARC role last applied (default deployed-state)
 # - HEARTBEAT_DEPLOYED_VERSION_ANNOTATION: the node annotation holding the collection version the cluster role last applied on that node's host
 # - HEARTBEAT_CONTROLLER_NAMESPACE: namespace of the ARC controller's Deployment, when it is not the default actions-runner-controller
@@ -37,6 +39,8 @@ DEPLOYED_STATE_CONFIGMAP="${HEARTBEAT_DEPLOYED_STATE_CONFIGMAP:-deployed-state}"
 DEPLOYED_VERSION_ANNOTATION="${HEARTBEAT_DEPLOYED_VERSION_ANNOTATION:-github-runner.exadev.com/deployed-version}"
 OOM_CONFIGMAP="${HEARTBEAT_OOM_CONFIGMAP:-oom-kills}"
 SCHEDULED_JOBS="${HEARTBEAT_SCHEDULED_JOBS:-}"
+WATCHDOG_ANNOTATION="${HEARTBEAT_WATCHDOG_ANNOTATION:-github-runner.exadev.com/colima-watchdog}"
+WATCHDOG_SILENT_AFTER_SECONDS="${HEARTBEAT_WATCHDOG_SILENT_AFTER_SECONDS:-900}"
 REGRADE_LEVEL_LABEL="${HEARTBEAT_REGRADE_LEVEL_LABEL:-github-runner.exadev.com/regrade-level}"
 # How far in the future to set the timestamp: comfortably longer than the loop interval, so a single missed/slow tick doesn't look like an outage, but short enough that a real outage is detected promptly.
 HEARTBEAT_WINDOW_SECONDS="${HEARTBEAT_WINDOW_SECONDS:-600}"
@@ -135,6 +139,24 @@ not_ready_json="$(jq -c --arg at "$at" --arg level_label "$REGRADE_LEVEL_LABEL" 
 unhealthy_since="$(jq -nc --arg at "$at" --argjson healthy "$healthy" --argjson previous "${previous_health:-null}" \
   'if $healthy then null else (if $previous.healthy == false then ($previous.unhealthy_since // $at) else $at end) end')"
 
+# What each Mac's Colima watchdog last recorded on its Node (roles/github_runner_cluster/files/colima-watchdog.sh), for a reader to announce (scripts/fleet-alert.sh): the checks that failed, or that it has stopped recording, which only something off that host can notice. A node without the record is not listed: one that is no Colima host, or that has not run the watchdog yet. A server regrading has stepped down has no API of its own to record through, so its silence is not judged. Only names made of letters and underscores are passed on, since the gist is readable by anyone holding its link and a node writes its own annotation. None of this makes the fleet unhealthy. null means the nodes could not be read.
+watchdogs_json="$(jq -c --arg at "$at" --arg key "$WATCHDOG_ANNOTATION" --arg level_label "$REGRADE_LEVEL_LABEL" --argjson silent "$WATCHDOG_SILENT_AFTER_SECONDS" --argjson previous "${previous_health:-null}" '
+  ($at | fromdateiso8601) as $now
+  | ($previous.watchdogs // []) as $before
+  | [.items[]
+      | ((.metadata.annotations // {})[$key]) as $text
+      | select($text != null)
+      | .metadata.name as $node
+      | ((.metadata.labels // {})[$level_label] != null) as $stepped_down
+      | (try ($text | fromjson | {at, problems, reported: (.at | fromdateiso8601)} | select(.problems | type == "array")) catch null) as $report
+      | (if $report == null then ["unreadable"]
+         elif $now - $report.reported > $silent and ($stepped_down | not) then ["silent"]
+         else [$report.problems[] | strings | select(test("^[a-z_]+$"))] end) as $problems
+      | {node: $node, reported_at: $report.at, problems: $problems,
+         since: (if $problems == [] then null
+                 elif $problems == ["silent"] then ($report.reported + $silent | todate)
+                 else (first($before[] | select(.node == $node and .problems == $problems) | .since) // $at) end)}]' <<< "${nodes_json:-null}" 2>/dev/null || echo null)"
+
 # Runner pods killed for running out of memory (scripts/oom-watch.sh) are reported without making the fleet unhealthy, since the fleet still takes work. Figures only, as for the job peaks below: the record's scale set, repository and job names stay in the cluster. null means the record could not be read, which is not the same as nothing recorded.
 oom_json="$(kubectl get configmap "$OOM_CONFIGMAP" -n "$HEARTBEAT_STATE_NAMESPACE" -o jsonpath='{.data.records}' 2>/dev/null \
   | jq -c '(sort_by(.at) | last) as $l | {recorded: length, latest_at: $l.at, latest_cause: $l.cause, latest_limit: $l.limit}' 2>/dev/null || true)"
@@ -158,8 +180,8 @@ for entry in $SCHEDULED_JOBS; do
     | . + [{label: $label, last_success_at: $last} + $judged]' <<< "$scheduled_jobs_json")"
 done
 
-health_json="$(jq -nc --argjson scheduled_jobs "$scheduled_jobs_json" --argjson oom "${oom_json:-null}" --argjson healthy "$healthy" --argjson reasons "$reasons_json" --argjson node_pressure "$node_pressure" --argjson deployed "$deployed_json" --argjson not_ready "$not_ready_json" --argjson unhealthy_since "$unhealthy_since" --arg at "$at" \
-  '{healthy: $healthy, reasons: $reasons, unhealthy_since: $unhealthy_since, not_ready_nodes: $not_ready, node_pressure: $node_pressure, deployed: $deployed, oom_kills: $oom, scheduled_jobs: $scheduled_jobs, at: $at}')"
+health_json="$(jq -nc --argjson watchdogs "$watchdogs_json" --argjson scheduled_jobs "$scheduled_jobs_json" --argjson oom "${oom_json:-null}" --argjson healthy "$healthy" --argjson reasons "$reasons_json" --argjson node_pressure "$node_pressure" --argjson deployed "$deployed_json" --argjson not_ready "$not_ready_json" --argjson unhealthy_since "$unhealthy_since" --arg at "$at" \
+  '{healthy: $healthy, reasons: $reasons, unhealthy_since: $unhealthy_since, not_ready_nodes: $not_ready, node_pressure: $node_pressure, deployed: $deployed, oom_kills: $oom, scheduled_jobs: $scheduled_jobs, watchdogs: $watchdogs, at: $at}')"
 files_json="$(jq -n --arg content "$health_json" --arg file "$HEALTH_GIST_FILE" '{($file): {content: $content}}')"
 
 if [ "$healthy" = "true" ]; then
