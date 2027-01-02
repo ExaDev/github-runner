@@ -732,7 +732,7 @@ class ColimaSizeRoleTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.shared(), [f"{self.work}/.github-runner:w", f"{project}:w"])
         # The way back, saved before the stop: the Colima home, then the folders as colima start --mount takes them.
-        self.assertEqual((self.work / "colima-start" / "previous-mounts-server1").read_text(), f"{self.colima_home}\n{self.work}:w\n")
+        self.assertEqual((self.work / "colima-start" / "previous-mounts-server1").read_text(), f"{DEFAULTS['github_runner_cluster_runtime_path']}\n{self.colima_home}\n{self.work}:w\n")
         calls = self.mutating()
         self.assertEqual(calls[:3], ["server1-k3s kubectl create -f -", "server1-k3s kubectl cordon server1", "server1-k3s kubectl drain server1 --ignore-daemonsets --delete-emptydir-data --timeout=20s"])
         self.assertIn("colima stop --profile server1", calls)

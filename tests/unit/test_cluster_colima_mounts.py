@@ -130,25 +130,27 @@ class TheWayBack(unittest.TestCase):
             shutil.copy(ROLE / "files" / name, self.work / name)
         self.calls = self.work / "calls"
         self.calls.touch()
+        self.path = f"{self.work}:/usr/bin:/bin"
         colima = self.work / "colima"
         colima.write_text(f'#!/bin/sh\necho "${{COLIMA_HOME:--}} $*" >> "{self.calls}"\n')
         colima.chmod(0o755)
 
     def run_script(self) -> subprocess.CompletedProcess[str]:
-        env = {"PATH": f"{self.work}:/usr/bin:/bin", "HOME": str(self.work), "COLIMA_BRIDGE_PID_DIR": str(self.work / "none")}
+        # As over SSH, where the PATH has neither colima nor docker.
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(self.work), "COLIMA_BRIDGE_PID_DIR": str(self.work / "none")}
         return subprocess.run(["/bin/bash", str(self.work / "colima-previous-mounts.sh"), "node"], env=env, capture_output=True, text=True, check=False)
 
     def test_it_stops_the_profile_and_starts_it_with_the_folders_saved(self) -> None:
         for home, shown in (("", "-"), ("/opt/colima-home", "/opt/colima-home")):
             with self.subTest(home=home):
                 self.calls.write_text("")
-                (self.work / "previous-mounts-node").write_text(f"{home}\n{HOME}:w\n/opt/with space\n")
+                (self.work / "previous-mounts-node").write_text(f"{self.path}\n{home}\n{HOME}:w\n/opt/with space\n")
                 result = self.run_script()
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.calls.read_text().splitlines(), [f"{shown} stop --profile node", f"{shown} start --profile node --activate=false --mount {HOME}:w --mount /opt/with space"])
 
     def test_nothing_is_stopped_when_nothing_was_saved(self) -> None:
-        for saved in (None, "", "/opt/colima-home\n"):
+        for saved in (None, "", "/usr/bin:/bin\n/opt/colima-home\n"):
             with self.subTest(saved=saved):
                 if saved is not None:
                     (self.work / "previous-mounts-node").write_text(saved)

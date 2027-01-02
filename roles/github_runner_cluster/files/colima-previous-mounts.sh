@@ -1,7 +1,7 @@
 #!/bin/bash
 # Usage: colima-previous-mounts.sh PROFILE
 #
-# Restarts a Colima profile with the host folders its VM shared before the cluster role last changed them: the way back from tasks/colima_mounts.yml. The role writes them to previous-mounts-PROFILE beside this script before it stops the VM: the profile's Colima home on the first line (empty for Colima's own default), then each folder as `colima start --mount` takes it. The start writes them to the profile's configuration, so later starts keep them.
+# Restarts a Colima profile with the host folders its VM shared before the cluster role last changed them: the way back from tasks/colima_mounts.yml. The role writes them to previous-mounts-PROFILE beside this script before it stops the VM: the PATH the role finds colima and docker with on the first line (an SSH command's own often lacks Homebrew's), the profile's Colima home on the second (empty for Colima's own default), then each folder as `colima start --mount` takes it. The start writes them to the profile's configuration, so later starts keep them.
 #
 # It stops every container on the host at once. It drains nothing and asks no quorum guard, so on a node that runs work, or a server whose peers are not healthy, drain and check first. Exit status: 2 misuse or nothing saved, before anything is stopped; otherwise that of the stop or the start that failed, 0 when both worked.
 set -eu
@@ -20,6 +20,7 @@ fi
 
 mounts=()
 {
+  read -r saved_path || true
   read -r colima_home || true
   while read -r mount; do
     mounts+=(--mount "$mount")
@@ -29,6 +30,7 @@ if [ "${#mounts[@]}" -eq 0 ]; then
   echo "colima-previous-mounts[$profile]: $saved names no folder; nothing was stopped" >&2
   exit 2
 fi
+export PATH="$saved_path"
 if [ -n "$colima_home" ]; then
   export COLIMA_HOME="$colima_home"
 fi
