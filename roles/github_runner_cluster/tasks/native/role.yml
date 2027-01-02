@@ -73,8 +73,9 @@
 
 - name: Join the first server that runs the cluster, for a bootstrap host that finds one
   # The bootstrap host's own join URL is empty, and the first other server of the inventory may be one that is down; one that answered is up.
+  # Under a name of its own, which github_runner_cluster_native_join_url is derived from: a fact by that name would read as a setting of the inventory's to the host agent's install (tasks/host_agent_install.yml).
   ansible.builtin.set_fact:
-    github_runner_cluster_native_join_url: >-
+    github_runner_cluster_native_running_server_url: >-
       https://{{ github_runner_cluster_topology.hosts[(github_runner_cluster_running_reads.results | exadev.github_runner.cluster_native_cluster_init(inventory_hostname)).running | first].address }}:{{ github_runner_cluster_api_port }}
   when:
     - github_runner_cluster_native_role == 'server'

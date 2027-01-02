@@ -365,6 +365,11 @@ class ClassificationTest(unittest.TestCase):
         self.assertEqual([name for name in PUBLISHED if SELECTS_CODE.search(name) or name in INSTALLED], [])
         self.assertEqual(sorted(set(PUBLISHED.values()) - set(agent.SETTING_SHAPES)), [])
 
+    def test_no_task_sets_a_fact_by_an_installed_setting_s_name(self) -> None:
+        # The install records what hostvars hold, and a fact is there beside the inventory: one of these names would be recorded as the inventory's, and every published state refused for lacking it.
+        for path in sorted([*(ROLE.parent).glob("*/tasks/**/*.yml"), *(ROLE.parents[1] / "playbooks").glob("*.yml")]):
+            self.assertEqual(sorted(facts(yaml.safe_load(path.read_text())) & set(INSTALLED)), [], path.relative_to(ROLE.parent.parent))
+
     def test_no_secret_is_recorded_by_the_install(self) -> None:
         self.assertEqual(desired_state.SECRET_VARIABLES & (set(PUBLISHED) | set(INSTALLED)), frozenset())
 
