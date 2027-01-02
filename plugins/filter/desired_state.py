@@ -43,6 +43,11 @@ def _variables(name: str, hostvars: Mapping[str, Any], errors: list[str]) -> dic
     return found
 
 
+def _trimmed(value: Any) -> Any:
+    """Return a setting published for other hosts to read without the space around it, a YAML block scalar's final line break included, as the role's tasks trim it where they use it. Left in, it would have every host that reads it refuse its whole state."""
+    return value.strip() if isinstance(value, str) else value
+
+
 def cluster_installed_variables(hostvars: Mapping[str, Any], name: str, settings: Mapping[str, Any]) -> dict[str, Any]:
     """Return the settings the host agent of host name is installed with, which it holds the published state to (files/host_agent/agent.py's accept_settings): those settings (files/host_agent_settings.json) names that the host's inventory sets. None of them is a secret."""
     host = hostvars[name]
@@ -143,11 +148,11 @@ def cluster_desired_state(members: Iterable[str], hostvars: Mapping[str, Any], t
             state["cluster"] = {**{key: settings[key] for key in shared}, "bootstrap": topology["bootstrap"], "servers": [reference(member) for member in topology["servers"]]}
             if mesh != "tailscale":
                 placement = {role: host for host, role in parts.items()}
-                state["cluster"]["headscale"] = {"url": settings["headscale_url"], "server": placement.get("server", ""), "standby": placement.get("standby", "")}
+                state["cluster"]["headscale"] = {"url": _trimmed(settings["headscale_url"]), "server": placement.get("server", ""), "standby": placement.get("standby", "")}
             state["api_candidates"] = [reference(member) for member in candidates]
             state["peers"] = [
                 {**reference(member), "host": member, "role": topology["hosts"][member]["role"], "eligible": topology["hosts"][member]["eligible"], "native": topology["hosts"][member]["native"],
-                 **{setting: hostvars[member][PREFIX + setting] for setting in PEER_SETTINGS if PREFIX + setting in hostvars[member]}}
+                 **{setting: _trimmed(hostvars[member][PREFIX + setting]) for setting in PEER_SETTINGS if PREFIX + setting in hostvars[member]}}
                 for member in members
                 if member != name
             ]
