@@ -22,6 +22,17 @@ One check, made by the role and again by the agent, refuses any file or director
 
 The check reads owners and permission bits, not access control lists. Where an ancestor is group-writable, as `/usr/local` is on some Debian-derived systems, set `github_runner_cluster_host_agent_dir` to a path under directories only root can write.
 
+## What the published state may choose
+
+The role's per-host part is run with the host's published settings, and on a native node as root. So the agent takes from them only what cannot choose what the host downloads or runs, by the two lists in `roles/github_runner_cluster/files/host_agent_settings.json`:
+
+- **Published:** switches, numbers, quantities, taints, and the k3s and Tailscale version, each only in its own form. A version names a release of the source the host already uses, and can be an older one.
+- **Installed:** download addresses, checksums, images, Compose files, paths, units, container names, the Docker context and the like. The run of `site.yml` that installs the agent records what the inventory gives the host, and the agent takes a published one only if it is the same.
+
+Where an installed setting differs, is missing or is new in the published state, the run fails, names it and runs nothing of the role; run `site.yml` on the host to change it. That includes the node mode, which decides whether the native or the Docker part is run. A variable in neither list, such as one of Ansible's own, never reaches the role. The addresses, URLs and node names in the rest of the state may hold no quote, line break or shell character, since they are written into files that Compose, a shell and systemd read. Of another member the agent keeps only its names, address and role, so a path or Docker context of one host's never stops another's run.
+
+This does not protect a host from its cluster. The state still names the servers a node joins and carries the token it joins with, and whoever administers the cluster can run a privileged pod on any of its nodes.
+
 ## Apply mode
 
 `github_runner_cluster_host_agent_apply: true` (a YAML boolean, off by default) lets the agent write what it evaluates: the Compose files, the k3s build context, the node entrypoint and the node's `.env`. A node reads them when it is next started or recreated, so an apply starts, restarts and recreates nothing. Every disruptive step, the regrade service and everything under [What is evaluated](#what-is-evaluated) as central stay with a run of `site.yml`, under the guards they already have. That run is also the break-glass.

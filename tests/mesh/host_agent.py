@@ -26,6 +26,11 @@ def main() -> None:
     directory, index, window = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
     node = f"grtest-node{index}"
     containers = [f"{node}-k3s", f"{node}-agent"]
+    ansible_playbook = shutil.which(os.environ.get("ANSIBLE_PLAYBOOK", "ansible-playbook"))
+    assert ansible_playbook is not None
+    settings = json.loads((ROOT / agent.SETTINGS_FILE).read_text())
+    # What tasks/host_agent_install.yml records: read from the inventory, never from the published state it is compared with.
+    inventory = json.loads(subprocess.run([str(Path(ansible_playbook).with_name("ansible-inventory")), "--inventory", str(directory.parent / "inventory.yml"), "--host", node], check=True, capture_output=True, text=True).stdout)
     configuration = {
         "namespace": "github-runner-hosts",
         "host": node,
@@ -39,7 +44,8 @@ def main() -> None:
         "collection_version": os.environ["STATE_VERSION"],
         "collections_path": str(ROOT / "playbooks" / "collections"),
         "playbook": str(ROOT / "playbooks" / "host_agent.yml"),
-        "ansible_playbook": shutil.which(os.environ.get("ANSIBLE_PLAYBOOK", "ansible-playbook")),
+        "ansible_playbook": ansible_playbook,
+        "installed_variables": {name: inventory[name] for name in [*settings["published"], *settings["installed"]] if name in inventory},
         "node_containers": containers,
         "docker_environment": {},
         "annotation": "github-runner.exadev.com/host-agent",

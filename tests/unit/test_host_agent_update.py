@@ -101,8 +101,8 @@ class UpdateTest(unittest.TestCase):
             "not an archive": b"<html>",
             "a link": release(extra=[link]),
             "a path outside": release(extra=[outside]),
-            "an agent that needs another configuration": release(agent_text=AGENT.read_text().replace("CONFIGURATION_PROTOCOL = 1", "CONFIGURATION_PROTOCOL = 2")),
-            "an agent that does not start": release(agent_text="CONFIGURATION_PROTOCOL = 1\nraise SystemExit(3)\n"),
+            "an agent that needs another configuration": release(agent_text=AGENT.read_text().replace(f"CONFIGURATION_PROTOCOL = {agent.CONFIGURATION_PROTOCOL}", "CONFIGURATION_PROTOCOL = 0")),
+            "an agent that does not start": release(agent_text=f"CONFIGURATION_PROTOCOL = {agent.CONFIGURATION_PROTOCOL}\nraise SystemExit(3)\n"),
         }
         for name, archive in cases.items():
             with self.subTest(name), self.assertRaises(agent.AgentError):
