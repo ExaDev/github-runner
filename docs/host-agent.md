@@ -132,7 +132,7 @@ The cluster, the fleet's repository and the reconciler cannot supply the code of
 - The agent's own pinned `gh` makes the check, with no login and none of a user's configuration. It fetches Sigstore's trusted roots, so the host must reach `tuf-repo-cdn.sigstore.dev` and `tuf-repo.github.com`; one that cannot takes up no release.
 - The archive's manifest must name the version asked for, so an attested release cannot be served as another.
 - It may hold only regular files and directories inside itself, within a size bound.
-- The unpacked tree must be changeable by root alone, and its agent must start on this host's interpreter and read the configuration this install writes; otherwise the current install stays and the run reports why.
+- The unpacked tree must be changeable by root alone, and its agent must start on this host's interpreter and need no setting that this install's configuration lacks; otherwise the current install stays and the run reports why.
 
 The attestation covers the collection and nothing else. It does not say that what was merged is sound, and says nothing about the settings in the published state, which the role is run with whether or not updates are on.
 

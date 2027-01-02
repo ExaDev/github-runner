@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import shutil
 import tarfile
 import tempfile
@@ -14,8 +15,9 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+import yaml
 from attestation_support import attest, make_gh
-from test_host_agent import AGENT, DEFAULTS, TASKS, agent
+from test_host_agent import AGENT, DEFAULTS, TASKS, agent, flatten
 
 SETTING = "github_runner_cluster_host_agent_update"
 ROLE_FILES = "roles/github_runner_cluster/files/host_agent"
@@ -46,7 +48,7 @@ class UpdateTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.directory)
         (self.directory / "agent.py").write_text("old\n")
         self.gh = make_gh(self.directory)
-        self.configuration = {"gh": str(self.gh), "collection_version": "1.2.3", "collections_path": "old", "playbook": "old", "update": True}
+        self.configuration = {**dict.fromkeys(agent.CONFIGURATION_KEYS, "x"), "gh": str(self.gh), "collection_version": "1.2.3", "collections_path": "old", "playbook": "old", "update": True}
         (self.directory / "configuration.json").write_text(json.dumps(self.configuration))
         self.urls: list[str] = []
 
@@ -113,7 +115,7 @@ class UpdateTest(unittest.TestCase):
             "a link": (release(extra=[link]), leads_outside),
             "a path outside": (release(extra=[outside]), leads_outside),
             "an agent that needs another configuration": (release(agent_text=AGENT.read_text().replace(protocol, "CONFIGURATION_PROTOCOL = 0")), "a configuration only site.yml writes"),
-            "an agent that does not start": (release(agent_text=f"{protocol}\nraise SystemExit(3)\n"), "does not start on this host"),
+            "an agent that does not start": (release(agent_text=f"{protocol}\nCONFIGURATION_KEYS = ()\nraise SystemExit(3)\n"), "does not start on this host"),
         }
         for name, (archive, reason) in cases.items():
             with self.subTest(name), self.assertRaisesRegex(agent.AgentError, reason):
@@ -178,6 +180,33 @@ class UpdateTest(unittest.TestCase):
         self.assertFalse({"GH_HOST", "GH_CONFIG_DIR"} & set(environment))
         # It writes a cache at home, which is gone again with the scratch directory.
         self.assertFalse(Path(environment["HOME"]).exists())
+
+    def test_a_release_that_needs_a_setting_this_install_lacks_waits_for_site_yml(self) -> None:
+        # Two changes can each add one under the same CONFIGURATION_PROTOCOL, and the release with the second then looks like one the first's install can run. Each is released here after the other.
+        for had, added in (("gh", "installed_variables"), ("installed_variables", "gh")):
+            with self.subTest(added_second=added):
+                text, changed = re.subn(r"^CONFIGURATION_KEYS = \(.*?^\)$", f'CONFIGURATION_KEYS = ("{had}", "{added}")', AGENT.read_text(), flags=re.MULTILINE | re.DOTALL)
+                self.assertEqual(changed, 1)
+                with self.assertRaisesRegex(agent.AgentError, f"lacks: {added}"):
+                    agent.refuse_unconfigured(text, {had: "x"})
+                agent.refuse_unconfigured(text, {had: "x", added: "x"})
+        text = text.replace('("installed_variables", "gh")', '("gh", "installed_variables")')
+        with self.assertRaisesRegex(agent.AgentError, "lacks: installed_variables"):
+            self.update(release(agent_text=text))
+        self.assert_untouched()
+
+    def test_an_agent_that_does_not_say_what_it_needs_is_refused(self) -> None:
+        text = re.sub(r"^CONFIGURATION_KEYS = ", "OTHER = ", AGENT.read_text(), flags=re.MULTILINE)
+        with self.assertRaisesRegex(agent.AgentError, "does not say"):
+            self.update(release(agent_text=text))
+        self.assert_untouched()
+
+    def test_the_agent_names_every_setting_it_reads_and_the_install_writes_each(self) -> None:
+        # Read by subscript, one that is missing is a KeyError; one the agent can do without is read with get.
+        read = set(re.findall(r"""configuration\[["'](\w+)["']\]""", AGENT.read_text()))
+        self.assertEqual(set(agent.CONFIGURATION_KEYS), read)
+        [write] = [task for task in flatten(yaml.safe_load((TASKS / "host_agent_install.yml").read_text())) if task["name"].startswith("Write the agent's configuration")]
+        self.assertLessEqual(read, set(write["vars"]["github_runner_cluster_host_agent_configuration"]))
 
     def test_the_install_writes_the_setting(self) -> None:
         self.assertIn('update: "{{ github_runner_cluster_host_agent_update | bool }}"', (TASKS / "host_agent_install.yml").read_text())
