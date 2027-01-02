@@ -11,6 +11,8 @@
 #
 # A scheduled job the heartbeat watches (its scheduled_jobs) is announced apart from outages as well, each in an issue and webhook of its own: at once when it has not succeeded for longer than it may, and once it has held for FLEET_ALERT_AFTER_SECONDS when the heartbeat cannot read it. Nothing is said of the jobs while the heartbeat itself is stale, since what it last read of them is then out of date and the stale heartbeat is announced.
 #
+# A Mac's Colima watchdog (the heartbeat's watchdogs) is announced in the same way as a job, each in an issue and webhook of its own, as soon as the heartbeat names a problem: a check of the watchdog's that failed, such as three reads in a row of the VM's mount of the host, or a watchdog that has stopped recording its runs. Nothing is restarted for it anywhere.
+#
 # Delivery is any of these, independently:
 # - an issue in FLEET_ALERT_ISSUE_REPO (owner/repo): opened when the outage begins and found again by a hidden marker in its body, so the open issue is the record that this outage has been announced; closed with a comment on recovery. Needs FLEET_ALERT_ISSUE_TOKEN with permission to read and write issues in that repository (a workflow's own GITHUB_TOKEN with `issues: write` is enough for the repository the workflow lives in). The heartbeat's gist token cannot do this, since a gist-scoped token carries no repository permission.
 # - a JSON POST to FLEET_ALERT_WEBHOOK_URL, which needs FLEET_ALERT_STATE_FILE to remember that the outage was announced (the file holds only whether it is firing).
@@ -44,8 +46,9 @@ marker='<!-- github-runner-fleet-alert -->'
 issue_title='Runner fleet is down'
 oom_marker='<!-- github-runner-oom-alert -->'
 oom_title='Runners killed for running out of memory'
-# Followed by the job's label and ' -->', so each watched job has an issue of its own.
+# Each followed by the job's label or the node's name and ' -->', so each has an issue of its own.
 job_marker_start='<!-- github-runner-scheduled-job-alert:'
+watchdog_marker_start='<!-- github-runner-watchdog-alert:'
 
 die() {
   echo "fleet-alert: $*" >&2
@@ -126,16 +129,31 @@ if [ -n "$oom_at" ] && [ "$(jq -n --arg at "$oom_at" --argjson now "$now" --argj
   echo "firing: ${oom_detail}"
 fi
 
-# One entry for each watched job that can be judged now: whether it is late, and what to say of it. A job unreadable for less than the window is left out, so it neither opens an issue nor closes one.
-jobs="$(jq -c --argjson now "$now" --argjson after "$after" '
+# One entry for each watched job and Colima watchdog that can be judged now: whether it is late (a job) or has a problem (a watchdog), what to say of it, and how its issue, webhooks and place in the state file are named. A job unreadable for less than the window is left out, so it neither opens an issue nor closes one.
+notices="$(jq -c --argjson now "$now" --argjson after "$after" --arg job_marker "$job_marker_start" --arg watchdog_marker "$watchdog_marker_start" '
+  def words: {
+      unreadable: "its report on the Node cannot be read",
+      mount_unreadable: "the mount of the host in the VM could not be read on consecutive runs, so what the node binds from the host may hang",
+      mount_unchecked: "the mount of the host in the VM cannot be checked",
+      storage_unreadable: "the storage of the node could not be read, or its unused images not removed",
+      node_restart_failed: "the container of the node has no service rules and could not be restarted",
+      no_address: "the VM runs without its network address"
+    }[.] // "it reports \u0027\(.)\u0027";
   if ($now - (.at | fromdateiso8601)) >= $after then []
-  else [.scheduled_jobs[]?
-    | (if .last_success_at == null then "it has never been seen to succeed" else "it last succeeded at \(.last_success_at)" end) as $last
-    | if .problem == "overdue" then {label, late: true, detail: "the scheduled job \(.label) has been overdue since \(.since): \($last)"}
-      elif .problem == "unreadable" then select(($now - (.since | fromdateiso8601)) >= $after) | {label, late: true, detail: "the scheduled job \(.label) could not be read since \(.since): it is missing, or the heartbeat may not read it"}
-      else {label, late: false, detail: "the scheduled job \(.label) succeeded at \(.last_success_at // "no time yet, and is not due")"} end]
+  else
+    [.scheduled_jobs[]?
+      | (if .last_success_at == null then "it has never been seen to succeed" else "it last succeeded at \(.last_success_at)" end) as $last
+      | if .problem == "overdue" then {label, late: true, detail: "the scheduled job \(.label) has been overdue since \(.since): \($last)"}
+        elif .problem == "unreadable" then select(($now - (.since | fromdateiso8601)) >= $after) | {label, late: true, detail: "the scheduled job \(.label) could not be read since \(.since): it is missing, or the heartbeat may not read it"}
+        else {label, late: false, detail: "the scheduled job \(.label) succeeded at \(.last_success_at // "no time yet, and is not due")"} end
+      | . + {field: "job", kept_in: "late_jobs", marker: "\($job_marker)\(.label) -->", title: "The scheduled job \(.label) is late", closes: "once the job succeeds", events: {late: "scheduled_job_late", recovered: "scheduled_job_recovered"}}]
+    + [.watchdogs[]?
+      | {label: .node, late: (.problems != []), detail: (if .problems == [] then "the Colima watchdog of \(.node) finds nothing wrong"
+          elif .problems == ["silent"] then "the Colima watchdog of \(.node) has not reported since \(.reported_at), so nobody knows whether its checks pass"
+          else "the Colima watchdog of \(.node) has reported a problem since \(.since): \(.problems | map(words) | join("; "))" end),
+         field: "node", kept_in: "watchdogs", marker: "\($watchdog_marker)\(.node) -->", title: "The Colima watchdog of \(.node) reports a problem", closes: "once the watchdog reports that nothing is wrong", events: {late: "watchdog_problem", recovered: "watchdog_recovered"}}]
   end' <<< "$health")"
-jq -r '.[] | select(.late) | "firing: \(.detail)"' <<< "$jobs"
+jq -r '.[] | select(.late) | "firing: \(.detail)"' <<< "$notices"
 
 failed=false
 
@@ -188,27 +206,25 @@ deliver_oom_issue() {
   fi
 }
 
-# Opens or closes the issue of each watched job.
-deliver_job_issues() {
-  local job label detail job_marker found
-  while IFS= read -r job; do
-    label="$(jq -r '.label' <<< "$job")"
-    detail="$(jq -r '.detail' <<< "$job")"
-    job_marker="${job_marker_start}${label} -->"
-    found="$(find_issue "$job_marker")" || return 1
-    if [ "$(jq '.late' <<< "$job")" = true ]; then
+# Opens or closes the issue of each notice.
+deliver_notice_issues() {
+  local notice label found
+  while IFS= read -r notice; do
+    label="$(jq -r '.label' <<< "$notice")"
+    found="$(find_issue "$(jq -r '.marker' <<< "$notice")")" || return 1
+    if [ "$(jq '.late' <<< "$notice")" = true ]; then
       [ -z "$found" ] || continue
-      jq -n --arg label "$label" --arg marker "$job_marker" --argjson assignees "$assignees_json" --arg detail "$detail" --arg checked "$checked_at" \
-        '{title: "The scheduled job \($label) is late", assignees: $assignees, body: ($marker + "\n\nAs of the heartbeat of \($checked), " + $detail + ".\n\nThis issue closes itself, with a comment, once the job succeeds.")}' > "$work/job-issue.json"
-      request POST "${api}/repos/${issue_repo}/issues" "$issue_token" "$work/job-issue.json" >/dev/null || return 1
-      echo "opened an issue for the scheduled job ${label} in ${issue_repo}"
+      jq --argjson assignees "$assignees_json" --arg checked "$checked_at" \
+        '{title: .title, assignees: $assignees, body: (.marker + "\n\nAs of the heartbeat of \($checked), " + .detail + ".\n\nThis issue closes itself, with a comment, " + .closes + ".")}' <<< "$notice" > "$work/notice-issue.json"
+      request POST "${api}/repos/${issue_repo}/issues" "$issue_token" "$work/notice-issue.json" >/dev/null || return 1
+      echo "opened an issue for the $(jq -r '.field' <<< "$notice") ${label} in ${issue_repo}"
     elif [ -n "$found" ]; then
-      close_issue "$found" "As of the heartbeat of ${checked_at}, ${detail}." || return 1
+      close_issue "$found" "As of the heartbeat of ${checked_at}, $(jq -r '.detail' <<< "$notice")." || return 1
     fi
-  done < <(jq -c '.[]' <<< "$jobs")
+  done < <(jq -c '.[]' <<< "$notices")
 }
 
-# The state file records what has been announced: whether an outage is firing, the latest out-of-memory kill, and which watched jobs are late.
+# The state file records what has been announced: whether an outage is firing, the latest out-of-memory kill, which watched jobs are late and which Colima watchdogs report a problem.
 remember() {
   local previous='{}'
   [ ! -s "$state_file" ] || previous="$(cat "$state_file")"
@@ -231,24 +247,22 @@ deliver_oom_webhook() {
   echo "sent the oom_kill webhook"
 }
 
-deliver_job_webhooks() {
-  local job label late announced event
-  while IFS= read -r job; do
-    label="$(jq -r '.label' <<< "$job")"
-    late="$(jq '.late' <<< "$job")"
+deliver_notice_webhooks() {
+  local notice late announced event
+  while IFS= read -r notice; do
+    late="$(jq '.late' <<< "$notice")"
     announced=false
     if [ -s "$state_file" ]; then
-      announced="$(jq --arg label "$label" '.late_jobs[$label] == true' "$state_file")" || return 1
+      announced="$(jq --argjson notice "$notice" '.[$notice.kept_in][$notice.label] == true' "$state_file")" || return 1
     fi
     [ "$late" != "$announced" ] || continue
-    event=scheduled_job_recovered
-    [ "$late" = false ] || event=scheduled_job_late
-    jq --arg event "$event" --arg at "$checked_at" '{event: $event, text: .detail, job: .label, heartbeat_at: $at}' <<< "$job" > "$work/job-webhook.json"
-    request POST "$webhook_url" "" "$work/job-webhook.json" >/dev/null || return 1
+    event="$(jq -r 'if .late then .events.late else .events.recovered end' <<< "$notice")"
+    jq --arg event "$event" --arg at "$checked_at" '{event: $event, text: .detail, (.field): .label, heartbeat_at: $at}' <<< "$notice" > "$work/notice-webhook.json"
+    request POST "$webhook_url" "" "$work/notice-webhook.json" >/dev/null || return 1
     # shellcheck disable=SC2016 # a jq program
-    remember --arg label "$label" --argjson late "$late" '.late_jobs[$label] = $late'
+    remember --argjson notice "$notice" '.[$notice.kept_in][$notice.label] = $notice.late'
     echo "sent the ${event} webhook"
-  done < <(jq -c '.[]' <<< "$jobs")
+  done < <(jq -c '.[]' <<< "$notices")
 }
 
 deliver_webhook() {
@@ -281,12 +295,12 @@ if [ -n "$issue_repo" ] && jq -e 'has("oom_kills") and .oom_kills != null' <<< "
   echo "fleet-alert: delivery of the out-of-memory issue failed" >&2
   failed=true
 fi
-if [ -n "$issue_repo" ] && ! deliver_job_issues; then
-  echo "fleet-alert: delivery of a scheduled job's issue failed" >&2
+if [ -n "$issue_repo" ] && ! deliver_notice_issues; then
+  echo "fleet-alert: delivery of a scheduled job's or a watchdog's issue failed" >&2
   failed=true
 fi
-if [ -n "$webhook_url" ] && ! deliver_job_webhooks; then
-  echo "fleet-alert: delivery of a scheduled job's webhook failed" >&2
+if [ -n "$webhook_url" ] && ! deliver_notice_webhooks; then
+  echo "fleet-alert: delivery of a scheduled job's or a watchdog's webhook failed" >&2
   failed=true
 fi
 if [ -n "$webhook_url" ] && ! deliver_oom_webhook; then
