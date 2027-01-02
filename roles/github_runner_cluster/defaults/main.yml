@@ -618,7 +618,7 @@ github_runner_cluster_host_agent: false
 github_runner_cluster_host_agent_apply: false
 # With the apply setting, also let the agent recreate its node's container where a change needs it: under the fleet-regrade Lease, with the node cordoned and empty of runner pods, one host at a time (docs/host-agent.md). Set the same way, a YAML boolean.
 github_runner_cluster_host_agent_restart: false
-# Let the agent take up a newer release of the collection once the published state names it: it downloads that release from this repository's GitHub release and replaces its own copy of the role and itself, which it runs as root. Whoever can publish a release of ExaDev/github-runner can therefore run code as root on the host (docs/host-agent.md). Never an older release. Set in the same two places as the apply setting, a YAML boolean.
+# Let the agent take up a newer release of the collection once the published state names it: it downloads that release from this repository's GitHub release, verifies that this repository's release workflow built it and replaces its own copy of the role and itself, which it runs as root. Whoever can push to the branch releases are made from can therefore run code as root on the host (docs/host-agent.md). Never an older release. Set in the same two places as the apply setting, a YAML boolean.
 github_runner_cluster_host_agent_update: false
 github_runner_cluster_host_agent_namespace: "{{ github_runner_arc_host_state_namespace | default('github-runner-hosts') }}"
 # Root's own directory, in no place Homebrew makes writable by another user, since the launchd or systemd unit runs what is in it as root.
@@ -629,5 +629,13 @@ github_runner_cluster_host_agent_interval_seconds: 3600
 # The agent's Python is never a user's: the role installs the python-build-standalone release the github_runner_standalone_python role pins into the agent's directory (tasks/host_agent_install.yml). The ansible-core installed in a virtualenv of it is the release running this play.
 github_runner_cluster_host_agent_ansible_core_version: "{{ ansible_version.full }}"
 github_runner_cluster_host_agent_annotation: github-runner.exadev.com/host-agent
+# The GitHub CLI release (https://github.com/cli/cli/releases) the agent verifies a new release's attestation with, installed in its own directory (tasks/host_agent_gh.yml), since root must not run one a user installed with Homebrew. The checksums are from that release's gh_<version>_checksums.txt, by what follows the version in each archive's name; a bump changes the version and every checksum together.
+github_runner_cluster_host_agent_gh_version: "2.108.0"
+github_runner_cluster_host_agent_gh_sha256:
+  macOS_arm64.zip: 1d64e18a3b08c9c22109179b4c7e71efee59851afdcf36a67f0dbedbb77dc509
+  macOS_amd64.zip: 6cbee34b495083414c5d24539741b1cd0628ac96f8ee1007ca205f1a4a3f50c4
+  linux_arm64.tar.gz: 46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02
+  linux_amd64.tar.gz: 09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e
+github_runner_cluster_host_agent_gh_url: "https://github.com/cli/cli/releases/download/v{{ github_runner_cluster_host_agent_gh_version }}/gh_{{ github_runner_cluster_host_agent_gh_version }}_{{ github_runner_cluster_host_agent_gh_archive }}"
 # Not a setting: where the agent fetches a native node's k3s binary before it cordons the node, under the root-only directory its files are already in.
 github_runner_cluster_host_native_staging: "{{ github_runner_cluster_native_lib_dir }}/staging"
