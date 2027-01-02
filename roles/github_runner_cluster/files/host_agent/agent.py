@@ -83,12 +83,14 @@ SETTING_SHAPES = {
     "step_up": re.compile(r"automatic|manual"),
     "taints": re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*(=[A-Za-z0-9._-]*)?:(NoSchedule|PreferNoSchedule|NoExecute)"),
 }
-# The rest of the state is node names, addresses and URLs, which the role writes into files that Compose, a shell or systemd reads.
-PLAIN_TEXT = re.compile(r"[A-Za-z0-9 _.,:/@+%~=\[\]-]*")
+# The rest of the state is node names, addresses and URLs, which the role writes into files that Compose, a shell or systemd reads. No space or comma either: the node's entrypoint splits several of them into words, and k3s splits its --vpn-auth value, which holds the control server's URL, at commas.
+PLAIN_TEXT = re.compile(r"[A-Za-z0-9_.:/@+%~=\[\]-]*")
 # A name on a server's certificate, which may also be a wildcard.
 CERTIFICATE_NAME = re.compile(r"(\*\.)?" + PLAIN_TEXT.pattern)
 # What this agent and the role's per-host part read of another member. How the controller reaches it (its Docker context, its paths) is no concern of this host's.
 PEER_FIELDS = ("host", "node_name", "address", "role", "eligible", "native", "etcd_lan_address")
+# What ends a word or a pair in the --vpn-auth value: k3s gives what follows `,extraArgs=` there to `tailscale up`, as root.
+SEPARATOR = re.compile(r"[\s,]")
 CONTROL_CHARACTER = re.compile(r"[\x00-\x1f\x7f]")
 # Far above what the collection's archive holds; a bound on what root will read into memory and write.
 MAX_RELEASE_BYTES = 50 * 1024 * 1024
@@ -465,6 +467,8 @@ def accept_settings(document: Mapping[str, Any], configuration: Mapping[str, Any
     unreadable = [key for key, value in (secrets or {}).items() if CONTROL_CHARACTER.search(value.removesuffix("\n"))]
     if unreadable:
         raise AgentError(f"the published state holds more than one line in {', '.join(unreadable)}")
+    if SEPARATOR.search((secrets or {}).get("mesh-join-key", "").removesuffix("\n")):
+        raise AgentError("the published state's mesh-join-key holds a space or a comma, which no join key has")
     return {**document, "variables": {name: value for name, value in published.items() if name in settings["published"] or name in settings["installed"]}}
 
 
