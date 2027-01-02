@@ -21,6 +21,8 @@ jobs:
   release:
     name: Release
     runs-on: ubuntu-latest
+    # Only main and 3.x may use this environment, which holds the deploy key that bypasses the branch rules.
+    environment: release
     timeout-minutes: 15
     permissions:
       contents: write  # to push the release commit/tag and create the GitHub Release
