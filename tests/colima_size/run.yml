@@ -7,7 +7,7 @@
     - name: Stand in for the host's facts
       ansible.builtin.set_fact:
         ansible_facts: >-
-          {{ {'system': runtime_system | default('Darwin')}
+          {{ {'system': runtime_system | default('Darwin'), 'env': {'HOME': runtime_home} }
              | combine({'memtotal_mb': runtime_memtotal_mb | int} if runtime_memtotal_mb is defined else {}) }}
 
     - name: Include the role's tasks

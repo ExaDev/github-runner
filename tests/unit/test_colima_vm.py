@@ -54,7 +54,7 @@ class ColimaVmReader(unittest.TestCase):
 
     def test_a_vm_whose_vz_pid_names_a_live_process_is_running_with_the_size_it_started_with(self) -> None:
         self.instance(vz=os.getpid())
-        self.assertEqual(self.vm("default"), {"name": "default", "status": "Running", "cpus": 4, "memory": 8 * GIB})
+        self.assertEqual(self.vm("default"), {"name": "default", "status": "Running", "cpus": 4, "memory": 8 * GIB, "mounts": []})
 
     def test_a_qemu_vm_counts_as_running_too(self) -> None:
         self.instance("colima-node", qemu=os.getpid())
@@ -72,7 +72,7 @@ class ColimaVmReader(unittest.TestCase):
     def test_a_named_profile_is_read_from_its_own_instance(self) -> None:
         self.instance("colima", "cpus: 8\nmemory: 16GiB\n", vz=os.getpid())
         self.instance("colima-node", "cpus: 2\nmemory: 4GiB\n")
-        self.assertEqual(self.vm("node"), {"name": "node", "status": "Stopped", "cpus": 2, "memory": 4 * GIB})
+        self.assertEqual(self.vm("node"), {"name": "node", "status": "Stopped", "cpus": 2, "memory": 4 * GIB, "mounts": []})
 
     def test_a_profile_without_an_instance_prints_nothing(self) -> None:
         self.instance(vz=os.getpid())
@@ -99,6 +99,10 @@ class ColimaVmReader(unittest.TestCase):
         (directory / "colima.yaml").write_text("cpus: 8\nmemory: 16\n")
         vm = self.vm("default")
         self.assertEqual((vm["cpus"], vm["memory"]), (2, 4 * GIB))
+
+    def test_the_shared_folders_are_read_as_lima_writes_them(self) -> None:
+        self.instance(lima_yaml='cpus: 4\nmounts:\n    - location: "~"\n      writable: true\n    - location: /Users/example/data/\n      mountPoint: /Users/example/data/\n    - writable: false\n      location: /opt/example\nmountType: virtiofs\nmemory: 8GiB\n')
+        self.assertEqual(self.vm("default")["mounts"], [{"location": "~", "mountPoint": "", "writable": True}, {"location": "/Users/example/data/", "mountPoint": "/Users/example/data/", "writable": False}, {"location": "/opt/example", "mountPoint": "", "writable": False}])
 
     def test_only_top_level_keys_count(self) -> None:
         self.instance(lima_yaml="cpus: 3\nmemory: 6GiB\nvmOpts:\n  qemu:\n    cpus: 9\n    memory: 1GiB\n")

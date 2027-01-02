@@ -327,6 +327,40 @@ class ColimaVmTest(RoleFixture):
         self.assertEqual(self.run_role().returncode, 0)
         self.assertIn(f"annotate node node1 {DEFAULTS['github_runner_cluster_runtime_watchdog_annotation']}-", "\n".join(self.calls()))
 
+    def test_a_vm_the_role_creates_shares_the_roles_folder_the_watchdogs_probe_included_and_not_the_home(self) -> None:
+        self.state("session")
+        result = self.run_role(github_runner_cluster_runtime_watchdog=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        shared = [Path(mount.removesuffix(":w")) for mount in self.mounts()]
+        self.assertEqual(shared, [self.home / ".github-runner"])
+        job = self.home / "Library" / "LaunchAgents" / "com.exadev.github-runner.colima-watchdog.default.plist"
+        # The first directory the watchdog looks for. Outside the shared folders it would not be mounted, and the check could not look at the mount.
+        probe = Path(plistlib.loads(job.read_bytes())["EnvironmentVariables"]["WATCHDOG_MOUNT_PROBES"].split(":")[0])
+        self.assertTrue(any(probe.is_relative_to(folder) for folder in shared), (probe, shared))
+
+    def test_a_vm_that_exists_keeps_its_shared_folders_at_a_start_until_the_change_is_asked_for(self) -> None:
+        instance = self.home / ".colima" / "_lima" / "colima"
+        instance.mkdir(parents=True)
+        (instance / "lima.yaml").write_text('cpus: 4\nmemory: 8GiB\nmounts:\n    - location: "~"\n      writable: true\n')
+        result = self.run_role(tasks="runtime")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.mounts(), [])
+        self.forget()
+        instance.mkdir(parents=True)
+        (instance / "lima.yaml").write_text('cpus: 4\nmemory: 8GiB\nmounts:\n    - location: "~"\n      writable: true\n')
+        project = self.home / "project"
+        project.mkdir()
+        result = self.run_role(tasks="runtime", github_runner_cluster_colima_mounts_apply=True, github_runner_cluster_colima_extra_mounts=[{"path": str(project), "writable": True}])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.mounts(), [f"{self.home}/.github-runner:w", f"{project}:w"])
+
+    def test_an_extra_folder_that_does_not_exist_stops_the_start(self) -> None:
+        # Lima would create it, empty, and whatever reads it in the VM would find nothing.
+        result = self.run_role(tasks="runtime", github_runner_cluster_colima_extra_mounts=[{"path": str(self.home / "missing")}])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("missing", result.stdout)
+        self.assertEqual(self.starts(), [])
+
     def test_the_node_profile_gets_the_watchdog_as_a_daemon(self) -> None:
         self.state("runtime-up")
         result = self.run_role(context="colima-node", github_runner_cluster_runtime_watchdog=True)

@@ -1,0 +1,20 @@
+---
+# Works out the host folders this host's Colima VM is to share and how the VM's own differ (github_runner_cluster_colima_mounts_plan), for runtime.yml, which gives them to the VM it creates, and colima_size.yml, which changes them on a VM that runs. The list is github_runner_cluster_colima_role_mounts and github_runner_cluster_colima_extra_mounts, never the whole home, which Colima shares when a profile names no folder. Only reads, under --check too. Needs github_runner_cluster_effective_runtime, github_runner_cluster_runtime_environment and github_runner_cluster_runtime_colima_home from runtime.yml.
+
+- name: Read the folders the profile's VM shares
+  # From the instance's lima.yaml, as tasks/colima_size.yml reads the size and for the same reasons.
+  ansible.builtin.command:
+    argv: [perl, -e, "{{ lookup('ansible.builtin.file', 'colima_vm.pl') }}", "{{ github_runner_cluster_effective_runtime.colima_profile }}"]
+  environment: "{{ github_runner_cluster_runtime_environment | combine({'COLIMA_HOME': github_runner_cluster_runtime_colima_dir}) }}"
+  register: github_runner_cluster_colima_mounts_listing
+  changed_when: false
+  check_mode: false
+
+- name: Work out how the folders the VM shares differ from the ones it is to share
+  ansible.builtin.set_fact:
+    github_runner_cluster_colima_mounts_plan: >-
+      {{ github_runner_cluster_colima_mounts_listing.stdout
+         | exadev.github_runner.cluster_colima_mounts_plan(
+             github_runner_cluster_effective_runtime.colima_profile,
+             github_runner_cluster_colima_role_mounts | exadev.github_runner.cluster_colima_mounts(github_runner_cluster_colima_extra_mounts, ansible_facts['env']['HOME']),
+             ansible_facts['env']['HOME']) }}

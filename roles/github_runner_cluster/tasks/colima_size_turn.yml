@@ -1,5 +1,5 @@
 ---
-# One host's turn of resizing its Colima VM (tasks/colima_size.yml gives each host whose VM differs from the size set its turn, one at a time), through the quorum guard, as any change that takes a running node away is made. The node's k3s container runs inside the VM, so stopping the VM stops the node, and Docker starts the container again with the VM (restart: unless-stopped in files/docker-compose.yml). In order:
+# One host's turn of resizing its Colima VM (tasks/colima_size.yml gives each host whose VM differs from the size set its turn, one at a time), through the quorum guard, as any change that takes a running node away is made. A change of the host folders the VM shares (tasks/colima_mounts.yml) goes through the same turn, after a check that no container loses a folder (tasks/colima_mounts_check.yml). The node's k3s container runs inside the VM, so stopping the VM stops the node, and Docker starts the container again with the VM (restart: unless-stopped in files/docker-compose.yml). In order:
 #
 # 1. checks that the cluster stays safe without the node (tasks/restart_guard.yml, with its runner pods left out, since step 3 waits for them);
 # 2. takes the fleet-regrade Lease, the one every step that takes a node away holds (fleet-regrade's core takes it to step a server down), refusing while another holds it, so a resize never overlaps a regrade step or another resize, in this run or any other;
@@ -10,6 +10,10 @@
 # 7. uncordons the node, and gives the Lease back whatever happened.
 #
 # A node whose container is not running (a first install, or a node stopped by hand) takes nothing from the cluster, so its VM is only stopped and started. When a step fails the node is uncordoned again and the run fails, saying whether the VM was stopped. Under --check the cluster and the Lease are read, a refusal fails as it would in a real run, and the resize is reported and not made.
+
+- name: Check that no container loses a folder the VM shares now
+  ansible.builtin.include_tasks: colima_mounts_check.yml
+  when: github_runner_cluster_colima_mounts_turn | bool
 
 - name: Read whether this node's container runs
   timeout: "{{ github_runner_cluster_docker_read_timeout | int }}"
@@ -136,7 +140,7 @@
       changed_when: false
 
     - name: Start the Colima profile with the new size
-      # --memory and --cpus take effect only on a start of a stopped profile, and are written to the profile's configuration, so later starts keep them (PreRunE and prepareConfig in abiosoft/colima cmd/start.go).
+      # --memory, --cpus and --mount take effect only on a start of a stopped profile, and are written to the profile's configuration, so later starts keep them (PreRunE and prepareConfig in abiosoft/colima cmd/start.go).
       ansible.builtin.command:
         argv: >-
           {{ github_runner_cluster_runtime_start_command + github_runner_cluster_colima_size_plan.arguments }}

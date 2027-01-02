@@ -1,0 +1,26 @@
+---
+# Makes sure every folder the Colima VM is about to be started with exists (runtime.yml before its start, colima_size_turn.yml before its stop). Lima creates a missing one, empty, so a mistyped path in github_runner_cluster_colima_extra_mounts would leave whatever reads it in the VM with nothing and no error. The Compose project directory is the role's own, and tasks/main.yml gives it the same mode later. Needs github_runner_cluster_colima_mounts_plan (tasks/colima_mounts.yml).
+
+- name: Create the Compose project directory the VM shares
+  ansible.builtin.file:
+    path: "{{ github_runner_cluster_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Read whether the other folders the VM is to share exist
+  ansible.builtin.stat:
+    path: "{{ item.path }}"
+    get_checksum: false
+  register: github_runner_cluster_colima_mounts_stat
+  loop: "{{ github_runner_cluster_colima_mounts_plan.wanted | rejectattr('path', 'equalto', github_runner_cluster_dir) | list }}"
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Fail if one of them does not
+  vars:
+    github_runner_cluster_colima_mounts_missing: "{{ github_runner_cluster_colima_mounts_stat.results | rejectattr('stat.isdir', 'defined') | map(attribute='item.path') | list }}"
+  ansible.builtin.fail:
+    msg: >-
+      {{ inventory_hostname }} has no folder {{ github_runner_cluster_colima_mounts_missing | join(', ') }}, which its Colima VM is to share
+      (github_runner_cluster_colima_extra_mounts). Create it or correct the path. The VM was not touched.
+  when: github_runner_cluster_colima_mounts_missing | length > 0
