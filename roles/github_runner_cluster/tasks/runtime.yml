@@ -69,6 +69,13 @@
             - not github_runner_cluster_runtime_up | bool
             - github_runner_cluster_colima_mounts_at_start | bool
 
+        - name: Save the folders the VM shares before the start changes them
+          ansible.builtin.include_tasks: colima_mounts_save.yml
+          when:
+            - not github_runner_cluster_runtime_up | bool
+            - github_runner_cluster_colima_mounts_at_start | bool
+            - github_runner_cluster_colima_mounts_plan.exists
+
         - name: Deal with a profile whose VM runs while its runtime does not answer
           # A start would find such a profile running and do nothing. See runtime_wedged.yml for what is required before the VM is stopped.
           ansible.builtin.include_tasks: runtime_wedged.yml

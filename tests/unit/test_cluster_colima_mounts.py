@@ -5,6 +5,9 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
@@ -115,6 +118,63 @@ class WhatItWouldCutOff(unittest.TestCase):
     def test_a_writable_bind_in_a_folder_that_becomes_read_only_is_named(self) -> None:
         folders = wanted({"path": f"{HOME}/data"})
         self.assertEqual(self.cut(f"true {HOME}/data/out", f"false {HOME}/data/in", folders=folders), [f"{HOME}/data/out (writable)"])
+
+
+class TheWayBack(unittest.TestCase):
+    """files/colima-previous-mounts.sh, which restarts the profile with the folders the role saved."""
+
+    def setUp(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        self.work = root / "colima-start"
+        self.work.mkdir()
+        for name in ("colima-previous-mounts.sh", "colima-start.sh", "colima_vm.pl"):
+            shutil.copy(ROLE / "files" / name, self.work / name)
+        self.calls = self.work / "calls"
+        self.calls.touch()
+        colima = self.work / "colima"
+        colima.write_text(f'#!/bin/sh\necho "${{COLIMA_HOME:--}} $*" >> "{self.calls}"\n')
+        colima.chmod(0o755)
+
+    def run_script(self) -> subprocess.CompletedProcess[str]:
+        env = {"PATH": f"{self.work}:/usr/bin:/bin", "HOME": str(self.work), "COLIMA_BRIDGE_PID_DIR": str(self.work / "none")}
+        return subprocess.run(["/bin/bash", str(self.work / "colima-previous-mounts.sh"), "node"], env=env, capture_output=True, text=True, check=False)
+
+    def test_it_stops_the_profile_and_starts_it_with_the_folders_saved(self) -> None:
+        for home, shown in (("", "-"), ("/opt/colima-home", "/opt/colima-home")):
+            with self.subTest(home=home):
+                self.calls.write_text("")
+                (self.work / "previous-mounts-node").write_text(f"{home}\n{HOME}:w\n/opt/with space\n")
+                result = self.run_script()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.calls.read_text().splitlines(), [f"{shown} stop --profile node", f"{shown} start --profile node --activate=false --mount {HOME}:w --mount /opt/with space"])
+
+    def test_the_watchdog_leaves_the_profile_alone_while_it_runs_and_has_it_back_after(self) -> None:
+        # The watchdog starts a stopped VM, here with the folders the script is to replace.
+        hold = self.work.parent / "colima-watchdog-node" / "state" / "stopped-until"
+        hold.parent.mkdir(parents=True)
+        (self.work / "previous-mounts-node").write_text(f"\n{HOME}:w\n")
+        colima = self.work / "colima"
+        colima.write_text(f'#!/bin/sh\n[ "$(cat "{hold}")" -gt "$(date +%s)" ] && echo held >> "{self.calls}"\nexit "${{STUB_EXIT:-0}}"\n')
+        self.assertEqual(self.run_script().returncode, 0)
+        self.assertEqual(self.calls.read_text().splitlines(), ["held", "held"])
+        self.assertFalse(hold.exists())
+        hold.write_text("99999999999\n")
+        self.run_script()
+        self.assertEqual(hold.read_text(), "99999999999\n")
+
+    def test_nothing_is_stopped_when_nothing_was_saved(self) -> None:
+        for saved in (None, "", "/opt/colima-home\n"):
+            with self.subTest(saved=saved):
+                if saved is not None:
+                    (self.work / "previous-mounts-node").write_text(saved)
+                self.assertEqual(self.run_script().returncode, 2)
+                self.assertEqual(self.calls.read_text(), "")
+
+    def test_what_the_vm_shares_now_is_given_as_colima_takes_it(self) -> None:
+        for shared, expected in (([WHOLE_HOME], [f"{HOME}:w"]), ([{"location": "/a/", "mountPoint": "/b/", "writable": True}], ["/a:/b:w"]), ([], ["none"])):
+            with self.subTest(shared=shared):
+                self.assertEqual(mounts.cluster_colima_mounts_plan(listing(*shared), "node", wanted(), HOME)["previous"], expected)
 
 
 class TheRolesOwnBinds(unittest.TestCase):
