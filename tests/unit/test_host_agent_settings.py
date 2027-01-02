@@ -218,6 +218,30 @@ class AcceptedSettingsTest(unittest.TestCase):
                 # The expressions alone, without the comments around them.
                 self.assertNotRegex(" ".join(re.findall(r"{[{%].*?[%}]}", path.read_text(), re.DOTALL)), r"inventory_hostname|\.bootstrap|topology|\.peers|candidate\.key", path.name)
 
+    def test_no_text_of_the_state_can_add_a_word_or_a_pair(self) -> None:
+        # The entrypoint and the units split these at spaces, and k3s splits its --vpn-auth value at commas: what follows `,extraArgs=` in it is given to `tailscale up`.
+        for text in ("a b", "a\tb", "a ", "a,b", "https://mesh.example.net,extraArgs=--login-server=https://192.0.2.9"):
+            for place in (("node", "server_url"), ("node", "peer_server_urls", 0), ("node", "tls_sans", 0), ("node", "address"), ("cluster", "api_port"), ("cluster", "headscale", "url"), ("cluster", "servers", 0, "address"), ("api_candidates", 0, "address"), ("peers", 0, "address")):
+                document: Any = state()
+                document["cluster"]["headscale"] = {"url": "https://mesh.example.net", "server": "server-b", "standby": ""}
+                at = document
+                for key in place[:-1]:
+                    at = at[key]
+                at[place[-1]] = text
+                with self.subTest(text=text, place=place), self.assertRaisesRegex(agent.AgentError, "characters"):
+                    agent.accept_settings(document, configuration(Path("/w"), installed_variables={}))
+
+    def test_a_join_key_cannot_add_an_argument(self) -> None:
+        def accept(**secrets: str) -> None:
+            agent.accept_settings(state(), configuration(Path("/w"), installed_variables={}), {key.replace("_", "-"): value for key, value in secrets.items()})
+
+        for key in ("key,extraArgs=--login-server=https://192.0.2.9", "a b", "a\tb", " key", "key \n"):
+            with self.subTest(key), self.assertRaisesRegex(agent.AgentError, "mesh-join-key") as refused:
+                accept(mesh_join_key=key)
+            self.assertNotIn("extraArgs", str(refused.exception))
+        # An OAuth client's secret carries its own parameters, and k3s's token is split by nothing.
+        accept(mesh_join_key="tskey-client-a_B-1?ephemeral=false&preauthorized=true\n", k3s_token="K10a::server:b, c")
+
     def test_a_run_goes_no_further_than_the_refusal(self) -> None:
         document = state(**{f"{PREFIX}native_k3s_sha256": "0" * 64})
         with mock.patch.object(agent, "resume"), mock.patch.object(agent, "read_credential", return_value={}), mock.patch.object(agent, "annotate", return_value=True), mock.patch.object(agent, "write_status"):
