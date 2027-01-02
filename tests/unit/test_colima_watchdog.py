@@ -44,7 +44,7 @@ case "$1" in
   start) exit "${STUB_START:-0}" ;;
 esac
 """
-# `limactl shell --workdir / <instance> <command>`, logged apart from the other calls. The mount table is read by running the script's own program on a stand-in for /proc/mounts; the read of the mounted home answers as STUB_MOUNT_READ says.
+# `limactl shell --workdir / <instance> <command>`, logged apart from the other calls. The mount table is read by running the script's own program on a stand-in for /proc/mounts; the read of the probe directory answers as STUB_MOUNT_READ says.
 LIMACTL = """#!/bin/sh
 echo "LIMA_HOME=$LIMA_HOME $*" >> "$STUB_LIMACTL_CALLS"
 shift 4
@@ -86,6 +86,9 @@ class Watchdog(unittest.TestCase):
         self.calls.touch()
         self.limactl = self.work / "limactl-calls"
         self.limactl.touch()
+        # The small directory the mount check reads, in the cluster directory under the home.
+        self.probe = self.work / ".github-runner" / "mount-probe"
+        self.probe.mkdir(parents=True)
         self.mounts = self.work / "mounts"
         self.mounts.write_text(f"rootfs / ext4 rw 0 0\nmount0 {self.work} virtiofs rw 0 0\n")
 
@@ -97,6 +100,7 @@ class Watchdog(unittest.TestCase):
             "WATCHDOG_PROFILE": PROFILE,
             "COLIMA_BRIDGE_PID_DIR": str(self.work / "bridge-pids"),
             "WATCHDOG_STATE_DIR": str(self.state),
+            "WATCHDOG_MOUNT_PROBE": str(self.probe),
             "WATCHDOG_PROBE_TIMEOUT": "5",
             "WATCHDOG_KILL_GRACE": "1",
             "STUB_CALLS": str(self.calls),
@@ -404,8 +408,8 @@ class AGuestThatDoesNotAnswer(Watchdog):
         self.assertIn("restarting", result.stdout)
 
 
-class TheMountedHome(Watchdog):
-    """A VM whose mount of the host's home hangs goes on answering `docker info`, so the healthy runtime's run also reads that mount inside the guest, under a deadline. It only reports: nothing is ever restarted for it."""
+class TheHostsMount(Watchdog):
+    """A VM whose mount of the host's directories hangs goes on answering `docker info`, so the healthy runtime's run also reads one small directory of that mount inside the guest, under a deadline. It never reads the home itself: on macOS a listing of it can wait for a privacy dialog nobody answers, and the share's one queue then holds up everything behind it. It only reports: nothing is ever restarted for it."""
 
     def check(self, **overrides: str) -> subprocess.CompletedProcess[str]:
         # A read that hangs gets a short deadline; any other run keeps the suite's, so that a loaded machine does not time a stand-in out.
@@ -424,8 +428,32 @@ class TheMountedHome(Watchdog):
         calls = self.limactl.read_text().splitlines()
         self.assertEqual(len(calls), 2)
         self.assertTrue(all(call.startswith(lima) for call in calls), calls)
-        self.assertTrue(calls[1].endswith(f"ls -f -- {self.work}"), calls)
+        self.assertTrue(calls[1].endswith(f"ls -f -- {self.probe}"), calls)
         self.assert_nothing_was_restarted()
+
+    def test_no_command_names_the_home_or_a_directory_above_it(self) -> None:
+        # Every program this run could walk a directory with, in the guest and on the host, whichever way the mount covers the probe's directory.
+        host = self.work / "host-calls"
+        for name in ("ls", "stat", "find", "du", "df"):
+            path = self.bin / name
+            path.write_text(f'#!/bin/sh\necho "{name} $*" >> "{host}"\n')
+            path.chmod(0o755)
+        host.touch()
+        home_and_above = {str(self.work), *map(str, self.work.parents)}
+        for mounted in (self.work.parent, self.work, self.probe.parent):
+            with self.subTest(mounted=mounted):
+                self.limactl.write_text("")
+                self.mounts.write_text(f"mount0 {mounted} virtiofs rw 0 0\n")
+                self.check()
+                calls = self.limactl.read_text().splitlines()
+                self.assertIn("flock", calls[-1])
+                named = [word.rpartition("=")[2] for call in calls for word in call.split("--workdir / ", 1)[1].split()]
+                named += host.read_text().split()
+                self.assertEqual([word for word in named if os.path.normpath(word) in home_and_above], [])
+
+    def test_no_probe_directory_means_no_check(self) -> None:
+        result = self.check(WATCHDOG_MOUNT_PROBE="", STUB_MOUNT_READ="1")
+        self.assertEqual((result.returncode, result.stdout, self.limactl.read_text()), (0, "", ""))
 
     def test_the_default_profiles_instance_is_colima(self) -> None:
         instance = self.home / "_lima" / "colima"
@@ -457,13 +485,13 @@ class TheMountedHome(Watchdog):
         self.assertIn("reads again", result.stdout)
         self.assertEqual(self.check(STUB_MOUNT_READ="75").returncode, 0)
 
-    def test_a_home_mounted_through_a_parent_is_read(self) -> None:
+    def test_a_probe_directory_mounted_through_any_parent_is_read(self) -> None:
         self.mounts.write_text(f"mount0 {self.work.parent} fuse.sshfs rw 0 0\n")
         self.check()
         self.assertIn("flock", self.limactl.read_text())
 
-    def test_a_guest_with_no_mount_of_the_home_is_not_read(self) -> None:
-        self.mounts.write_text(f"rootfs / ext4 rw 0 0\nmount0 {self.work}-other virtiofs rw 0 0\n")
+    def test_a_guest_that_does_not_mount_the_probe_directory_is_not_read(self) -> None:
+        self.mounts.write_text(f"rootfs / ext4 rw 0 0\nmount0 {self.probe.parent}-other virtiofs rw 0 0\n")
         result = self.check(STUB_MOUNT_READ="1")
         self.assertEqual((result.returncode, result.stdout), (0, ""))
         self.assertNotIn("flock", self.limactl.read_text())
