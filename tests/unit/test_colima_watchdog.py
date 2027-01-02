@@ -44,9 +44,10 @@ case "$1" in
   start) exit "${STUB_START:-0}" ;;
 esac
 """
-# `limactl shell --workdir / <instance> <command>`, logged apart from the other calls. The mount table is read by running the script's own program on a stand-in for /proc/mounts; the read of the mounted home answers as STUB_MOUNT_READ says.
+# `limactl shell --workdir / <instance> <command>`, logged apart from the other calls. The mount table is read by running the script's own program on a stand-in for /proc/mounts; the read of the probe directory answers as STUB_MOUNT_READ says.
 LIMACTL = """#!/bin/sh
-echo "LIMA_HOME=$LIMA_HOME $*" >> "$STUB_LIMACTL_CALLS"
+# One line a call, whatever its arguments hold.
+printf 'LIMA_HOME=%s %s' "$LIMA_HOME" "$*" | tr '\\n' ' ' >> "$STUB_LIMACTL_CALLS"; echo >> "$STUB_LIMACTL_CALLS"
 shift 4
 case "$1" in
   true) [ "${STUB_GUEST:-1}" = hang ] && exec sleep 30; exit "${STUB_GUEST:-1}" ;;
@@ -86,6 +87,12 @@ class Watchdog(unittest.TestCase):
         self.calls.touch()
         self.limactl = self.work / "limactl-calls"
         self.limactl.touch()
+        # The small directory the mount check reads, in the cluster directory under the home.
+        self.probe = self.work / ".github-runner" / "mount-probe"
+        self.probe.mkdir(parents=True)
+        # The one it reads when the cluster directory is outside what the VM mounts.
+        self.home_probe = self.work / ".local" / "share" / "mount-probe"
+        self.home_probe.mkdir(parents=True)
         self.mounts = self.work / "mounts"
         self.mounts.write_text(f"rootfs / ext4 rw 0 0\nmount0 {self.work} virtiofs rw 0 0\n")
 
@@ -97,6 +104,7 @@ class Watchdog(unittest.TestCase):
             "WATCHDOG_PROFILE": PROFILE,
             "COLIMA_BRIDGE_PID_DIR": str(self.work / "bridge-pids"),
             "WATCHDOG_STATE_DIR": str(self.state),
+            "WATCHDOG_MOUNT_PROBES": f"{self.probe}:{self.home_probe}",
             "WATCHDOG_PROBE_TIMEOUT": "5",
             "WATCHDOG_KILL_GRACE": "1",
             "STUB_CALLS": str(self.calls),
@@ -404,8 +412,8 @@ class AGuestThatDoesNotAnswer(Watchdog):
         self.assertIn("restarting", result.stdout)
 
 
-class TheMountedHome(Watchdog):
-    """A VM whose mount of the host's home hangs goes on answering `docker info`, so the healthy runtime's run also reads that mount inside the guest, under a deadline. It only reports: nothing is ever restarted for it."""
+class TheHostsMount(Watchdog):
+    """A VM whose mount of the host's directories hangs goes on answering `docker info`, so the healthy runtime's run also reads one small directory of that mount inside the guest, under a deadline. It never reads the home itself: on macOS a listing of it can wait for a privacy dialog nobody answers, and the share's one queue then holds up everything behind it. It only reports: nothing is ever restarted for it."""
 
     def check(self, **overrides: str) -> subprocess.CompletedProcess[str]:
         # A read that hangs gets a short deadline; any other run keeps the suite's, so that a loaded machine does not time a stand-in out.
@@ -424,8 +432,64 @@ class TheMountedHome(Watchdog):
         calls = self.limactl.read_text().splitlines()
         self.assertEqual(len(calls), 2)
         self.assertTrue(all(call.startswith(lima) for call in calls), calls)
-        self.assertTrue(calls[1].endswith(f"ls -f -- {self.work}"), calls)
+        self.assertTrue(calls[1].endswith(f"ls -f -- {self.probe}"), calls)
         self.assert_nothing_was_restarted()
+
+    def test_no_command_names_the_home_or_a_directory_above_it(self) -> None:
+        # Every program this run could walk a directory with, in the guest and on the host, whichever way the mount covers the probe's directory.
+        host = self.work / "host-calls"
+        for name in ("ls", "stat", "find", "du", "df"):
+            path = self.bin / name
+            path.write_text(f'#!/bin/sh\necho "{name} $*" >> "{host}"\n')
+            path.chmod(0o755)
+        host.touch()
+        home_and_above = {str(self.work), *map(str, self.work.parents)}
+        for mounted in (self.work.parent, self.work, self.probe.parent):
+            with self.subTest(mounted=mounted):
+                self.limactl.write_text("")
+                self.mounts.write_text(f"mount0 {mounted} virtiofs rw 0 0\n")
+                self.check()
+                calls = self.limactl.read_text().splitlines()
+                self.assertIn("flock", calls[-1])
+                named = [word.rpartition("=")[2] for call in calls for word in call.split("--workdir / ", 1)[1].split()]
+                named += host.read_text().split()
+                self.assertEqual([word for word in named if os.path.normpath(word) in home_and_above], [])
+
+    def test_a_job_that_names_no_probe_directory_is_reported_once(self) -> None:
+        # As a job loaded by an earlier version of the role, which runs this script without the setting.
+        results = [self.check(WATCHDOG_MOUNT_PROBES="") for _ in range(2)]
+        self.assertEqual([(result.returncode, bool(result.stdout)) for result in results], [(1, True), (1, False)])
+        self.assertIn("names no directory", results[0].stdout)
+        self.assertNotIn("UNHEALTHY", results[0].stdout)
+        self.assertEqual(self.limactl.read_text(), "")
+
+    def read_directory(self, mounts: str, probes: str) -> str | None:
+        """The directory the check lists in a guest with these mounts, or None when it lists none."""
+        self.limactl.write_text("")
+        self.mounts.write_text("rootfs / ext4 rw 0 0\n" + mounts)
+        self.check(WATCHDOG_MOUNT_PROBES=probes)
+        calls = [call for call in self.limactl.read_text().splitlines() if "flock" in call]
+        return calls[-1].partition("ls -f -- ")[2] if calls else None
+
+    def test_a_directory_is_read_only_where_the_mount_over_it_is_a_share_of_the_host(self) -> None:
+        home = f"share {self.work} virtiofs rw 0 0\n"
+        both = f"{self.probe}:{self.home_probe}"
+        self.assertEqual(self.read_directory(f"tmpfs {self.probe.parent} tmpfs rw 0 0\n", str(self.probe)), None)
+        # A mount of the guest's own inside the share hides the share there, in whichever order the table names them.
+        for mounts in (home + f"tmpfs {self.probe.parent} tmpfs rw 0 0\n", f"tmpfs {self.probe.parent} tmpfs rw 0 0\n" + home):
+            self.assertEqual(self.read_directory(mounts, both), str(self.home_probe))
+        # Of two at one place the later is on top.
+        self.assertEqual(self.read_directory(home + f"tmpfs {self.work} tmpfs rw 0 0\n", both), None)
+        for kind in ("virtiofs", "9p", "fuse.sshfs"):
+            self.assertEqual(self.read_directory(f"share {self.work} {kind} rw 0 0\n", both), str(self.probe))
+
+    def test_a_mount_point_with_a_space_is_recognised(self) -> None:
+        # /proc/mounts writes a space as \\040 and a backslash as \\134.
+        for name, written in (("with space", "with\\040space"), ("back\\slash", "back\\134slash")):
+            probe = self.work / name / "mount-probe"
+            probe.mkdir(parents=True)
+            with self.subTest(name=name):
+                self.assertEqual(self.read_directory(f"share {self.work}/{written} virtiofs rw 0 0\n", str(probe)), str(probe))
 
     def test_the_default_profiles_instance_is_colima(self) -> None:
         instance = self.home / "_lima" / "colima"
@@ -439,6 +503,8 @@ class TheMountedHome(Watchdog):
         self.assertEqual([bool(result.stdout) for result in results], [False, False, True, False])
         self.assertIn("UNHEALTHY", results[2].stdout)
         self.assertIn("nothing is restarted", results[2].stdout)
+        # The watchdog leaves a stopped VM alone, so the report has to say how to start it after the power off.
+        self.assertIn(f"colima-start.sh {PROFILE}", results[2].stdout)
         self.assert_nothing_was_restarted()
 
     def test_an_earlier_read_still_stuck_and_a_read_that_errors_count_too(self) -> None:
@@ -457,16 +523,40 @@ class TheMountedHome(Watchdog):
         self.assertIn("reads again", result.stdout)
         self.assertEqual(self.check(STUB_MOUNT_READ="75").returncode, 0)
 
-    def test_a_home_mounted_through_a_parent_is_read(self) -> None:
+    def test_a_probe_directory_mounted_through_any_parent_is_read(self) -> None:
         self.mounts.write_text(f"mount0 {self.work.parent} fuse.sshfs rw 0 0\n")
         self.check()
         self.assertIn("flock", self.limactl.read_text())
 
-    def test_a_guest_with_no_mount_of_the_home_is_not_read(self) -> None:
-        self.mounts.write_text(f"rootfs / ext4 rw 0 0\nmount0 {self.work}-other virtiofs rw 0 0\n")
-        result = self.check(STUB_MOUNT_READ="1")
-        self.assertEqual((result.returncode, result.stdout), (0, ""))
+    def test_a_cluster_directory_outside_the_mounts_is_checked_through_the_homes_probe(self) -> None:
+        outside = f"/opt/example/mount-probe:{self.home_probe}"
+        self.check(WATCHDOG_MOUNT_PROBES=outside)
+        self.assertTrue(self.limactl.read_text().splitlines()[-1].endswith(f"ls -f -- {self.home_probe}"))
+
+    def test_a_guest_that_mounts_no_probe_directory_is_reported_once_and_not_as_a_hang(self) -> None:
+        mounted = self.mounts.read_text()
+        self.mounts.write_text(f"rootfs / ext4 rw 0 0\nmount0 {self.probe.parent}-other virtiofs rw 0 0\n")
+        results = [self.check(STUB_MOUNT_READ="1") for _ in range(4)]
+        self.assertEqual([(result.returncode, bool(result.stdout)) for result in results], [(1, True), (1, False), (1, False), (1, False)])
+        self.assertIn("does not mount", results[0].stdout)
+        self.assertNotIn("UNHEALTHY", results[0].stdout)
         self.assertNotIn("flock", self.limactl.read_text())
+        self.mounts.write_text(mounted)
+        self.assertEqual(self.check().returncode, 0)
+        self.assertFalse((self.state / "mount-unchecked").exists())
+        self.assert_nothing_was_restarted()
+
+    def test_a_missing_probe_directory_is_reported_once_as_missing_and_not_as_a_hang(self) -> None:
+        self.probe.rmdir()
+        results = [self.check(STUB_MOUNT_READ="2") for _ in range(4)]
+        self.assertEqual([(result.returncode, bool(result.stdout)) for result in results], [(1, True), (1, False), (1, False), (1, False)])
+        self.assertIn(f"{self.probe} is missing", results[0].stdout)
+        self.assertNotIn("UNHEALTHY", results[0].stdout)
+        self.assertNotIn("flock", self.limactl.read_text())
+        self.assertFalse((self.state / "mount-failures").exists())
+        self.probe.mkdir()
+        self.assertEqual(self.check().returncode, 0)
+        self.assert_nothing_was_restarted()
 
     def test_a_guest_that_cannot_be_entered_says_nothing_of_the_mount(self) -> None:
         for _ in range(3):

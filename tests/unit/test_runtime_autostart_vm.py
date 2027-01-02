@@ -7,6 +7,7 @@ import plistlib
 import shutil
 import subprocess
 import unittest
+from pathlib import Path
 
 import yaml
 from runtime_autostart_support import DEFAULTS, I386_ENTRY, I386_OFF, MODULES_FILE, ROLE, SYSCTL_FILE, UID, RoleFixture, failed_task
@@ -280,6 +281,34 @@ class ColimaVmTest(RoleFixture):
             self.assertTrue(os.access(directory / name, os.X_OK), name)
         self.assertTrue((directory / "state").is_dir())
         self.assertEqual(self.watchdog_calls(), [f"launchctl bootstrap gui/{UID} {job}"])
+
+    def test_the_directory_the_watchdog_reads_through_the_mount_exists_before_it_is_loaded(self) -> None:
+        self.state("runtime-up", "session")
+        result = self.run_role("-vv", github_runner_cluster_runtime_watchdog=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        job = self.home / "Library" / "LaunchAgents" / "com.exadev.github-runner.colima-watchdog.default.plist"
+        probes = [Path(probe) for probe in plistlib.loads(job.read_bytes())["EnvironmentVariables"]["WATCHDOG_MOUNT_PROBES"].split(":")]
+        self.assertEqual(probes, [self.home / ".github-runner" / "mount-probe", self.home / ".local" / "share" / "exadev-github-runner" / "mount-probe"])
+        for probe in probes:
+            self.assertTrue(probe.is_dir())
+            self.assertEqual(list(probe.iterdir()), [])
+        self.assertLess(result.stdout.index("Create the directories the watchdog reads"), result.stdout.index("Load the watchdog"))
+
+    def test_a_run_cut_off_while_it_replaces_the_watchdog_is_finished_by_the_next(self) -> None:
+        self.state("session", "runtime-up")
+        self.assertEqual(self.run_role(github_runner_cluster_runtime_watchdog=True).returncode, 0)
+        before = len(self.watchdog_calls())
+        script = self.home / ".local" / "share" / "exadev-github-runner" / "colima-watchdog-default" / "colima-watchdog.sh"
+        script.write_text("an earlier version\n")
+        self.state("bootout-fails")
+        self.assertNotEqual(self.run_role(github_runner_cluster_runtime_watchdog=True, github_runner_cluster_runtime_watchdog_interval=120).returncode, 0)
+        # The old job is still loaded, so what it runs must be the script that fits it.
+        self.assertEqual(script.read_text(), "an earlier version\n")
+        (self.stub / "bootout-fails").unlink()
+        result = self.run_role(github_runner_cluster_runtime_watchdog=True, github_runner_cluster_runtime_watchdog_interval=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # The cut-off run's own attempt, then the whole reload.
+        self.assertEqual([call.split()[1] for call in self.watchdog_calls()[before:]], ["bootout", "bootout", "bootstrap"])
 
     def test_the_node_profile_gets_the_watchdog_as_a_daemon(self) -> None:
         self.state("runtime-up")
