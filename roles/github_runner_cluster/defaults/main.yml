@@ -436,13 +436,24 @@ github_runner_cluster_colima_route_guard_ping_package: iputils-ping
 github_runner_cluster_colima_extra_mounts: []
 # Whether a Colima VM that exists and shares other folders is restarted to change them, one node at a time through the quorum guard, as a resize is. Off, a run only says that they differ (a resize, which restarts the VM anyway, still changes them), since a run must not restart a VM for this on its own. Meant to be given on the command line of a run limited to one host. A VM the role creates gets the list from the start.
 github_runner_cluster_colima_mounts_apply: false
-# Derived, never set directly: the folders the role's own containers bind from, shared writable. The Compose project directory holds every one of them (kubeconfig, regrade, the default Headscale directory) and the folder the watchdog reads; the directory of a Headscale server this host runs, and its Litestream mounts, are added when they are set to be elsewhere.
-github_runner_cluster_colima_role_mounts: >-
+# Derived, never set directly: whether this host runs the role's Headscale server, or its standby. Worked out before tasks/topology.yml has run, so the bootstrap server, where headscale_in_cluster always runs it and headscale_hosted does when no host is named, is decided here in the same way.
+github_runner_cluster_colima_runs_headscale: >-
+  {{ github_runner_cluster_mesh in ['headscale_hosted', 'headscale_in_cluster']
+     and inventory_hostname in ([github_runner_cluster_headscale_host, github_runner_cluster_headscale_standby_host]
+                                if github_runner_cluster_mesh == 'headscale_hosted' and github_runner_cluster_headscale_host | length > 0
+                                else [github_runner_cluster_headscale_standby_host,
+                                      (groups[github_runner_cluster_group]
+                                       | exadev.github_runner.cluster_topology(hostvars, github_runner_cluster_max_servers if github_runner_cluster_datastore == 'etcd' else 1,
+                                                                               github_runner_cluster_api_port)).bootstrap]) }}
+# Derived, never set directly: the directories of the role's own that the Colima VM shares, writable, and the role creates. The Compose project directory holds every folder the role's containers bind (kubeconfig, regrade, the default Headscale directory) and the one the watchdog reads; the directory of a Headscale server this host runs is added when it is set to be elsewhere.
+github_runner_cluster_colima_own_dirs: >-
   {{ [github_runner_cluster_dir]
-     + (([github_runner_cluster_headscale_dir] if github_runner_cluster_headscale_dir | length > 0 else []) + github_runner_cluster_headscale_litestream_mounts
-        if github_runner_cluster_mesh == 'headscale_hosted'
-           and (github_runner_cluster_headscale_host in ['', inventory_hostname] or github_runner_cluster_headscale_standby_host == inventory_hostname)
-        else []) }}
+     + ([github_runner_cluster_headscale_dir] if github_runner_cluster_headscale_dir | length > 0 and github_runner_cluster_colima_runs_headscale | bool else []) }}
+# Derived, never set directly: every folder the role's own containers bind from, which adds the operator's Litestream mounts on a host that runs Headscale.
+github_runner_cluster_colima_role_mounts: >-
+  {{ github_runner_cluster_colima_own_dirs
+     + (github_runner_cluster_headscale_litestream_mounts
+        if github_runner_cluster_headscale_litestream_mounts | length > 0 and github_runner_cluster_colima_runs_headscale | bool else []) }}
 # Derived, never set directly: whether a start the role makes of a stopped VM sets the folders (tasks/runtime.yml): always for a VM it creates, and for one that exists only when asked to, since a project whose folders are not in the list yet would lose them.
 github_runner_cluster_colima_mounts_at_start: "{{ not github_runner_cluster_colima_mounts_plan.exists or (github_runner_cluster_colima_mounts_apply | bool and github_runner_cluster_colima_mounts_plan.changes | length > 0) }}"
 # The memory, in GiB, and the number of CPUs of this host's Colima VM: each a positive whole number, or empty (the default) to keep what the profile has, unless the memory is derived from github_runner_cluster_colima_memory_reserved_gib (below); a memory set here wins over the derivation. Colima hosts only: on a host whose runtime is anything else these and the reserves are ignored, so they can be set for a group that mixes runtimes. When a size differs from what the profile's VM runs (its Lima instance's lima.yaml, read by files/colima_vm.pl), the role resizes the VM through the quorum guard, one node at a time (tasks/colima_size.yml): it refuses unless the cluster stays safe without the node, takes the fleet-regrade Lease, refusing while another step holds it, cordons the node, waits for its runner pods to finish and drains it, checks the cluster again, stops the profile and starts it with the new size, waits for the node to be Ready again (and an etcd voter, on a server), uncordons it and gives the Lease back. `colima start` writes the size to the profile's configuration, so every later start, the launchd job's at boot or login included, keeps it. A node whose container is not running takes nothing from the cluster, and its VM is only stopped and started.
