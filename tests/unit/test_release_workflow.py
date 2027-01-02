@@ -141,14 +141,23 @@ class Runner(unittest.TestCase):
                 kept = json.loads(path.read_text())
                 if args[:2] == ["api", "meta"]:
                     print("github.com ssh-ed25519 AAAA")
-                elif args[:2] == ["release", "view"]:
-                    sys.exit(0 if args[2] in kept else 1)
-                elif args[:2] == ["release", "create"]:
-                    if os.environ.get("GH_FAILS"):
-                        sys.exit("gh: HTTP 502")
-                    value = lambda name: args[args.index(name) + 1]
-                    kept[args[2]] = {"title": value("--title"), "notes": pathlib.Path(value("--notes-file")).read_text(), "latest": next(a for a in args if a.startswith("--latest")), "verify_tag": "--verify-tag" in args, "assets": {pathlib.Path(a.split("#")[0]).name: pathlib.Path(a.split("#")[0]).read_text(errors="replace") for a in args if ".tar.gz" in a}}
+                elif args[:1] == ["api"] and args[1].startswith("repos/ExaDev/github-runner/releases?"):
+                    import hashlib
+                    print(json.dumps([{"id": tag, "tag_name": tag, "draft": r["draft"], "assets": [{"name": n, "state": "uploaded", "digest": "sha256:" + hashlib.sha256(t.encode()).hexdigest()} for n, t in r["assets"].items()]} for tag, r in kept.items()]))
+                elif args[:3] == ["api", "--method", "DELETE"]:
+                    del kept[args[3].removeprefix("repos/ExaDev/github-runner/releases/")]
                     path.write_text(json.dumps(kept))
+                elif args[:2] == ["release", "create"]:
+                    value = lambda name: args[args.index(name) + 1]
+                    if args[2] in kept:
+                        sys.exit("gh: a release with the same tag name already exists")
+                    files = {pathlib.Path(a.split("#")[0]).name: pathlib.Path(a.split("#")[0]).read_text(errors="replace") for a in args if ".tar.gz" in a}
+                    # Cut off while it uploads, gh leaves the draft it uploads to.
+                    cut = bool(os.environ.get("GH_FAILS"))
+                    kept[args[2]] = {"title": value("--title"), "notes": pathlib.Path(value("--notes-file")).read_text(), "latest": next(a for a in args if a.startswith("--latest")), "verify_tag": "--verify-tag" in args, "draft": cut, "assets": dict(list(files.items())[:1]) if cut else files}
+                    path.write_text(json.dumps(kept))
+                    if cut:
+                        sys.exit("gh: HTTP 502")
                 else:
                     sys.exit(f"stand-in gh: unexpected {args}")
                 """
@@ -244,7 +253,7 @@ class PublishJobTest(Runner):
         self.assertTrue(self.git("show", "main:CHANGELOG.md").startswith(NOTES.strip() + "\n\n## ["))
         # What semantic-release reads a tag's channel from.
         self.assertEqual(json.loads(self.git("notes", "--ref", f"semantic-release-v{VERSION}", "show", f"v{VERSION}")), {"channels": [None]})
-        self.assertEqual(json.loads(self.releases.read_text()), {f"v{VERSION}": {"title": f"v{VERSION}", "notes": NOTES, "latest": "--latest=true", "verify_tag": True, "assets": {self.archive: "a release", f"{self.archive}.sig": sign(b"a release", self.key).decode()}}})
+        self.assertEqual(json.loads(self.releases.read_text()), {f"v{VERSION}": {"title": f"v{VERSION}", "notes": NOTES, "latest": "--latest=true", "verify_tag": True, "draft": False, "assets": {self.archive: "a release", f"{self.archive}.sig": sign(b"a release", self.key).decode()}}})
         self.assertFalse((self.work / "ran").exists())
 
     def test_a_maintenance_line_s_release_is_not_the_latest(self) -> None:
@@ -287,7 +296,22 @@ class PublishJobTest(Runner):
             failed, published = self.publish()
             self.assertIsNone(failed, failed and failed.stderr)
             self.assertEqual((published, self.refs()), ("true", pushed))
-            self.assertEqual(list(json.loads(self.releases.read_text())), [f"v{VERSION}"])
+            self.assert_released()
+
+    def assert_released(self) -> None:
+        [(tag, release)] = json.loads(self.releases.read_text()).items()
+        self.assertEqual((tag, release["draft"], sorted(release["assets"])), (f"v{VERSION}", False, [self.archive, f"{self.archive}.sig"]))
+
+    def test_a_release_that_is_not_what_was_signed_is_no_success(self) -> None:
+        failed, _ = self.publish()
+        self.assertIsNone(failed, failed and failed.stderr)
+        whole = json.loads(self.releases.read_text())
+        for name, assets in {"no signature": {self.archive: "a release"}, "no assets": {}, "another archive": {self.archive: "x", f"{self.archive}.sig": whole[f"v{VERSION}"]["assets"][f"{self.archive}.sig"]}}.items():
+            with self.subTest(name):
+                self.releases.write_text(json.dumps({f"v{VERSION}": {**whole[f"v{VERSION}"], "assets": assets}}))
+                failed, _ = self.publish()
+                assert failed is not None
+                self.assertIn("does not hold", failed.stderr)
 
     def test_a_tag_of_another_commit_is_never_released(self) -> None:
         self.git("tag", f"v{VERSION}", self.sha)
