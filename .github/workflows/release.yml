@@ -2,6 +2,8 @@ name: Release
 
 # Runs semantic-release against every push to main. Almost every conventional-commit type triggers at least a patch release (see .releaserc.json's commit-analyzer releaseRules), so in practice this fires on nearly every push, stamping the collection version into galaxy.yml and the arc role's heartbeat, autoscaler, pull-secret-renewer, node-recovery, role controller and reconciler image defaults, building the collection tarball, and, if a release was actually published, building and pushing every container image (runner, heartbeat, autoscaler, pull-secret-renewer, node-recovery, fleet-role, reconciler) tagged with the exact new version alongside floating major and latest tags on the same manifest.
 #
+# The archive is built once, attested and only then released. `plan` runs semantic-release in a dry run to work out the version and the release notes. `build` builds the archive, with no npm package near it. `attest` is handed that archive alone and attests that this workflow built it, and is the one job that can have an identity token (id-token: write): whatever runs in a job with one can have anything attested as this workflow's. `release` runs semantic-release, which makes no commit, tag or release unless the attestation verifies as host agents verify it (docs/host-agent.md). The jobs that are handed an artifact unpack it outside the checkout and take the files they expect by name.
+#
 # The release commit and tag are pushed over SSH with a write-enabled deploy key (secret RELEASE_DEPLOY_KEY): actions/checkout loads it for every later git command, and .releaserc.json's repositoryUrl is the SSH remote, so @semantic-release/git pushes with it. A deploy key is scoped to this one repository and can be listed as a ruleset bypass actor. It can't call the GitHub API, so the semantic-release process uses the ordinary secrets.GITHUB_TOKEN for creating the Release and uploading the collection tarball, which need no bypass.
 #
 # The release commit message carries [skip ci]: the image build happens in this same job/run immediately after semantic-release publishes, using the exact version it just decided, so there is nothing useful for a second, separately-triggered run of this workflow (or of ci.yml) to do against that commit - ci.yml's own lint jobs already ran against every commit before it reached main, and re-running them again against a commit that only changed a version stamp and a changelog is pure cost.
@@ -18,9 +20,115 @@ permissions:
   contents: read
 
 jobs:
+  plan:
+    name: Plan the release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # semantic-release analyses the full commit history since the last release.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Work out the release that is due
+        id: plan
+        run: node scripts/release/plan_release.mjs "${RUNNER_TEMP}/release-plan"
+      - uses: actions/upload-artifact@v7
+        if: steps.plan.outputs.version != ''
+        with:
+          name: release-plan
+          path: ${{ runner.temp }}/release-plan
+          if-no-files-found: error
+          overwrite: true
+
+  build:
+    name: Build the archive
+    needs: [plan]
+    if: needs.plan.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.archive.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-plan
+          path: ${{ runner.temp }}/release-plan
+      - name: Build the archive
+        # ansible-galaxy comes with the ansible-core the ubuntu-latest image already has.
+        id: archive
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          python3 scripts/release/prepare_release.py "$VERSION" "${RUNNER_TEMP}/release-plan/notes.md"
+          ansible-galaxy collection build --force
+          sha256=$(sha256sum "exadev-github_runner-${VERSION}.tar.gz" | cut -d ' ' -f 1)
+          echo "sha256=${sha256}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-archive
+          path: exadev-github_runner-${{ needs.plan.outputs.version }}.tar.gz
+          if-no-files-found: error
+          overwrite: true
+
+  attest:
+    name: Attest the archive
+    needs: [plan, build]
+    if: needs.plan.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      id-token: write  # to be identified to Sigstore as this workflow
+      attestations: write  # to record the attestation with the repository
+    # Nothing may run here but GitHub's own actions: no checkout, no package, no script of the repository's.
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-archive
+          path: ${{ runner.temp }}/release-archive
+      - name: Check the archive is the one that was built
+        # Against the build job's output, since an artifact can be replaced by anything that holds the run's own token.
+        env:
+          SHA256: ${{ needs.build.outputs.sha256 }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: test "$(sha256sum "${RUNNER_TEMP}/release-archive/exadev-github_runner-${VERSION}.tar.gz" | cut -d ' ' -f 1)" = "$SHA256"
+      - uses: actions/attest@v4
+        id: attest
+        with:
+          subject-path: ${{ runner.temp }}/release-archive/exadev-github_runner-${{ needs.plan.outputs.version }}.tar.gz
+      - name: Name the bundle after the archive
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: cp "$BUNDLE" "${RUNNER_TEMP}/exadev-github_runner-${VERSION}.tar.gz.sigstore.json"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-attestation
+          path: ${{ runner.temp }}/exadev-github_runner-${{ needs.plan.outputs.version }}.tar.gz.sigstore.json
+          if-no-files-found: error
+          overwrite: true
+
   release:
     name: Release
+    needs: [plan, attest]
+    if: needs.plan.outputs.version != ''
     runs-on: ubuntu-latest
+    # Only main and 3.x may use this environment, which holds the deploy key that bypasses the branch rules.
+    environment: release
     timeout-minutes: 15
     permissions:
       contents: write  # to push the release commit/tag and create the GitHub Release
@@ -40,6 +148,20 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-archive
+          path: ${{ runner.temp }}/release-archive
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-attestation
+          path: ${{ runner.temp }}/release-attestation
+      - name: Take the archive and its attestation
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          archive="exadev-github_runner-${VERSION}.tar.gz"
+          cp "${RUNNER_TEMP}/release-archive/${archive}" "${RUNNER_TEMP}/release-attestation/${archive}.sigstore.json" .
       - name: Read pre-release version
         id: before
         run: echo "version=$(grep '^version:' galaxy.yml | awk '{print $2}')" >> "$GITHUB_OUTPUT"

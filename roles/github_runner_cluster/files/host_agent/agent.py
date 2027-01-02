@@ -7,6 +7,7 @@ Run as root by launchd or systemd, since its credential is readable by root alon
 from __future__ import annotations
 
 import argparse
+import ast
 import base64
 import datetime
 import email.utils
@@ -63,9 +64,45 @@ POLL_SECONDS = 15
 UPDATE_SETTING = "github_runner_cluster_host_agent_update"
 # Where a release is downloaded from. The repository is fixed here, in the installed agent: the cluster names a version, never a source.
 RELEASE_URL = "https://github.com/ExaDev/github-runner/releases/download/v{version}/exadev-github_runner-{version}.tar.gz"
+# The attestation that the release workflow built it, as a Sigstore bundle, is the asset of the same name with this after it. gh reads a bundle only from a name that ends in .json.
+BUNDLE_SUFFIX = ".sigstore.json"
+# What has to have built a release for root to run it here: this repository's release workflow, run for the branch this major version is released from. The branch is fixed too, since an update never crosses a major version.
+RELEASE_REPOSITORY = "ExaDev/github-runner"
+RELEASE_WORKFLOW = "ExaDev/github-runner/.github/workflows/release.yml"
+RELEASE_REF = "refs/heads/main"
+# gh fetches Sigstore's trusted roots before it verifies, and tries each fetch again.
+VERIFY_TIMEOUT_SECONDS = 120
 RELEASE_VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
 # Raised when a release's agent needs something of configuration.json that an older install did not write, so that such a release waits for site.yml.
-CONFIGURATION_PROTOCOL = 2
+CONFIGURATION_PROTOCOL = 3
+# Every setting of configuration.json this agent cannot run without, as a tuple of literals, since an installed agent reads it from a release's agent before it installs that (refuse_unconfigured). One it can do without is read with get.
+CONFIGURATION_KEYS = (
+    "annotation",
+    "ansible_playbook",
+    "api_urls",
+    "collection_version",
+    "collections_path",
+    "docker_environment",
+    "gh",
+    "home",
+    "host",
+    "installed_variables",
+    "kubectl",
+    "lease_name",
+    "lease_namespace",
+    "namespace",
+    "native",
+    "node_containers",
+    "node_name",
+    "path",
+    "playbook",
+    "project_dir",
+    "ready_seconds",
+    "runner_wait_seconds",
+    "secret",
+    "stability_window_seconds",
+    "user",
+)
 # Which settings the role's per-host part takes from the published state, and which stay as the run of site.yml that installed the agent was given them, as a path inside the collection.
 SETTINGS_FILE = "roles/github_runner_cluster/files/host_agent_settings.json"
 # What a published setting of each shape may be, the whole of it: enough for what it is, and nothing that could name another thing to download or run, or end the line or string a file holds it in.
@@ -1026,6 +1063,24 @@ def download(url: str) -> bytes:
     return body
 
 
+def verify_release(archive: bytes, bundle: bytes, gh: str) -> None:
+    """Return only when bundle attests that the release workflow built archive, for the branch releases of this major version come from, on a runner of GitHub's.
+
+    gh is run with no login and a home of its own, which is gone afterwards: a bundle given as a file needs none, and nothing a user configured has a say.
+
+    :raises AgentError: it does not, or gh could not fetch the trusted roots to tell.
+    """
+    with tempfile.TemporaryDirectory() as scratch:
+        archive_file, bundle_file = Path(scratch) / "release.tar.gz", Path(scratch) / f"release.tar.gz{BUNDLE_SUFFIX}"
+        archive_file.write_bytes(archive)
+        bundle_file.write_bytes(bundle)
+        command = [gh, "attestation", "verify", str(archive_file), "--bundle", str(bundle_file), "--repo", RELEASE_REPOSITORY, "--signer-workflow", RELEASE_WORKFLOW, "--source-ref", RELEASE_REF, "--deny-self-hosted-runners"]
+        environment = {"HOME": scratch, "PATH": "/usr/bin:/bin", "GH_NO_UPDATE_NOTIFIER": "1", "GH_TELEMETRY": "false"}
+        verified = subprocess.run(command, env=environment, cwd=scratch, stdin=subprocess.DEVNULL, capture_output=True, timeout=VERIFY_TIMEOUT_SECONDS, check=False).returncode == 0
+    if not verified:
+        raise AgentError(f"the release could not be verified as built by {RELEASE_WORKFLOW} for {RELEASE_REF}")
+
+
 def unpack(archive: bytes, destination: Path) -> None:
     """Unpack a collection archive into destination, which must not exist: regular files and directories only, each inside destination, writable by their owner alone."""
     destination.mkdir(mode=0o755)
@@ -1052,6 +1107,19 @@ def unpack(archive: bytes, destination: Path) -> None:
             directory.chmod(0o755)
 
 
+def refuse_unconfigured(text: str, configuration: Mapping[str, Any]) -> None:
+    """Return only when this install's configuration has every setting the agent whose source is text says it needs, by its CONFIGURATION_KEYS. Nothing of text is run.
+
+    :raises AgentError: it lacks one, which a run of site.yml with that release writes, or text does not say.
+    """
+    named = [node.value for node in ast.parse(text).body if isinstance(node, ast.Assign) and [getattr(target, "id", "") for target in node.targets] == ["CONFIGURATION_KEYS"]]
+    if len(named) != 1:
+        raise AgentError("the release's agent does not say which settings it needs")
+    lacking = sorted(set(ast.literal_eval(named[0])) - set(configuration))
+    if lacking:
+        raise AgentError(f"the release's agent needs settings only site.yml writes, which this install lacks: {', '.join(lacking)}")
+
+
 def _replace(path: Path, content: bytes) -> None:
     staged = path.with_name(f".{path.name}.new")
     staged.write_bytes(content)
@@ -1062,7 +1130,7 @@ def _replace(path: Path, content: bytes) -> None:
 def update(configuration: Mapping[str, Any], version: str, directory: Path, fetch: Callable[[str], bytes] = download, trusted: Callable[[Path], list[str]] | None = None) -> None:
     """Replace this install's copy of the role, its agent and configuration with release version's.
 
-    The release comes from the repository's GitHub release over HTTPS, never from the cluster, which only names the version; an older one than the installed is refused, so the cluster cannot put back a release with a known fault, and so is another major version, whose breaking changes a run of site.yml takes up. Everything is unpacked and checked beside the current install, which stays whole until the last file is moved into place.
+    The release comes from the repository's GitHub release over HTTPS, never from the cluster, which only names the version; an older one than the installed is refused, so the cluster cannot put back a release with a known fault, and so is another major version, whose breaking changes a run of site.yml takes up. Nothing of the download is read before its attestation is verified. Everything is unpacked and checked beside the current install, which stays whole until the last file is moved into place.
 
     :raises AgentError: why the release was not taken up; nothing of the current install has changed.
     """
@@ -1074,6 +1142,9 @@ def update(configuration: Mapping[str, Any], version: str, directory: Path, fetc
         raise AgentError(f"release {version} is not newer than the installed {current}; only site.yml goes back")
     if wanted.group(1) != installed.group(1):
         raise AgentError(f"release {version} is another major version than the installed {current}; only site.yml crosses one")
+    judge = trusted or (lambda path: untrusted(trees=[str(path)]))
+    if judge(Path(configuration["gh"])):
+        raise AgentError("the gh that verifies releases could be changed by another user")
     releases = directory / "releases"
     releases.mkdir(mode=0o755, exist_ok=True)
     staged, final = releases / f".{version}", releases / version
@@ -1084,7 +1155,16 @@ def update(configuration: Mapping[str, Any], version: str, directory: Path, fetc
         collection.parent.mkdir(mode=0o755, parents=True)
         for parent in (staged, staged / "ansible_collections", collection.parent):
             parent.chmod(0o755)
-        unpack(fetch(RELEASE_URL.format(version=version)), collection)
+        url = RELEASE_URL.format(version=version)
+        archive = fetch(url)
+        try:
+            bundle = fetch(url + BUNDLE_SUFFIX)
+        except urllib.error.HTTPError as error:
+            if error.code != http.client.NOT_FOUND:
+                raise
+            raise AgentError(f"release {version} has no attestation") from error
+        verify_release(archive, bundle, configuration["gh"])
+        unpack(archive, collection)
         manifest = json.loads((collection / "MANIFEST.json").read_text())["collection_info"]
         role = collection / "roles" / "github_runner_cluster"
         agent_file = role / "files" / "host_agent" / "agent.py"
@@ -1094,14 +1174,14 @@ def update(configuration: Mapping[str, Any], version: str, directory: Path, fetc
         protocol = re.search(r"^CONFIGURATION_PROTOCOL = (\d+)$", text, re.MULTILINE)
         if protocol is None or int(protocol.group(1)) != CONFIGURATION_PROTOCOL:
             raise AgentError("the release's agent needs a configuration only site.yml writes")
+        refuse_unconfigured(text, configuration)
         # It has to start on this host's interpreter before it takes this one's place.
         if subprocess.run([sys.executable, "-I", str(agent_file), "check-trust", "--path", "/"], capture_output=True, timeout=REQUEST_TIMEOUT_SECONDS, check=False).returncode != 0:
             raise AgentError("the release's agent does not start on this host")
-        problems = (trusted or (lambda tree: untrusted(trees=[str(tree)])))(staged)
-        if problems:
+        if judge(staged):
             raise AgentError("the unpacked release could be changed by another user")
         staged.rename(final)
-    except (OSError, tarfile.TarError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
+    except (OSError, SyntaxError, tarfile.TarError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
         raise AgentError(f"the release could not be taken up ({type(error).__name__})") from error
     finally:
         shutil.rmtree(staged, ignore_errors=True)
