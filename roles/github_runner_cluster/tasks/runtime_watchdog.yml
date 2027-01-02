@@ -49,18 +49,6 @@
         mode: "0755"
       when: not github_runner_cluster_runtime_at_boot | bool
 
-    - name: Install the watchdog script, the supervisor it runs commands with, the reader of the profile's VM and the script that starts it
-      # run_bounded.pl is the one the probes use, so the watchdog's deadlines hold the same way, colima_vm.pl the one the role reads the VM with, and colima-start.sh the one every other start goes through.
-      ansible.builtin.copy:
-        src: "{{ item }}"
-        dest: "{{ github_runner_cluster_runtime_watchdog_dir }}/{{ item }}"
-        mode: "0755"
-      loop:
-        - colima-watchdog.sh
-        - run_bounded.pl
-        - colima_vm.pl
-        - colima-start.sh
-
     - name: Read whether the watchdog's launchd job changes
       # Before anything is written, so that the job can be unloaded first.
       become: "{{ github_runner_cluster_runtime_at_boot | bool }}"
@@ -76,7 +64,7 @@
       diff: false
 
     - name: Unload the watchdog so that its new definition is read
-      # launchd keeps the definition it loaded, whatever the file says now. Before the file is replaced: a run cut off between the two leaves the job unloaded or the old file in place, and the next run sees either, whereas a new file beside the old loaded definition would look finished.
+      # launchd keeps the definition it loaded, whatever the file says now. Before the property list and the script are replaced: a run cut off after this leaves the job unloaded, which the next run sees, whereas a new file beside the old loaded definition would look finished, and that definition would run the new script without the settings it needs.
       become: "{{ github_runner_cluster_runtime_at_boot | bool }}"
       ansible.builtin.command:
         argv: [launchctl, bootout, "{{ github_runner_cluster_runtime_watchdog_domain }}/{{ github_runner_cluster_runtime_watchdog_label }}"]
@@ -86,6 +74,18 @@
         - github_runner_cluster_runtime_watchdog_job_read is changed
         - github_runner_cluster_runtime_watchdog_session.rc == 0
         - github_runner_cluster_runtime_watchdog_loaded.rc == 0
+
+    - name: Install the watchdog script, the supervisor it runs commands with, the reader of the profile's VM and the script that starts it
+      # run_bounded.pl is the one the probes use, so the watchdog's deadlines hold the same way, colima_vm.pl the one the role reads the VM with, and colima-start.sh the one every other start goes through.
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: "{{ github_runner_cluster_runtime_watchdog_dir }}/{{ item }}"
+        mode: "0755"
+      loop:
+        - colima-watchdog.sh
+        - run_bounded.pl
+        - colima_vm.pl
+        - colima-start.sh
 
     - name: Install the watchdog's launchd job
       # plutil rejects a malformed property list before it replaces the installed one, since launchd would otherwise fail to load the job with nobody watching. The label is per profile.

@@ -318,8 +318,12 @@ class ColimaVmTest(RoleFixture):
         self.state("session", "runtime-up")
         self.assertEqual(self.run_role(github_runner_cluster_runtime_watchdog=True).returncode, 0)
         before = len(self.watchdog_calls())
+        script = self.home / ".local" / "share" / "exadev-github-runner" / "colima-watchdog-default" / "colima-watchdog.sh"
+        script.write_text("an earlier version\n")
         self.state("bootout-fails")
         self.assertNotEqual(self.run_role(github_runner_cluster_runtime_watchdog=True, github_runner_cluster_runtime_watchdog_interval=120).returncode, 0)
+        # The old job is still loaded, so what it runs must be the script that fits it.
+        self.assertEqual(script.read_text(), "an earlier version\n")
         (self.stub / "bootout-fails").unlink()
         result = self.run_role(github_runner_cluster_runtime_watchdog=True, github_runner_cluster_runtime_watchdog_interval=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
