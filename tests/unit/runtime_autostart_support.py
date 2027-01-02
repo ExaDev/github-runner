@@ -293,6 +293,8 @@ elif name == "launchctl":
             need_root()
         touch(flag(args[2]))
     elif args[0] == "bootout":
+        if exists("bootout-fails"):
+            sys.exit("Boot-out failed: 5: Input/output error")
         if system:
             need_root()
         os.remove(os.path.join(stub, flag(args[1])))
