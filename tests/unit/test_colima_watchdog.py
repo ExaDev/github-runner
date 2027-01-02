@@ -467,6 +467,8 @@ class TheHostsMount(Watchdog):
         self.assertEqual([bool(result.stdout) for result in results], [False, False, True, False])
         self.assertIn("UNHEALTHY", results[2].stdout)
         self.assertIn("nothing is restarted", results[2].stdout)
+        # The watchdog leaves a stopped VM alone, so the report has to say how to start it after the power off.
+        self.assertIn(f"colima-start.sh {PROFILE}", results[2].stdout)
         self.assert_nothing_was_restarted()
 
     def test_an_earlier_read_still_stuck_and_a_read_that_errors_count_too(self) -> None:

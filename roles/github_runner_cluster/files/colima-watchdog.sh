@@ -188,7 +188,7 @@ check_host_mount() {
   printf '%s\n' "$count" >"$mount_file"
   [ "$count" -ge "$FAILURES" ] || return 0
   if [ "$count" -eq "$FAILURES" ]; then
-    log "UNHEALTHY: $MOUNT_PROBE could not be read through the VM's mount of the host on $count consecutive runs (exit $status: 124 timed out, $MOUNT_LOCK_HELD an earlier read is still blocked), although docker info answers. nothing is restarted for it. colima stop and stop --force can hang on this; after draining the node, and for an etcd server after checking that the others keep quorum, power the VM off from inside (LIMA_HOME=$colima_home/_lima limactl shell --workdir / <instance> sudo poweroff), and the next runs start it"
+    log "UNHEALTHY: $MOUNT_PROBE could not be read through the VM's mount of the host on $count consecutive runs (exit $status: 124 timed out, $MOUNT_LOCK_HELD an earlier read is still blocked), although docker info answers. nothing is restarted for it. colima stop and stop --force can hang on this; after draining the node, and for an etcd server after checking that the others keep quorum, power the VM off from inside (LIMA_HOME=$colima_home/_lima limactl shell --workdir / <instance> sudo poweroff) and start it again (bash $here/colima-start.sh $WATCHDOG_PROFILE), since this job leaves a stopped VM alone"
   fi
   return 1
 }
