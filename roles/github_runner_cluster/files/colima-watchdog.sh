@@ -46,8 +46,15 @@ rules_file="$WATCHDOG_STATE_DIR/service-rules-missing"
 rules_restart_file="$WATCHDOG_STATE_DIR/service-rules-restarted-at"
 mount_file="$WATCHDOG_STATE_DIR/mount-failures"
 unchecked_file="$WATCHDOG_STATE_DIR/mount-unchecked"
+drill_file="$WATCHDOG_STATE_DIR/drill-until"
+report_file="$WATCHDOG_STATE_DIR/reported"
+unreported_file="$WATCHDOG_STATE_DIR/report-failed"
 # The directories the mount check may read, separated by colons: small ones the role makes for it, never the home itself. It reads the first one the VM mounts (see check_host_mount).
 MOUNT_PROBES="${WATCHDOG_MOUNT_PROBES:-}"
+# The report on the node's own Node (report_on_node below): the Node's name, empty for no report, the annotation it goes in, and the most seconds between two reports of the same thing.
+NODE_NAME="${WATCHDOG_NODE_NAME:-}"
+REPORT_ANNOTATION="${WATCHDOG_REPORT_ANNOTATION:-github-runner.exadev.com/colima-watchdog}"
+REPORT_INTERVAL="${WATCHDOG_REPORT_INTERVAL:-300}"
 # Held in the guest while that directory is read, so that a read still blocked there is not joined by another each run.
 MOUNT_LOCK=/tmp/colima-watchdog-mount.lock
 # flock's exit status when the lock is held, chosen apart from ls's and ssh's.
@@ -170,13 +177,13 @@ mount_unchecked() {
   log "$1"
 }
 
-# A mount of the host's directories that hangs inside the VM leaves `docker info` answering while everything that touches the mount blocks, `colima stop` included. This reads one of MOUNT_PROBES through the mount in the guest and, once that has failed on WATCHDOG_FAILURES consecutive runs, reports the host unhealthy and returns 1 until it reads again. It only reports: it restarts nothing, since a restart of an etcd voter needs a person and the stop can hang on this fault too. A guest that cannot be entered says nothing. A mount that cannot be checked, because the job names no directory, the VM shares none of them from the host or the one it shares is missing there, is reported as that, once until it can be checked again, and never as a hang.
+# A mount of the host's directories that hangs inside the VM leaves `docker info` answering while everything that touches the mount blocks, `colima stop` included. This reads one of MOUNT_PROBES through the mount in the guest and, once that has failed on WATCHDOG_FAILURES consecutive runs, reports the host unhealthy and returns 1 until it reads again, or 2 while it cannot be checked. It only reports: it restarts nothing, since a restart of an etcd voter needs a person and the stop can hang on this fault too. A guest that cannot be entered says nothing. A mount that cannot be checked, because the job names no directory, the VM shares none of them from the host or the one it shares is missing there, is reported as that, once until it can be checked again, and never as a hang.
 # The home itself is never listed or read: on macOS a listing of it can wait on a privacy-protected folder for a dialog nobody answers, and virtiofs serves a share from one queue, so the check would hang the mount it judges.
 check_host_mount() {
   local vm probe status count=0
   if [ -z "$MOUNT_PROBES" ]; then
     mount_unchecked "this job names no directory to check the VM's mount of the host with, as one loaded by an earlier version of the cluster role does, so a hang of that mount would go unseen. Run the cluster role"
-    return 1
+    return 2
   fi
   vm="$(COLIMA_HOME="$colima_home" perl "$vm_reader" "$WATCHDOG_PROFILE" 2>/dev/null)" || return 0
   case "$vm" in *'"status":"Running"'*) ;; *) return 0 ;; esac
@@ -194,16 +201,24 @@ check_host_mount() {
     }' /proc/mounts 2>/dev/null)" || return 0
   if [ -z "$probe" ]; then
     mount_unchecked "the VM does not mount any of the directories its mount of the host is checked with ($MOUNT_PROBES), so a hang of that mount would go unseen; the folders the VM shares must hold one of them"
-    return 1
+    return 2
   fi
   if [ ! -d "$probe" ]; then
     mount_unchecked "$probe is missing on the host, so the VM's mount of the host is not checked; nothing says that the mount hangs. Run the cluster role, or make the directory again"
-    return 1
+    return 2
   fi
   rm -f "$unchecked_file"
-  # ls -f lists the directory itself, which a cached stat of it would not.
-  guest flock -n -E "$MOUNT_LOCK_HELD" "$MOUNT_LOCK" ls -f -- "$probe" >/dev/null 2>&1
-  status=$?
+  local drill='' drill_until=''
+  drill_until="$(cat "$drill_file" 2>/dev/null)"
+  if is_number "$drill_until" && [ "$drill_until" -gt "$(date +%s)" ]; then
+    # A made-up failure, to prove the alert without hanging a share: the read is skipped and counts as one that timed out, until the time (seconds since the epoch) in drill-until.
+    drill='DRILL, no read was made: '
+    status=124
+  else
+    # ls -f lists the directory itself, which a cached stat of it would not.
+    guest flock -n -E "$MOUNT_LOCK_HELD" "$MOUNT_LOCK" ls -f -- "$probe" >/dev/null 2>&1
+    status=$?
+  fi
   # 255 is ssh's own failure, which says nothing of the mount.
   [ "$status" -ne 255 ] || return 0
   [ -f "$mount_file" ] && count="$(cat "$mount_file")"
@@ -217,9 +232,33 @@ check_host_mount() {
   printf '%s\n' "$count" >"$mount_file"
   [ "$count" -ge "$FAILURES" ] || return 0
   if [ "$count" -eq "$FAILURES" ]; then
-    log "UNHEALTHY: $probe could not be read through the VM's mount of the host on $count consecutive runs (exit $status: 124 timed out, $MOUNT_LOCK_HELD an earlier read is still blocked), although docker info answers. nothing is restarted for it. colima stop and stop --force can hang on this; after draining the node, and for an etcd server after checking that the others keep quorum, power the VM off from inside (LIMA_HOME=$colima_home/_lima limactl shell --workdir / <instance> sudo poweroff) and start it again (bash $here/colima-start.sh $WATCHDOG_PROFILE), since this job leaves a stopped VM alone"
+    log "${drill}UNHEALTHY: $probe could not be read through the VM's mount of the host on $count consecutive runs (exit $status: 124 timed out, $MOUNT_LOCK_HELD an earlier read is still blocked), although docker info answers. nothing is restarted for it. colima stop and stop --force can hang on this; after draining the node, and for an etcd server after checking that the others keep quorum, power the VM off from inside (LIMA_HOME=$colima_home/_lima limactl shell --workdir / <instance> sudo poweroff) and start it again (bash $here/colima-start.sh $WATCHDOG_PROFILE), since this job leaves a stopped VM alone"
   fi
   return 1
+}
+
+# Records on the node's own Node when this ran and which checks failed, for the heartbeat (scripts/heartbeat.sh) to publish to where the fleet's notifier reads it, and to notice when it stops. Through the node's container with the node's own kubelet credential, which the API lets change its own Node only and an agent has too. Written at once when what failed differs from the last report, and otherwise every WATCHDOG_REPORT_INTERVAL seconds, so a quiet node costs the API one small write in that time. Only names of checks: the heartbeat publishes them where anyone with the link can read them. A report that cannot be written is logged once and tried again on the next run; the heartbeat then sees the silence. A run that finds Docker not answering writes none, for the same reason.
+report_on_node() {
+  [ -n "$NODE_NAME" ] && [ -n "$COMPOSE_PROJECT" ] || return 0
+  local node now last='' said='' names='' name
+  node="$(node_container)"
+  [ -n "$node" ] || return 0
+  now="$(date +%s)"
+  [ -f "$report_file" ] && { read -r last; read -r said; } <"$report_file"
+  if is_number "$last" && [ "$said" = "${problems# }" ] && [ $((now - last)) -lt "$REPORT_INTERVAL" ]; then
+    return 0
+  fi
+  for name in $problems; do
+    names="$names${names:+,}\"$name\""
+  done
+  if bounded_run "$PROBE_TIMEOUT" docker exec "$node" kubectl --kubeconfig=/var/lib/rancher/k3s/agent/kubelet.kubeconfig annotate node "$NODE_NAME" \
+    "$REPORT_ANNOTATION={\"at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"problems\":[$names]}" --overwrite >/dev/null 2>&1; then
+    printf '%s\n%s\n' "$now" "${problems# }" >"$report_file"
+    rm -f "$unreported_file"
+  elif [ ! -f "$unreported_file" ]; then
+    touch "$unreported_file"
+    log "what this run found could not be recorded on the Node $NODE_NAME, so nothing off this host hears of it; trying again on each run"
+  fi
 }
 
 mkdir -p "$WATCHDOG_STATE_DIR" || exit 2
@@ -234,9 +273,18 @@ fi
 if [ "$probe" -eq 0 ]; then
   rm -f "$failures_file"
   healthy=0
-  check_service_rules || healthy=1
-  bound_storage || healthy=1
-  check_host_mount || healthy=1
+  # The checks that failed, each after a blank.
+  problems=''
+  check_service_rules || problems="$problems node_restart_failed"
+  bound_storage || problems="$problems storage_unreadable"
+  check_host_mount
+  case $? in
+    0) ;;
+    2) problems="$problems mount_unchecked" ;;
+    *) problems="$problems mount_unreadable" ;;
+  esac
+  [ -z "$problems" ] || healthy=1
+  report_on_node
   exit "$healthy"
 fi
 

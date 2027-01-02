@@ -310,6 +310,23 @@ class ColimaVmTest(RoleFixture):
         # The cut-off run's own attempt, then the whole reload.
         self.assertEqual([call.split()[1] for call in self.watchdog_calls()[before:]], ["bootout", "bootout", "bootstrap"])
 
+    def test_a_watchdog_that_does_not_report_to_its_node_is_said_at_the_end_of_the_run(self) -> None:
+        # The heartbeat can only miss a report it has seen once, so the run that installs the watchdog looks for the first.
+        self.state("session", "runtime-up")
+        for flag, said in ((None, False), ("watchdog-silent", True)):
+            with self.subTest(flag=flag):
+                if flag is not None:
+                    self.state(flag)
+                result = self.run_role(github_runner_cluster_runtime_watchdog=True, github_runner_cluster_runtime_watchdog_report_tries=2, github_runner_cluster_runtime_watchdog_report_delay=0)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual("has not recorded a run on its Node" in result.stdout, said)
+
+    def test_a_watchdog_taken_off_a_host_takes_its_report_with_it(self) -> None:
+        # Left behind, it would read as a watchdog that has gone silent.
+        self.state("session", "runtime-up")
+        self.assertEqual(self.run_role().returncode, 0)
+        self.assertIn(f"annotate node node1 {DEFAULTS['github_runner_cluster_runtime_watchdog_annotation']}-", "\n".join(self.calls()))
+
     def test_the_node_profile_gets_the_watchdog_as_a_daemon(self) -> None:
         self.state("runtime-up")
         result = self.run_role(context="colima-node", github_runner_cluster_runtime_watchdog=True)
