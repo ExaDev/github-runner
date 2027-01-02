@@ -73,6 +73,8 @@ SETTING_SHAPES = {
     # Every word Ansible reads as one.
     "boolean": re.compile(r"(?i:true|false|yes|no|on|off|y|n|t|f|1|0)"),
     "number": re.compile(r"[0-9]+(\.[0-9]+)?"),
+    # A Colima size, which the role also reads as unset when it is null.
+    "optional_number": re.compile(r"[0-9]+(\.[0-9]+)?"),
     "quantity": re.compile(r"[0-9]+(\.[0-9]+)?([A-Za-z]{1,3}|%)?"),
     # These three may have space around them, a final line break included, since the role strips them before it judges them.
     "k3s_version": re.compile(r" *v[0-9]+\.[0-9]+\.[0-9]+-k3s[0-9]+\s*"),
@@ -83,6 +85,7 @@ SETTING_SHAPES = {
     "step_up": re.compile(r"automatic|manual"),
     "taints": re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*(=[A-Za-z0-9._-]*)?:(NoSchedule|PreferNoSchedule|NoExecute)"),
 }
+NULLABLE = frozenset({"boolean", "optional_number"})
 # The rest of the state is node names, addresses and URLs, which the role writes into files that Compose, a shell or systemd reads. No space or comma either: the node's entrypoint splits several of them into words, and k3s splits its --vpn-auth value, which holds the control server's URL, at commas.
 PLAIN_TEXT = re.compile(r"[A-Za-z0-9_.:/@+%~=\[\]-]*")
 # A name on a server's certificate, which may also be a wildcard.
@@ -413,8 +416,8 @@ def read_state(configuration: Mapping[str, Any], credential: Mapping[str, str], 
 
 
 def _shaped(value: Any, shape: str) -> bool:
-    """Whether value is one a published setting of shape may have; an empty string leaves the setting unset, and so does null where the setting is a boolean."""
-    if value == "" or (value is None and shape == "boolean"):
+    """Whether value is one a published setting of shape may have; an empty string leaves the setting unset, and so does null for a shape in NULLABLE."""
+    if value == "" or (value is None and shape in NULLABLE):
         return True
     if shape == "taints":
         return isinstance(value, list) and all(isinstance(item, str) and SETTING_SHAPES[shape].fullmatch(item) for item in value)
