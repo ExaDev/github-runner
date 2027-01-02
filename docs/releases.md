@@ -11,7 +11,7 @@ A release:
    - `plan` runs semantic-release in a dry run, with a token that can only read, and hands on the version and the release notes (`scripts/release/plan_release.mjs`).
    - `build` stamps them and builds the archive.
    - `sign` holds the signing key. It is handed the archive and runs only `scripts/release/sign_release.py`.
-   - `publish` holds the push key. It refuses an archive without a valid signature, then commits, tags, pushes and makes the GitHub Release with git, gh and `scripts/release/publish_release.sh` alone. Run again after a failure, it takes up where it stopped.
+   - `publish` holds the push key. It refuses an archive without a valid signature, then commits, tags, pushes and makes the GitHub Release with git, gh and `scripts/release/publish_release.sh` alone. Run again after a failure, it takes up where it stopped, and it succeeds only once the published release holds both files as they were signed.
    - `announce` comments on the issues and pull requests the release resolves.
 3. Updates `CHANGELOG.md` and commits it, `galaxy.yml`, and the stamped defaults file back to `main` as `chore(release): <version> [skip ci]`.
 4. Builds and pushes every container image (`Dockerfile`, `heartbeat/Dockerfile`, `autoscaler/Dockerfile`, `pull-secret-renewer/Dockerfile`, `node-recovery/Dockerfile`, `fleet-role/Dockerfile`, `reconciler/Dockerfile`) multi-arch (`linux/arm64,linux/amd64`) to their `ghcr.io/exadev/github-runner*` repositories, each tagged with the exact version, the floating major version, and `latest` - all three tags on the same manifest, via `docker/metadata-action`'s `type=semver` patterns. To pin a host to a specific release rather than floating on `latest`, set `roles/github_runner_arc/defaults/main.yml`'s image variables (or a host's own override) to an exact version tag instead.
@@ -36,33 +36,19 @@ The environment's branch policy names the release branches, `main` and `3.x`, an
 
 ### Setting it up
 
-An administrator runs `scripts/release/release_environment.sh`, with `gh` signed in and `jq` and `ssh-keygen` there, in two parts with the release branches' pull requests merged in between. It takes the place of a deploy key that was the repository secret `RELEASE_DEPLOY_KEY`, which npm packages ran beside.
+An administrator runs this on the branch that is to carry the signing key's public half, with `gh` signed in and `jq` and `ssh-keygen` there, then commits `release_signers` to every release branch together with the workflow that uses these keys:
 
-1. On the branch that is to carry the signing key's public half:
+```bash
+scripts/release/release_environment.sh set-up
+```
 
-   ```bash
-   scripts/release/release_environment.sh set-up
-   ```
+1. It protects every release branch as `main` is, creates the environment for those branches alone, and reads the rules in force and the branch policies back.
+2. It removes the push credential these keys replace (the repository secret `RELEASE_DEPLOY_KEY` and its deploy key) and checks that no other deploy key can push. This comes before either new key is stored: whoever holds a copy of the old one could write a release branch until then, and have its workflow hand over whatever the environment holds.
+3. It stores the push key, adds the signing key's public half to `release_signers`, and stores the signing key.
 
-   This protects every release branch as `main` is, creates the environment for those branches alone, and reads the rules in force and the branch policies back before it makes a key. It stores the push key, and adds the signing key's public half to `release_signers`. The signing key itself waits in `~/.local/state/github-runner-release`, for its owner alone to read.
-2. Commit `release_signers` to every release branch, with the workflow that uses these keys. The release each merge starts stops at its `sign` job, before anything is published, since the signing key is not stored yet.
-3. Once both are merged:
+**Releases pause from step 2 until a branch carries the new workflow.** A push to a release branch in between fails its release with nothing published. The first release after the merge includes what it held.
 
-   ```bash
-   scripts/release/release_environment.sh finish
-   ```
-
-   This checks that both branches carry the signer and name the new push key alone, removes the old secret and its deploy key, checks that no other deploy key can push, and only then stores the signing key and deletes the local copy. In any other order, code that ran beside the old credential could write a release branch and have its workflow hand the signing key over.
-4. Run each branch's stopped release again:
-
-   ```bash
-   for branch in main 3.x; do
-     run=$(gh run list --repo ExaDev/github-runner --workflow release.yml --branch "$branch" --limit 1 --json databaseId --jq '.[0].databaseId')
-     gh run rerun "$run" --failed --repo ExaDev/github-runner
-   done
-   ```
-
-Either part stops at the first command that fails or setting that is not as it should be, and is put right by running it again. Once it has finished, the private keys are held by GitHub alone; they cannot be read back, and a lost one is replaced.
+It stops at the first command that fails or setting that is not as it should be, and is put right by running it again in the same checkout. A private key waits in `~/.local/state/github-runner-release`, for its owner alone to read, until it is stored. After that GitHub alone holds it; it cannot be read back, and a lost one is replaced.
 
 ## The signing key
 
