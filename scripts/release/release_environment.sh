@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# Sets up the `release` environment that holds the release's two private keys, in place of the repository secret the release once pushed with (docs/releases.md). An administrator of the repository runs it, with gh signed in, from a checkout of a branch that carries the signers file.
+# `release_environment.sh set-up` sets up the `release` environment that holds the release's two private keys, in place of the repository secret the release once pushed with (docs/releases.md). An administrator of the repository runs it, with gh signed in, from a checkout of a branch that carries the signers file.
 #
-#   release_environment.sh set-up  Protects every release branch as main is, creates the environment for those branches alone, and reads both back. Then it makes the two key pairs, stores the push key, and adds the signing key's public half to the signers file, which is to be committed to every release branch.
-#   release_environment.sh finish  Once every release branch carries that file and a workflow that names the new push key alone, removes the old push credential, and only then stores the signing key: until then, code that ran beside the old credential could have a release branch hand the signing key over.
+# It protects every release branch as main is, creates the environment for those branches alone, and reads both back. It removes the old push credential before it stores either key, since whoever holds a copy of it could write a release branch and have its workflow hand over whatever the environment holds. Until the release branches carry the workflow that uses the new keys, their releases fail. Last, it adds the signing key's public half to the signers file, which is to be committed to every release branch.
 #
-# Any command that fails, and anything read back that is not as it should be, ends the run. Either can be run again after that: a private key stays in key_dir, for its owner alone to read, until it is stored, and what is there already is used and not made again.
+# Any command that fails, and anything read back that is not as it should be, ends the run. It can be run again after that: a private key stays in key_dir, for its owner alone to read, until it is stored, and what is there already is used and not made again.
 set -euo pipefail
 
 repo=ExaDev/github-runner
@@ -135,63 +134,47 @@ store_push_key() {
   echo "Stored ${push_secret}, whose deploy key is ${push_key_title}."
 }
 
-set_up() {
+revoke_old_credential() {
+  local ids id others
+  if has_secret "$old_secret"; then gh secret delete "$old_secret" --repo "$repo"; fi
+  ids=$(deploy_keys "$old_key_title")
+  for id in $ids; do gh api --method DELETE "${api}/keys/${id}"; done
+  if has_secret "$old_secret"; then fail "${old_secret} is still a repository secret"; fi
+  others=$(gh api "${api}/keys?per_page=100" | jq -r --arg title "$push_key_title" '[.[] | select((.read_only | not) and .title != $title) | .title] | join(", ")')
+  [ -z "$others" ] || fail "these deploy keys can push past the release branches' rules: ${others}; remove them or make them read-only"
+  echo "No push credential but the release environment's own is left."
+}
+
+store_signing_key() {
   local line
-  [ -f "$signers" ] || fail "${signers} is missing; run this from a checkout that carries it"
-  check_environment
-  (umask 077 && mkdir -p "$key_dir")
-  chmod 700 "$key_dir"
-  store_push_key
   if [ ! -f "${key_dir}/signing" ]; then
     if has_secret "$signing_secret" --env release; then
+      grep -q "^${signer} " "$signers" || fail "${signing_secret} is stored, but ${signers} names no signing key; take that file from the checkout this was first run in, or delete the secret to have another key made"
       echo "${signing_secret} is stored already."
       return
     fi
     if grep -q "^${signer} " "$signers"; then fail "${signers} names a signing key whose private half is neither stored nor in ${key_dir}; remove that line to have another made"; fi
   fi
   make_pair signing github-runner-release
+  # The public half first, so that no key is stored that nothing names.
   line="${signer} namespaces=\"${signer}\" $(public_half signing)"
   if ! grep -Fqx "$line" "$signers"; then printf '%s\n' "$line" >> "$signers"; fi
-  echo "The signing key's public half is in ${signers}: commit that file to every release branch. Its private half waits in ${key_dir} for \`$0 finish\`."
+  gh secret set "$signing_secret" --repo "$repo" --env release < "${key_dir}/signing"
+  rm "${key_dir}/signing" "${key_dir}/signing.pub"
+  echo "Stored ${signing_secret}, whose public half is in ${signers}: commit that file to every release branch."
 }
 
-# Prints file $2 of branch $1.
-file_of() {
-  gh api "${api}/contents/$2?ref=$1" --header 'Accept: application/vnd.github.raw+json'
-}
-
-finish() {
-  local branch workflow committed ids id others
+set_up() {
+  [ -f "$signers" ] || fail "${signers} is missing; run this from a checkout that carries it"
   check_environment
-  has_secret "$push_secret" --env release || fail "${push_secret} is not a secret of the release environment; run $0 set-up"
-  [ -n "$(deploy_keys "$push_key_title")" ] || fail "there is no deploy key ${push_key_title}; run $0 set-up"
-  if [ ! -f "${key_dir}/signing" ] && ! has_secret "$signing_secret" --env release; then fail "the signing key is neither stored nor in ${key_dir}; run $0 set-up"; fi
-  for branch in "${branches[@]}"; do
-    workflow=$(file_of "$branch" .github/workflows/release.yml)
-    if grep -Fq "$old_secret" <<< "$workflow" || ! grep -Fq "secrets.${push_secret}" <<< "$workflow"; then fail "the release workflow on ${branch} does not push with ${push_secret} alone; merge its pull request first"; fi
-    if [ -f "${key_dir}/signing" ]; then
-      committed=$(file_of "$branch" roles/github_runner_cluster/files/release_signers)
-      grep -Fqx "${signer} namespaces=\"${signer}\" $(public_half signing)" <<< "$committed" || fail "the signers file on ${branch} lacks the signing key's public half; commit it there first"
-    fi
-  done
-
-  if has_secret "$old_secret"; then gh secret delete "$old_secret" --repo "$repo"; fi
-  ids=$(deploy_keys "$old_key_title")
-  for id in $ids; do gh api --method DELETE "${api}/keys/${id}"; done
-  if has_secret "$old_secret"; then fail "${old_secret} is still a repository secret"; fi
-  others=$(gh api "${api}/keys?per_page=100" | jq -r --arg title "$push_key_title" '[.[] | select((.read_only | not) and .title != $title) | .title] | join(", ")')
-  [ -z "$others" ] || fail "these deploy keys can push past the release branches' rules too: ${others}; remove them or make them read-only"
-  echo "The release environment's push key is the only one left."
-
-  if [ -f "${key_dir}/signing" ]; then
-    gh secret set "$signing_secret" --repo "$repo" --env release < "${key_dir}/signing"
-    rm "${key_dir}/signing" "${key_dir}/signing.pub"
-  fi
-  echo "${signing_secret} is stored. Run each release branch's last release again, which stopped for want of it."
+  revoke_old_credential
+  (umask 077 && mkdir -p "$key_dir")
+  chmod 700 "$key_dir"
+  store_push_key
+  store_signing_key
 }
 
 case "${1:-}" in
   set-up) set_up ;;
-  finish) finish ;;
-  *) fail "usage: $0 set-up|finish" ;;
+  *) fail "usage: $0 set-up" ;;
 esac
