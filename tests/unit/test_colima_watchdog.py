@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -32,6 +33,7 @@ case "$1 $2" in
   "restart node-id") echo "docker restart node-id" >> "$STUB_CALLS"; exit "${STUB_RESTART:-0}" ;;
   "exec node-id")
     case "$3" in
+      kubectl) [ "${STUB_ANNOTATE:-0}" = 0 ] || exit "$STUB_ANNOTATE"; shift 3; printf '%s\n' "$*" >> "$STUB_REPORTS" ;;
       iptables) [ "${STUB_RULES-present}" = unreadable ] && exit 1; [ "${STUB_RULES-present}" = present ] && echo "-N KUBE-SVC-NPX46M4PTMTKRN6Y" || echo "-P PREROUTING ACCEPT" ;;
       df) [ -n "$STUB_USED_KIB" ] && printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/vdb1 123731968 %s 1 50%% /var/lib/rancher/k3s\\n' "$STUB_USED_KIB" ;;
       crictl) echo "docker $*" >> "$STUB_CALLS"; printf '%s' "${STUB_PRUNED:-}" ;;
@@ -94,6 +96,9 @@ class Watchdog(unittest.TestCase):
         (self.instance / "lima.yaml").write_text("vmType: vz\ncpus: 4\nmemory: 8GiB\n")
         # The VM's process: the test's own, which lives as long as the test does.
         (self.instance / "vz.pid").write_text(f"{os.getpid()}\n")
+        # What the watchdog wrote on its Node, one kubectl command line each.
+        self.annotations = self.work / "annotations"
+        self.annotations.touch()
         self.calls = self.work / "calls"
         self.calls.touch()
         self.limactl = self.work / "limactl-calls"
@@ -121,6 +126,7 @@ class Watchdog(unittest.TestCase):
             "WATCHDOG_PROBE_TIMEOUT": "5",
             "WATCHDOG_KILL_GRACE": "1",
             "STUB_CALLS": str(self.calls),
+            "STUB_REPORTS": str(self.annotations),
             "STUB_LIMACTL_CALLS": str(self.limactl),
             "STUB_MOUNTS": str(self.mounts),
             "STUB_PYTHON": sys.executable,
@@ -141,6 +147,10 @@ class Watchdog(unittest.TestCase):
 
     def colima_calls(self) -> list[str]:
         return self.calls.read_text().splitlines()
+
+    def reports(self) -> list[str]:
+        """The values of the Node annotation the watchdog wrote, oldest first."""
+        return [line.partition("colima-watchdog=")[2].removesuffix(" --overwrite") for line in self.annotations.read_text().splitlines()]
 
     def list_calls(self) -> list[str]:
         return [line for line in self.calls.read_text().splitlines() if line.startswith(("colima list", "colima status"))]
@@ -461,6 +471,12 @@ class TheNetworkBridge(Watchdog):
         self.assertEqual(result.returncode, 1)
         self.assertIn("without the network address", result.stdout)
 
+    def test_a_missing_address_is_recorded_on_the_node(self) -> None:
+        self.attached(False)
+        result = self.run_watchdog(STUB_DOCKER_INFO="0", WATCHDOG_COMPOSE_PROJECT="github-runner", WATCHDOG_NODE_NAME="mac1")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(json.loads(self.reports()[-1])["problems"], ["no_address"])
+
     def test_a_healthy_runtime_without_its_address_is_reported_once_until_it_has_it_again(self) -> None:
         self.attached(False)
         first = self.run_watchdog(STUB_DOCKER_INFO="0")
@@ -566,6 +582,49 @@ class ServiceRules(Watchdog):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TheReportOnTheNode(Watchdog):
+    """A healthy runtime's run records on the node's own Node that the watchdog ran and what it found, for the heartbeat to publish."""
+
+    def check(self, **overrides: str) -> subprocess.CompletedProcess[str]:
+        return self.run_watchdog(**{"STUB_DOCKER_INFO": "0", "WATCHDOG_COMPOSE_PROJECT": "github-runner", "WATCHDOG_NODE_NAME": "mac1", **overrides})
+
+    def problems(self) -> list[list[str]]:
+        return [json.loads(report)["problems"] for report in self.reports()]
+
+    def test_it_uses_the_nodes_own_credential_and_says_when_it_ran(self) -> None:
+        self.assertEqual(self.check().returncode, 0)
+        [line] = self.annotations.read_text().splitlines()
+        self.assertTrue(line.startswith("--kubeconfig=/var/lib/rancher/k3s/agent/kubelet.kubeconfig annotate node mac1 github-runner.exadev.com/colima-watchdog="), line)
+        self.assertRegex(self.reports()[0], r'^\{"at":"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ","problems":\[\]\}$')
+
+    def test_an_unchanged_report_is_repeated_only_after_the_interval_and_a_changed_one_at_once(self) -> None:
+        self.check()
+        self.check()
+        self.assertEqual(len(self.reports()), 1)
+        for _ in range(3):
+            self.check(STUB_MOUNT_READ="1")
+        self.assertEqual(self.problems(), [[], ["mount_unreadable"]])
+        self.check()
+        self.assertEqual(self.problems()[-1], [])
+        self.check(WATCHDOG_REPORT_INTERVAL="0")
+        self.assertEqual(len(self.reports()), 4)
+
+    def test_every_check_that_fails_is_named(self) -> None:
+        self.check(WATCHDOG_MOUNT_PROBES="", WATCHDOG_STORAGE_RESERVE_GIB="3", WATCHDOG_DATADISK="/nowhere/datadisk")
+        self.assertEqual(self.problems(), [["storage_unreadable", "mount_unchecked"]])
+
+    def test_a_report_that_cannot_be_written_is_said_once_and_tried_again(self) -> None:
+        results = [self.check(STUB_ANNOTATE="1") for _ in range(3)]
+        self.assertEqual([(result.returncode, "could not be recorded" in result.stdout) for result in results], [(0, True), (0, False), (0, False)])
+        self.check()
+        self.assertEqual(self.problems(), [[]])
+
+    def test_without_a_node_name_or_a_running_node_nothing_is_written(self) -> None:
+        self.check(WATCHDOG_NODE_NAME="")
+        self.check(STUB_SERVICE="other")
+        self.assertEqual(self.reports(), [])
 
 
 class TheHostsMount(Watchdog):

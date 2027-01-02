@@ -135,3 +135,14 @@
       ansible.builtin.file:
         path: "{{ github_runner_cluster_runtime_watchdog_plist }}"
         state: absent
+
+    - name: Remove the watchdog's report from the node
+      # Left there, the heartbeat would read it as a watchdog that has gone silent. In whichever of the node's containers runs, as this is before the role knows which it is to be; a node that has none running, or no report, has nothing to remove.
+      ansible.builtin.command:
+        argv: [docker, exec, "{{ item }}", kubectl, --kubeconfig=/var/lib/rancher/k3s/agent/kubelet.kubeconfig, annotate, node, "{{ github_runner_cluster_effective_node_name }}", "{{ github_runner_cluster_runtime_watchdog_annotation }}-"]
+      environment: "{{ github_runner_cluster_runtime_environment }}"
+      loop: ["{{ github_runner_cluster_container_name }}", "{{ github_runner_cluster_agent_container_name }}"]
+      register: github_runner_cluster_runtime_watchdog_report_removed
+      changed_when: "' annotated' in github_runner_cluster_runtime_watchdog_report_removed.stdout"
+      failed_when: false
+      when: github_runner_cluster_runtime_up | bool
