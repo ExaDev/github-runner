@@ -78,7 +78,8 @@ measure_held_up() {
   started="${EPOCHREALTIME//[!0-9]/}"
   after="$started"
   while [ "$stopping" = false ] && [ $((after - started)) -lt "$duration_us" ]; do
-    before="${EPOCHREALTIME//[!0-9]/}"
+    # From the end of the last pause, not from a clock read anew, so that no moment of the loop is left out of every reading.
+    before="$after"
     read -r -t "$pause" -u "$pipe" || true
     after="${EPOCHREALTIME//[!0-9]/}"
     if [ $((after - before - pause_us)) -gt "$longest" ]; then longest=$((after - before - pause_us)); fi
