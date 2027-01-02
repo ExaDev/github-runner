@@ -287,11 +287,12 @@ class ColimaVmTest(RoleFixture):
         result = self.run_role("-vv", github_runner_cluster_runtime_watchdog=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         job = self.home / "Library" / "LaunchAgents" / "com.exadev.github-runner.colima-watchdog.default.plist"
-        probe = Path(plistlib.loads(job.read_bytes())["EnvironmentVariables"]["WATCHDOG_MOUNT_PROBE"])
-        self.assertEqual(probe, self.home / ".github-runner" / "mount-probe")
-        self.assertTrue(probe.is_dir())
-        self.assertEqual(list(probe.iterdir()), [])
-        self.assertLess(result.stdout.index("Create the directory the watchdog reads"), result.stdout.index("Load the watchdog"))
+        probes = [Path(probe) for probe in plistlib.loads(job.read_bytes())["EnvironmentVariables"]["WATCHDOG_MOUNT_PROBES"].split(":")]
+        self.assertEqual(probes, [self.home / ".github-runner" / "mount-probe", self.home / ".local" / "share" / "exadev-github-runner" / "mount-probe"])
+        for probe in probes:
+            self.assertTrue(probe.is_dir())
+            self.assertEqual(list(probe.iterdir()), [])
+        self.assertLess(result.stdout.index("Create the directories the watchdog reads"), result.stdout.index("Load the watchdog"))
 
     def test_the_node_profile_gets_the_watchdog_as_a_daemon(self) -> None:
         self.state("runtime-up")

@@ -45,8 +45,9 @@ pruned_file="$WATCHDOG_STATE_DIR/storage-pruned-at"
 rules_file="$WATCHDOG_STATE_DIR/service-rules-missing"
 rules_restart_file="$WATCHDOG_STATE_DIR/service-rules-restarted-at"
 mount_file="$WATCHDOG_STATE_DIR/mount-failures"
-# The directory the mount check reads, empty for no check: a small one the role makes for it inside the mounted area, never the home itself (see check_host_mount).
-MOUNT_PROBE="${WATCHDOG_MOUNT_PROBE:-}"
+unchecked_file="$WATCHDOG_STATE_DIR/mount-unchecked"
+# The directories the mount check may read, separated by colons, empty for no check: small ones the role makes for it, never the home itself. It reads the first one the VM mounts (see check_host_mount).
+MOUNT_PROBES="${WATCHDOG_MOUNT_PROBES:-}"
 # Held in the guest while that directory is read, so that a read still blocked there is not joined by another each run.
 MOUNT_LOCK=/tmp/colima-watchdog-mount.lock
 # flock's exit status when the lock is held, chosen apart from ls's and ssh's.
@@ -161,26 +162,42 @@ guest() {
   LIMA_HOME="$colima_home/_lima" bounded_run "$PROBE_TIMEOUT" limactl shell --workdir / "$instance" "$@" </dev/null
 }
 
-# A mount of the host's directories that hangs inside the VM leaves `docker info` answering while everything that touches the mount blocks, `colima stop` included. This reads MOUNT_PROBE through the mount in the guest and, once that has failed on WATCHDOG_FAILURES consecutive runs, reports the host unhealthy and returns 1 until it reads again. It only reports: it restarts nothing, since a restart of an etcd voter needs a person and the stop can hang on this fault too. A guest that cannot be entered, or that does not mount the directory, says nothing.
+# Reports, once until the mount is checked again, why it cannot be. The failures counted so far were another directory's.
+mount_unchecked() {
+  rm -f "$mount_file"
+  [ ! -f "$unchecked_file" ] || return 0
+  touch "$unchecked_file"
+  log "$1"
+}
+
+# A mount of the host's directories that hangs inside the VM leaves `docker info` answering while everything that touches the mount blocks, `colima stop` included. This reads one of MOUNT_PROBES through the mount in the guest and, once that has failed on WATCHDOG_FAILURES consecutive runs, reports the host unhealthy and returns 1 until it reads again. It only reports: it restarts nothing, since a restart of an etcd voter needs a person and the stop can hang on this fault too. A guest that cannot be entered says nothing. A mount that cannot be checked, because the VM mounts none of the directories or the one it mounts is missing on the host, is reported as that, once until it can be checked again, and never as a hang.
 # The home itself is never listed or read: on macOS a listing of it can wait on a privacy-protected folder for a dialog nobody answers, and virtiofs serves a share from one queue, so the check would hang the mount it judges.
 check_host_mount() {
-  [ -n "$MOUNT_PROBE" ] || return 0
-  local vm mounted status count=0
+  [ -n "$MOUNT_PROBES" ] || return 0
+  local vm probe status count=0
   vm="$(COLIMA_HOME="$colima_home" perl "$vm_reader" "$WATCHDOG_PROFILE" 2>/dev/null)" || return 0
   case "$vm" in *'"status":"Running"'*) ;; *) return 0 ;; esac
-  # The mount point holding the directory, itself or a parent. Reading the mount table touches no mount.
-  # shellcheck disable=SC2016 # $2 is awk's field, not a shell expansion.
-  mounted="$(guest awk -v "probe=$MOUNT_PROBE" '$2 != "/" && index(probe "/", $2 "/") == 1 { print $2 }' /proc/mounts 2>/dev/null)" || return 0
-  [ -n "$mounted" ] || return 0
+  # The first of the directories that lies in a mount, itself or below it. Reading the mount table touches no mount.
+  # shellcheck disable=SC2016 # $2 and the rest are awk's, not shell expansions.
+  probe="$(guest awk -v "probes=$MOUNT_PROBES" '$2 != "/" { points[$2] } END { count = split(probes, probe, ":"); for (i = 1; i <= count; i++) for (point in points) if (index(probe[i] "/", point "/") == 1) { print probe[i]; exit } }' /proc/mounts 2>/dev/null)" || return 0
+  if [ -z "$probe" ]; then
+    mount_unchecked "the VM does not mount any of the directories its mount of the host is checked with ($MOUNT_PROBES), so a hang of that mount would go unseen; the folders the VM shares must hold one of them"
+    return 1
+  fi
+  if [ ! -d "$probe" ]; then
+    mount_unchecked "$probe is missing on the host, so the VM's mount of the host is not checked; nothing says that the mount hangs. Run the cluster role, or make the directory again"
+    return 1
+  fi
+  rm -f "$unchecked_file"
   # ls -f lists the directory itself, which a cached stat of it would not.
-  guest flock -n -E "$MOUNT_LOCK_HELD" "$MOUNT_LOCK" ls -f -- "$MOUNT_PROBE" >/dev/null 2>&1
+  guest flock -n -E "$MOUNT_LOCK_HELD" "$MOUNT_LOCK" ls -f -- "$probe" >/dev/null 2>&1
   status=$?
   # 255 is ssh's own failure, which says nothing of the mount.
   [ "$status" -ne 255 ] || return 0
   [ -f "$mount_file" ] && count="$(cat "$mount_file")"
   is_number "$count" || count=0
   if [ "$status" -eq 0 ]; then
-    [ "$count" -lt "$FAILURES" ] || log "the VM's mount of the host reads again ($MOUNT_PROBE)"
+    [ "$count" -lt "$FAILURES" ] || log "the VM's mount of the host reads again ($probe)"
     rm -f "$mount_file"
     return 0
   fi
@@ -188,7 +205,7 @@ check_host_mount() {
   printf '%s\n' "$count" >"$mount_file"
   [ "$count" -ge "$FAILURES" ] || return 0
   if [ "$count" -eq "$FAILURES" ]; then
-    log "UNHEALTHY: $MOUNT_PROBE could not be read through the VM's mount of the host on $count consecutive runs (exit $status: 124 timed out, $MOUNT_LOCK_HELD an earlier read is still blocked), although docker info answers. nothing is restarted for it. colima stop and stop --force can hang on this; after draining the node, and for an etcd server after checking that the others keep quorum, power the VM off from inside (LIMA_HOME=$colima_home/_lima limactl shell --workdir / <instance> sudo poweroff) and start it again (bash $here/colima-start.sh $WATCHDOG_PROFILE), since this job leaves a stopped VM alone"
+    log "UNHEALTHY: $probe could not be read through the VM's mount of the host on $count consecutive runs (exit $status: 124 timed out, $MOUNT_LOCK_HELD an earlier read is still blocked), although docker info answers. nothing is restarted for it. colima stop and stop --force can hang on this; after draining the node, and for an etcd server after checking that the others keep quorum, power the VM off from inside (LIMA_HOME=$colima_home/_lima limactl shell --workdir / <instance> sudo poweroff) and start it again (bash $here/colima-start.sh $WATCHDOG_PROFILE), since this job leaves a stopped VM alone"
   fi
   return 1
 }
