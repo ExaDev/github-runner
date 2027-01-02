@@ -721,7 +721,9 @@ class ColimaSizeRoleTest(unittest.TestCase):
         self.assertEqual((self.mutating(), self.recap(result, "server1")["changed"]), ([], 0))
 
     def test_asked_for_the_change_goes_through_the_turn_and_a_second_run_changes_nothing(self) -> None:
-        self.share_the_home()
+        others = ["server2", "server3", "agent1"]
+        for host in ("server1", *others):
+            self.share_the_home(host)
         project = self.work / "project"
         project.mkdir()
         self.write("binds-server1", f"true {self.work}/.github-runner/kubeconfig\ntrue {project}/data\n")
@@ -729,9 +731,14 @@ class ColimaSizeRoleTest(unittest.TestCase):
         result = self.run_role(limit="server1", **settings)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.shared(), [f"{self.work}/.github-runner:w", f"{project}:w"])
+        # The way back, saved before the stop: the Colima home, then the folders as colima start --mount takes them.
+        self.assertEqual((self.work / "colima-start" / "previous-mounts-server1").read_text(), f"{self.colima_home}\n{self.work}:w\n")
         calls = self.mutating()
         self.assertEqual(calls[:3], ["server1-k3s kubectl create -f -", "server1-k3s kubectl cordon server1", "server1-k3s kubectl drain server1 --ignore-daemonsets --delete-emptydir-data --timeout=20s"])
         self.assertIn("colima stop --profile server1", calls)
+        # A run limited to one host changes no other, though the others share the home too.
+        self.assertEqual([(self.shared(other), self.size(other)) for other in others], [([f"{self.work}:w"], (2, 4, "Running"))] * len(others))
+        self.assertEqual([call for call in self.calls() if MUTATING.match(call) and any(other in call for other in others)], [])
         self.assertEqual(self.run_role(limit="server1", **settings).returncode, 0)
         self.assertEqual(self.mutating(), calls)
 

@@ -1,0 +1,10 @@
+---
+# Keeps the host folders a Colima VM shares before they are changed (colima_size_turn.yml before its stop, runtime.yml before it starts a stopped VM with others), for files/colima-previous-mounts.sh, which puts them back. Needs github_runner_cluster_colima_mounts_plan (tasks/colima_mounts.yml) and the directory tasks/colima_start_script.yml makes.
+
+- name: Save the folders the VM shares now
+  ansible.builtin.copy:
+    content: |
+      {{ github_runner_cluster_runtime_colima_home }}
+      {{ github_runner_cluster_colima_mounts_plan.previous | join('\n') }}
+    dest: "{{ github_runner_cluster_runtime_start_dir }}/previous-mounts-{{ github_runner_cluster_effective_runtime.colima_profile }}"
+    mode: "0644"

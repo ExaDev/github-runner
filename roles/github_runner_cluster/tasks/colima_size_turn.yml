@@ -125,6 +125,10 @@
       # Before the stop, so that a failure here leaves the VM running. A host with github_runner_cluster_runtime_autostart off has no copy from runtime.yml.
       ansible.builtin.include_tasks: colima_start_script.yml
 
+    - name: Save the folders the VM shares before they change
+      ansible.builtin.include_tasks: colima_mounts_save.yml
+      when: github_runner_cluster_colima_mounts_turn | bool
+
     - name: Stop the Colima profile
       ansible.builtin.command:
         argv: [colima, stop, --profile, "{{ github_runner_cluster_effective_runtime.colima_profile }}"]

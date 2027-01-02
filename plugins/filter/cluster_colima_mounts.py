@@ -72,6 +72,11 @@ def _shared(record: dict[str, Any], home: str) -> list[dict[str, Any]]:
     return sorted(found, key=lambda folder: str(folder["path"]))
 
 
+def _argument(folder: dict[str, Any]) -> str:
+    """A folder as `colima start --mount` takes it."""
+    return str(folder["path"]) + (f":{folder['at']}" if "at" in folder else "") + (":w" if folder["writable"] else "")
+
+
 def _text(folders: list[dict[str, Any]]) -> str:
     return ", ".join(f"{folder['path']}{' at ' + folder['at'] if 'at' in folder else ''} ({'writable' if folder['writable'] else 'read-only'})" for folder in folders) or "none"
 
@@ -80,7 +85,7 @@ def cluster_colima_mounts_plan(listing: Any, profile: str, wanted: list[dict[str
     """Compare the folders a profile's VM shares with the ones wanted.
 
     :param listing: what files/colima_vm.pl printed for the profile: the folders are those of the instance's lima.yaml, which Colima writes at each start, so a change written to the profile's configuration and not applied yet still counts. Empty for a profile with no instance. :param profile: the Colima profile. :param wanted: what cluster_colima_mounts returned. :param home: the home directory of the user the VM runs as.
-    :returns: ``{"exists": <the profile has a VM>, "shared": [...], "wanted": [...], "changes": [<a sentence part, when they differ>], "arguments": [<the colima start arguments that set the folders wanted>]}``.
+    :returns: ``{"exists": <the profile has a VM>, "shared": [...], "wanted": [...], "changes": [<a sentence part, when they differ>], "arguments": [<the colima start arguments that set the folders wanted>], "previous": [<the value of each --mount that sets the folders shared now, none for a VM that shares nothing>]}``.
     :raises AnsibleFilterError: if the listing is not JSON.
     """
     try:
@@ -94,7 +99,8 @@ def cluster_colima_mounts_plan(listing: Any, profile: str, wanted: list[dict[str
         "shared": shared,
         "wanted": wanted,
         "changes": [] if shared == sorted(wanted, key=lambda folder: str(folder["path"])) else [f"shared folders from {_text(shared)} to {_text(wanted)}"],
-        "arguments": [argument for folder in wanted for argument in ("--mount", folder["path"] + (":w" if folder["writable"] else ""))],
+        "arguments": [argument for folder in wanted for argument in ("--mount", _argument(folder))],
+        "previous": [_argument(folder) for folder in shared] or ["none"],
     }
 
 
