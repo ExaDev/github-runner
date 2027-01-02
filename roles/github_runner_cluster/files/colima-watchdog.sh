@@ -50,7 +50,7 @@ rules_file="$WATCHDOG_STATE_DIR/service-rules-missing"
 rules_restart_file="$WATCHDOG_STATE_DIR/service-rules-restarted-at"
 mount_file="$WATCHDOG_STATE_DIR/mount-failures"
 unchecked_file="$WATCHDOG_STATE_DIR/mount-unchecked"
-# The directories the mount check may read, separated by colons, empty for no check: small ones the role makes for it, never the home itself. It reads the first one the VM mounts (see check_host_mount).
+# The directories the mount check may read, separated by colons: small ones the role makes for it, never the home itself. It reads the first one the VM mounts (see check_host_mount).
 MOUNT_PROBES="${WATCHDOG_MOUNT_PROBES:-}"
 # Held in the guest while that directory is read, so that a read still blocked there is not joined by another each run.
 MOUNT_LOCK=/tmp/colima-watchdog-mount.lock
@@ -214,16 +214,28 @@ mount_unchecked() {
   log "$1"
 }
 
-# A mount of the host's directories that hangs inside the VM leaves `docker info` answering while everything that touches the mount blocks, `colima stop` included. This reads one of MOUNT_PROBES through the mount in the guest and, once that has failed on WATCHDOG_FAILURES consecutive runs, reports the host unhealthy and returns 1 until it reads again. It only reports: it restarts nothing, since a restart of an etcd voter needs a person and the stop can hang on this fault too. A guest that cannot be entered says nothing. A mount that cannot be checked, because the VM mounts none of the directories or the one it mounts is missing on the host, is reported as that, once until it can be checked again, and never as a hang.
+# A mount of the host's directories that hangs inside the VM leaves `docker info` answering while everything that touches the mount blocks, `colima stop` included. This reads one of MOUNT_PROBES through the mount in the guest and, once that has failed on WATCHDOG_FAILURES consecutive runs, reports the host unhealthy and returns 1 until it reads again. It only reports: it restarts nothing, since a restart of an etcd voter needs a person and the stop can hang on this fault too. A guest that cannot be entered says nothing. A mount that cannot be checked, because the job names no directory, the VM shares none of them from the host or the one it shares is missing there, is reported as that, once until it can be checked again, and never as a hang.
 # The home itself is never listed or read: on macOS a listing of it can wait on a privacy-protected folder for a dialog nobody answers, and virtiofs serves a share from one queue, so the check would hang the mount it judges.
 check_host_mount() {
-  [ -n "$MOUNT_PROBES" ] || return 0
   local vm probe status count=0
+  if [ -z "$MOUNT_PROBES" ]; then
+    mount_unchecked "this job names no directory to check the VM's mount of the host with, as one loaded by an earlier version of the cluster role does, so a hang of that mount would go unseen. Run the cluster role"
+    return 1
+  fi
   vm="$(read_vm)" || return 0
   case "$vm" in *'"status":"Running"'*) ;; *) return 0 ;; esac
-  # The first of the directories that lies in a mount, itself or below it. Reading the mount table touches no mount.
+  # The first of the directories that reaches the host: the mount over it, the deepest one and of two at one place the later, is a share of the host (virtiofs, 9p or Lima's sshfs) and not a mount of the guest's own. Reading the mount table touches no mount. The table writes a blank, a tab, a newline and a backslash in a path in octal, and -v reads a backslash as an escape.
   # shellcheck disable=SC2016 # $2 and the rest are awk's, not shell expansions.
-  probe="$(guest awk -v "probes=$MOUNT_PROBES" '$2 != "/" { points[$2] } END { count = split(probes, probe, ":"); for (i = 1; i <= count; i++) for (point in points) if (index(probe[i] "/", point "/") == 1) { print probe[i]; exit } }' /proc/mounts 2>/dev/null)" || return 0
+  probe="$(guest awk -v "probes=${MOUNT_PROBES//\\/\\\\}" '
+    { gsub(/\\040/, " ", $2); gsub(/\\011/, "\t", $2); gsub(/\\012/, "\n", $2); gsub(/\\134/, "\\", $2); point[NR] = $2 == "/" ? "" : $2; kind[NR] = $3 }
+    END {
+      count = split(probes, probe, ":")
+      for (i = 1; i <= count; i++) {
+        over = 0
+        for (n = 1; n <= NR; n++) if (index(probe[i] "/", point[n] "/") == 1 && (!over || length(point[n]) >= length(point[over]))) over = n
+        if (over && kind[over] ~ /^(virtiofs|9p|fuse\.sshfs)$/) { print probe[i]; exit }
+      }
+    }' /proc/mounts 2>/dev/null)" || return 0
   if [ -z "$probe" ]; then
     mount_unchecked "the VM does not mount any of the directories its mount of the host is checked with ($MOUNT_PROBES), so a hang of that mount would go unseen; the folders the VM shares must hold one of them"
     return 1
