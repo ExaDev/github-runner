@@ -14,10 +14,12 @@ git("clone", "--quiet", "--bare", git("remote", "get-url", "origin"), copy);
 git("-C", copy, "fetch", "--quiet", "origin", "+refs/notes/*:refs/notes/*");
 // The branch as this run was started for it, whatever has been pushed since: the release job, whose semantic-release does nothing on a branch that has moved on, leaves that to its own run.
 git("push", "--quiet", copy, `+${GITHUB_SHA}:refs/heads/${GITHUB_REF_NAME}`);
-const { repositoryUrl } = JSON.parse(readFileSync(".releaserc.json", "utf8"));
+const { plugins, repositoryUrl } = JSON.parse(readFileSync(".releaserc.json", "utf8"));
 git("config", `url.${pathToFileURL(copy)}.insteadOf`, repositoryUrl);
 
-const result = await semanticRelease({ dryRun: true });
+// The others publish, and check first that they hold a credential that lets them.
+const planning = ["@semantic-release/commit-analyzer", "@semantic-release/release-notes-generator"];
+const result = await semanticRelease({ dryRun: true, plugins: plugins.filter(([name]) => planning.includes(name)) });
 const nextRelease = result === false ? undefined : result.nextRelease;
 if (nextRelease !== undefined) {
   mkdirSync(directory, { recursive: true });

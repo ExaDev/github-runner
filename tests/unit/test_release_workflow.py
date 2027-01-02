@@ -70,6 +70,12 @@ class AttestationTest(unittest.TestCase):
             ["python3 scripts/release/stamp_version.py ${nextRelease.version}", "python3 scripts/release/verify_release.py exadev-github_runner-${nextRelease.version}.tar.gz"],
         )
 
+    def test_planning_loads_no_plugin_that_wants_a_credential(self) -> None:
+        # Even a dry run has every plugin it loads check that it could publish, and the plan job holds nothing to publish with.
+        [planning] = re.findall(r"^const planning = (\[.*\]);$", (REPO_ROOT / "scripts" / "release" / "plan_release.mjs").read_text(), re.MULTILINE)
+        self.assertEqual(json.loads(planning), ["@semantic-release/commit-analyzer", "@semantic-release/release-notes-generator"])
+        self.assertLessEqual(set(json.loads(planning)), set(PLUGINS))
+
     def test_the_bundle_is_a_release_asset_under_the_name_hosts_ask_for(self) -> None:
         self.assertIn(f"exadev-github_runner-*.tar.gz{agent.BUNDLE_SUFFIX}", [asset["path"] for asset in PLUGINS["@semantic-release/github"]["assets"]])
 
