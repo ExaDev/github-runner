@@ -34,6 +34,38 @@
     - github_runner_cluster_node_container_state.stdout | trim != 'running'
     - not ansible_check_mode
 
+- name: Look for the watchdog's report on this node
+  # The heartbeat notices a watchdog that stops reporting, but not one that never has. A report counts for as long as the heartbeat would take it. A node regrading has stepped down has no API to report through, which is why this only warns.
+  when:
+    - github_runner_cluster_effective_runtime.kind == 'colima'
+    - github_runner_cluster_runtime_autostart | bool
+    - github_runner_cluster_runtime_watchdog | bool
+    - github_runner_cluster_runtime_up | bool
+    - not ansible_check_mode
+  vars:
+    github_runner_cluster_runtime_watchdog_report_recent: >-
+      {{ github_runner_cluster_runtime_watchdog_report.stdout | length > 0
+         and (now(utc=true).replace(tzinfo=none) - ((github_runner_cluster_runtime_watchdog_report.stdout | from_json).at | to_datetime('%Y-%m-%dT%H:%M:%SZ'))).total_seconds()
+             < 3 * (github_runner_cluster_runtime_watchdog_report_interval | int) }}
+  block:
+    - name: Read the report
+      ansible.builtin.command:
+        argv: [docker, exec, "{{ github_runner_cluster_node_container }}", kubectl, --kubeconfig=/var/lib/rancher/k3s/agent/kubelet.kubeconfig, get, node, "{{ github_runner_cluster_effective_node_name }}", --output, "jsonpath={.metadata.annotations['{{ github_runner_cluster_runtime_watchdog_annotation | replace('.', '\\.') }}']}"]
+      environment: "{{ github_runner_cluster_runtime_environment }}"
+      register: github_runner_cluster_runtime_watchdog_report
+      changed_when: false
+      failed_when: false
+      until: github_runner_cluster_runtime_watchdog_report_recent | bool
+      retries: "{{ github_runner_cluster_runtime_watchdog_report_tries | int }}"
+      delay: "{{ github_runner_cluster_runtime_watchdog_report_delay | int }}"
+
+    - name: Warn that nothing off this host would hear of the watchdog
+      ansible.builtin.debug:
+        msg: >-
+          Warning: the Colima watchdog of {{ inventory_hostname }} has not recorded a run on its Node, so the fleet's notifier hears neither of its
+          failures nor of its silence. Its log is {{ ansible_facts['env']['HOME'] }}/Library/Logs/{{ github_runner_cluster_runtime_watchdog_label }}.log.
+      when: not github_runner_cluster_runtime_watchdog_report_recent | bool
+
 - name: Fail while the Colima VM runs without the network address its profile is set to have
   # With the check below it, last, so that the node is configured and its container checked before something only the owner's restart can put right fails the run. See tasks/runtime_address.yml.
   ansible.builtin.include_tasks: runtime_address.yml

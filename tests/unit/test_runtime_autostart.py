@@ -108,10 +108,15 @@ class WatchdogPlistTest(unittest.TestCase):
         self.assertEqual(plist["StandardOutPath"], f"{HOME}/Library/Logs/com.exadev.github-runner.colima-watchdog.default.log")
 
     def test_it_hands_the_script_its_profile_state_directory_and_limits(self) -> None:
-        environment = self.render(github_runner_cluster_runtime_watchdog_max_restarts=2, github_runner_cluster_runtime_environment={"PATH": "/p", "DOCKER_CONTEXT": "colima-node", "COLIMA_HOME": "/c"}, docker_context="colima-node")["EnvironmentVariables"]
+        environment = self.render(github_runner_cluster_node_name="mac1", github_runner_cluster_runtime_watchdog_max_restarts=2, github_runner_cluster_runtime_environment={"PATH": "/p", "DOCKER_CONTEXT": "colima-node", "COLIMA_HOME": "/c"}, docker_context="colima-node")["EnvironmentVariables"]
         self.assertEqual(environment["WATCHDOG_PROFILE"], "node")
         self.assertEqual(environment["WATCHDOG_STATE_DIR"], f"{HOME}/.local/share/exadev-github-runner/colima-watchdog-node/state")
         self.assertEqual(environment["WATCHDOG_MAX_RESTARTS"], "2")
+        # The report on the Node, which the heartbeat reads by the same key and calls silent after three of its intervals.
+        heartbeat = (ROLE.parents[1] / "scripts" / "heartbeat.sh").read_text()
+        self.assertEqual(environment["WATCHDOG_NODE_NAME"], "mac1")
+        self.assertIn(f"WATCHDOG_ANNOTATION:-{environment['WATCHDOG_REPORT_ANNOTATION']}}}", heartbeat)
+        self.assertIn(f"HEARTBEAT_WATCHDOG_SILENT_AFTER_SECONDS:-{3 * int(environment['WATCHDOG_REPORT_INTERVAL'])}}}", heartbeat)
         self.assertEqual((environment["PATH"], environment["DOCKER_CONTEXT"], environment["COLIMA_HOME"], environment["HOME"]), ("/p", "colima-node", "/c", HOME))
         for name in ("FAILURES", "PROBE_TIMEOUT", "KILL_GRACE", "BOOT_GRACE", "CLEAN_STOP_TIMEOUT", "START_TIMEOUT", "MIN_GAP"):
             self.assertRegex(environment[f"WATCHDOG_{name}"], r"^[0-9]+$")

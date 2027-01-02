@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -217,6 +218,51 @@ class FleetAlertTest(unittest.TestCase):
                 self.alert(self.scheduled(problem, 10, heartbeat_age=AFTER_SECONDS + 1), [open_issue(7, self.JOB_MARKER)], **self.issue_env())
                 [issue] = self.writes()
                 self.assertIn(MARKER, json.loads(issue["body"])["body"])
+
+    # The Colima watchdogs, each Mac's reported on its own and never as an outage.
+
+    WATCHDOG_MARKER = "<!-- github-runner-watchdog-alert:mac1 -->"
+
+    def watchdog(self, *problems: str, heartbeat_age: int = 0) -> dict[str, Any]:
+        entry = {"node": "mac1", "reported_at": stamp(60), "problems": list(problems), "since": stamp(30) if problems else None}
+        return {**health(heartbeat_age=heartbeat_age), "watchdogs": [entry]}
+
+    def test_a_watchdogs_problem_opens_one_issue_of_its_own_and_sends_one_webhook(self) -> None:
+        for _ in range(2):
+            result = self.alert(self.watchdog("mount_unreadable"), **self.webhook_env())
+            self.assertEqual(result.returncode, 0, result.stderr)
+        [webhook] = [json.loads(call["body"]) for call in self.writes()]
+        self.assertEqual((webhook["event"], webhook["node"]), ("watchdog_problem", "mac1"))
+        self.log.unlink()
+        self.alert(self.watchdog("mount_unreadable"), **self.issue_env())
+        [issue] = [json.loads(call["body"]) for call in self.writes()]
+        self.assertIn(self.WATCHDOG_MARKER, issue["body"])
+        self.assertNotIn(MARKER, issue["body"])
+        self.log.unlink()
+        self.alert(self.watchdog("mount_unreadable"), [open_issue(7, self.WATCHDOG_MARKER)], **self.issue_env())
+        self.assertEqual(self.writes(), [])
+
+    def test_a_watchdog_that_is_well_again_closes_its_issue_and_sends_one_webhook(self) -> None:
+        self.alert(self.watchdog("silent"), **self.webhook_env())
+        self.log.unlink()
+        self.alert(self.watchdog(), [open_issue(7, self.WATCHDOG_MARKER)], **self.issue_env(), **self.webhook_env())
+        self.assertEqual([call["method"] for call in self.writes()], ["POST", "PATCH", "POST"])
+        self.assertEqual(json.loads(self.writes()[-1]["body"])["event"], "watchdog_recovered")
+
+    def test_every_problem_the_watchdog_and_the_heartbeat_name_is_put_in_words(self) -> None:
+        root = SCRIPT.parents[1]
+        names = set(re.findall(r'problems="\$problems ([a-z_]+)"', (root / "roles/github_runner_cluster/files/colima-watchdog.sh").read_text())) | {"silent", "unreadable"}
+        self.assertIn("mount_unreadable", names)
+        for name in names:
+            with self.subTest(name=name):
+                # The name itself, in quotes, is what an unknown problem falls back to.
+                self.assertNotIn(f"'{name}'", self.alert(self.watchdog(name)).stdout)
+                self.assertIn("firing: the Colima watchdog of mac1", self.alert(self.watchdog(name)).stdout)
+        self.assertIn("'something_new'", self.alert(self.watchdog("something_new")).stdout)
+
+    def test_a_stale_heartbeat_or_one_without_the_watchdogs_says_nothing_of_them(self) -> None:
+        for document in (self.watchdog("silent", heartbeat_age=AFTER_SECONDS * 2), {**health(), "watchdogs": None}, health()):
+            self.assertNotIn("watchdog", self.alert(document).stdout)
 
     def test_every_issue_is_assigned_to_who_should_hear_of_it(self) -> None:
         document = {**self.scheduled("overdue", 10), **{key: value for key, value in self.oom(60).items() if key == "oom_kills"}, "healthy": False, "reasons": ["x"], "unhealthy_since": stamp(AFTER_SECONDS * 2)}
