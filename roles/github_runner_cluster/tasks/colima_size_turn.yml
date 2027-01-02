@@ -129,6 +129,9 @@
       ansible.builtin.include_tasks: colima_mounts_save.yml
       when: github_runner_cluster_colima_mounts_turn | bool
 
+    - name: Keep the watchdog from acting on the profile while it is resized
+      ansible.builtin.include_tasks: runtime_hold.yml
+
     - name: Stop the Colima profile
       ansible.builtin.command:
         argv: [colima, stop, --profile, "{{ github_runner_cluster_effective_runtime.colima_profile }}"]
@@ -204,6 +207,12 @@
           and check its node before running again.{% else %}Not {{ github_runner_cluster_colima_size_action }}: {{ github_runner_cluster_colima_size_failure }}.
           The VM was not touched.{% endif %} {{ github_runner_cluster_colima_size_cordon }}
   always:
+    - name: Give the profile back to the watchdog
+      ansible.builtin.file:
+        path: "{{ github_runner_cluster_runtime_hold_file }}"
+        state: absent
+      when: github_runner_cluster_runtime_held.rc | default(1) == 0
+
     - name: Read the Lease again, to give it back
       become: "{{ github_runner_cluster_native_api_become }}"
       ansible.builtin.command:

@@ -1,0 +1,13 @@
+---
+# Colima hosts only, immediately before every `colima stop` the role runs. Tells the profile's watchdog (files/colima-watchdog.sh) that the stop is on purpose, by writing the time until which it is to leave the profile alone, in seconds since the epoch on the host's own clock, to github_runner_cluster_runtime_hold_file. The caller removes the file in an `always`, whether or not the start succeeded: a profile that could not be started is the watchdog's again. A run that is cut off before then leaves a file that runs out by itself after github_runner_cluster_runtime_hold_seconds. Written whether or not the host has a watchdog, since one from an earlier run may still be loaded. The file is moved into place, so the watchdog never reads half of it.
+
+- name: Tell the watchdog that the role is about to stop the Colima profile
+  ansible.builtin.shell: |
+    mkdir -p "$(dirname "$hold")" &&
+      echo "$(($(date +%s) + seconds))" > "$hold.new" &&
+      mv "$hold.new" "$hold"
+  environment:
+    hold: "{{ github_runner_cluster_runtime_hold_file }}"
+    seconds: "{{ github_runner_cluster_runtime_hold_seconds }}"
+  register: github_runner_cluster_runtime_held
+  changed_when: true

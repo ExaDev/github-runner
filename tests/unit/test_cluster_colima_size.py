@@ -272,6 +272,9 @@ if tool == "colima":
     profile = args[args.index("--profile") + 1]
     state = vm(profile)
     if args[0] == "stop":
+        # Whether the watchdog had been told to leave the profile alone.
+        hold = os.path.join(os.path.dirname(os.environ["COLIMA_HOME"]), ".local/share/exadev-github-runner/colima-watchdog-" + profile, "state", "stopped-until")
+        write("yes" if os.path.exists(hold) and int(open(hold).read()) > datetime.now().timestamp() else "no", "held-" + profile)
         state["status"] = "Stopped"
         save(state)
     elif args[0] == "start":
@@ -751,6 +754,15 @@ class ColimaSizeRoleTest(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(f"{self.work}/project/data", result.stdout)
                 self.assertEqual(self.mutating(), [])
+
+    def test_the_watchdog_is_held_while_the_vm_is_away_and_has_the_profile_back_after(self) -> None:
+        for fails in (False, True):
+            with self.subTest(fails=fails):
+                if fails:
+                    self.write("colima-start-fails", "")
+                self.run_role(limit="server1", github_runner_cluster_colima_memory_gib=16 if fails else 8)
+                self.assertEqual((self.stub / "held-server1").read_text(), "yes")
+                self.assertEqual(list(self.work.glob(".local/share/exadev-github-runner/*/state/stopped-until")), [])
 
     def test_a_resize_carries_the_shared_folders_since_it_restarts_the_vm_anyway(self) -> None:
         self.share_the_home()
