@@ -424,6 +424,13 @@ class AStoppedProfile(Watchdog):
                 self.assertIn("does not give a time", self.run_until_acting().stdout)
                 self.assertEqual(self.colima_calls(), [self.START])
 
+    def test_the_node_is_not_restarted_for_its_rules_while_the_profile_comes_back(self) -> None:
+        (self.instance / "vz.pid").write_text(f"{os.getpid()}\n")
+        self.hold(f"{int(time.time()) + 600}\n")
+        for _ in range(4):
+            self.run_watchdog(STUB_DOCKER_INFO="0", WATCHDOG_COMPOSE_PROJECT="github-runner", STUB_RULES="missing")
+        self.assertNotIn("restart", self.calls.read_text())
+
     def test_a_hold_written_while_the_guest_was_being_probed_counts(self) -> None:
         (self.instance / "vz.pid").write_text(f"{os.getpid()}\n")
         limactl = self.bin / "limactl"

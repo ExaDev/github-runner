@@ -1,0 +1,23 @@
+---
+# Refuses to stop a Colima VM that runs a k3s node besides this host's (colima_size_turn.yml includes it before anything changes). Stopping the VM takes every node in it away at once, while the quorum guard, the Lease and the drain of the turn count this host's only: another host of the inventory may use the same Docker daemon, and so may a second cluster this run knows nothing of. Only reads, under --check too.
+
+- name: Read which containers of Compose services run in the VM
+  timeout: "{{ github_runner_cluster_docker_read_timeout | int }}"
+  ansible.builtin.command:
+    argv: [docker, ps, --filter, label=com.docker.compose.service, --format, "{{ '{{' }}.Names{{ '}}' }} {{ '{{' }}.Label \"com.docker.compose.service\"{{ '}}' }}"]
+  environment: "{{ github_runner_cluster_runtime_environment }}"
+  register: github_runner_cluster_colima_vm_containers
+  changed_when: false
+  check_mode: false
+
+- name: Refuse while another node runs in it
+  vars:
+    github_runner_cluster_colima_vm_other_nodes: >-
+      {{ github_runner_cluster_colima_vm_containers.stdout_lines | select('match', '^\S+ k3s(-agent)?$') | map('split', ' ') | map('first')
+         | reject('equalto', github_runner_cluster_node_container) | list }}
+  ansible.builtin.fail:
+    msg: >-
+      Not restarting the Colima VM of {{ inventory_hostname }}: it also runs the k3s node {{ github_runner_cluster_colima_vm_other_nodes | join(', ') }}, which would go
+      away with it and which the quorum guard of this run does not count. For each, check that its cluster stays safe without it, drain it and stop its container
+      with `docker stop`, then run again, and start it afterwards with `docker start`. Nothing was changed.
+  when: github_runner_cluster_colima_vm_other_nodes | length > 0

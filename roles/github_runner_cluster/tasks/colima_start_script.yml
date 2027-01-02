@@ -7,11 +7,12 @@
     state: directory
     mode: "0755"
 
-- name: Install the script that starts a Colima profile, and the reader of the profile's VM it uses
+- name: Install the script that starts a Colima profile, the reader of the profile's VM it uses and the way back to earlier shared folders
   ansible.builtin.copy:
     src: "{{ item }}"
     dest: "{{ github_runner_cluster_runtime_start_dir }}/{{ item }}"
     mode: "0755"
   loop:
     - colima-start.sh
+    - colima-previous-mounts.sh
     - colima_vm.pl
