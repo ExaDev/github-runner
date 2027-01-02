@@ -53,6 +53,11 @@ class AttestationTest(unittest.TestCase):
             self.assertNotIn(setting, job)
         self.assertNotIn("secrets.", json.dumps(job))
 
+    def test_every_job_that_takes_the_deploy_key_is_in_the_environment_that_holds_it(self) -> None:
+        # Outside it the secret is empty, and the checkout falls back to a token that cannot push past the branch rules.
+        takers = [(name, job, given.get("environment")) for name, workflow in WORKFLOWS.items() for job, given in workflow["jobs"].items() if "secrets.RELEASE_DEPLOY_KEY" in json.dumps(given)]
+        self.assertEqual(takers, [("release.yml", "release", "release")])
+
     def test_the_archive_is_built_then_attested_then_released(self) -> None:
         self.assertEqual({name: JOBS[name]["needs"] for name in ("build", "attest", "release")}, {"build": ["plan"], "attest": ["plan", "build"], "release": ["plan", "attest"]})
         for name in ("build", "attest", "release"):
