@@ -441,10 +441,10 @@ github_runner_cluster_colima_runs_headscale: >-
 github_runner_cluster_colima_own_dirs: >-
   {{ [github_runner_cluster_dir]
      + ([github_runner_cluster_headscale_dir] if github_runner_cluster_headscale_dir | length > 0 and github_runner_cluster_colima_runs_headscale | bool else []) }}
-# Derived, never set directly: every folder the role's own containers bind from, which adds the operator's Litestream mounts on a host that runs Headscale.
+# Derived, never set directly: every folder the role's own containers bind from, which adds the operator's Litestream mounts under the home on a host that runs Headscale. One elsewhere is a folder of the VM's own, as Colima shares nothing outside the home by itself, and a share of the same path would hide it; a folder of the host that is elsewhere goes in github_runner_cluster_colima_extra_mounts.
 github_runner_cluster_colima_role_mounts: >-
   {{ github_runner_cluster_colima_own_dirs
-     + (github_runner_cluster_headscale_litestream_mounts
+     + (github_runner_cluster_headscale_litestream_mounts | select('match', '^' ~ (ansible_facts['env']['HOME'] | regex_escape) ~ '/') | list
         if github_runner_cluster_headscale_litestream_mounts | length > 0 and github_runner_cluster_colima_runs_headscale | bool else []) }}
 # Derived, never set directly: whether a start the role makes of a stopped VM sets the folders (tasks/runtime.yml): always for a VM it creates, and for one that exists only when asked to, since a project whose folders are not in the list yet would lose them.
 github_runner_cluster_colima_mounts_at_start: "{{ not github_runner_cluster_colima_mounts_plan.exists or (github_runner_cluster_colima_mounts_apply | bool and github_runner_cluster_colima_mounts_plan.changes | length > 0) }}"

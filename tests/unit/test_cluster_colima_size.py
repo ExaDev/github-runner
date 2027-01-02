@@ -296,6 +296,18 @@ if tool == "colima":
         die("unexpected colima call: " + " ".join(args))
     sys.exit(0)
 command = args[0]
+if args[:3] == ["ps", "--filter", "label=com.docker.compose.service"]:
+    # Every container of a Compose service that runs, with its service: the profile's node, and the ones in the file services-<profile>.
+    profile = os.environ["DOCKER_CONTEXT"].removeprefix("colima-")
+    print((profile + "-k3s k3s" if read("containers", profile + "-k3s") == "running" else "") + "\\n" + (read("services-" + profile) or ""))
+    sys.exit(0)
+if args[:2] == ["volume", "ls"]:
+    print("disk")
+    sys.exit(0)
+if args[:2] == ["volume", "inspect"]:
+    device = read("device-" + os.environ["DOCKER_CONTEXT"].removeprefix("colima-"))
+    print("true " + device if device else "")
+    sys.exit(0)
 if args[:3] == ["ps", "--all", "--quiet"]:
     # The containers with bind mounts, one id for all of them: the file binds of the profile the context names.
     print("bound")
@@ -754,6 +766,40 @@ class ColimaSizeRoleTest(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(f"{self.work}/project/data", result.stdout)
                 self.assertEqual(self.mutating(), [])
+
+    def test_a_volume_whose_device_is_a_folder_of_the_host_counts_too(self) -> None:
+        self.share_the_home()
+        self.write("device-server1", f"{self.work}/project/disk\n")
+        result = self.run_role(limit="server1", github_runner_cluster_colima_mounts_apply=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"{self.work}/project/disk", result.stdout)
+        self.assertEqual(self.mutating(), [])
+
+    def test_a_file_named_as_a_folder_refuses_before_anything_changes(self) -> None:
+        self.share_the_home()
+        (self.work / "a-file").touch()
+        result = self.run_role(limit="server1", github_runner_cluster_colima_mounts_apply=True, github_runner_cluster_colima_extra_mounts=[{"path": str(self.work / "a-file")}])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("a-file", result.stdout)
+        self.assertEqual(self.mutating(), [])
+
+    def test_a_bind_of_the_operators_compose_file_refuses_before_anything_changes(self) -> None:
+        self.share_the_home()
+        override = self.work / "override.yml"
+        override.write_text("services: {k3s: {volumes: ['~/project/new:/new']}}\n")
+        result = self.run_role(limit="server1", github_runner_cluster_colima_mounts_apply=True, github_runner_cluster_compose_files=[str(override)])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"{self.work}/project/new", result.stdout)
+        self.assertEqual(self.mutating(), [])
+
+    def test_another_node_in_the_same_vm_refuses_any_restart_of_it(self) -> None:
+        # The quorum guard counts this host's node only, and stopping the VM takes every one in it.
+        self.write("services-server1", "other-agent k3s-agent\nproject-db db\n")
+        result = self.run_role(limit="server1", github_runner_cluster_colima_memory_gib=8)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("other-agent", result.stdout)
+        self.assertNotIn("project-db", result.stdout)
+        self.assertEqual(self.mutating(), [])
 
     def test_the_watchdog_is_held_while_the_vm_is_away_and_has_the_profile_back_after(self) -> None:
         for fails in (False, True):

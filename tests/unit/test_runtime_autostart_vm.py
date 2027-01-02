@@ -366,6 +366,14 @@ class ColimaVmTest(RoleFixture):
                 self.assertEqual(f"{elsewhere}:w" in self.mounts(), shared)
                 self.assertEqual(elsewhere.is_dir(), shared)
 
+    def test_a_litestream_path_outside_the_home_stays_the_guests_own(self) -> None:
+        # Colima shares nothing outside the home by itself, so such a path is a mount or directory of the VM, which a share of the same path would hide.
+        replica = self.home / "replica"
+        replica.mkdir()
+        result = self.run_role(tasks="runtime", github_runner_cluster_group="all", github_runner_cluster_mesh="headscale_hosted", github_runner_cluster_headscale_host="node1", github_runner_cluster_headscale_litestream_mounts=["/mnt/backup", str(replica)])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.mounts(), [f"{self.home}/.github-runner:w", f"{replica}:w"])
+
     def test_an_extra_folder_that_does_not_exist_stops_the_start(self) -> None:
         # Lima would create it, empty, and whatever reads it in the VM would find nothing.
         result = self.run_role(tasks="runtime", github_runner_cluster_colima_extra_mounts=[{"path": str(self.home / "missing")}])
