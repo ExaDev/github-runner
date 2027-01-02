@@ -104,6 +104,12 @@ class ColimaVmReader(unittest.TestCase):
         self.instance(lima_yaml='cpus: 4\nmounts:\n    - location: "~"\n      writable: true\n    - location: /Users/example/data/\n      mountPoint: /Users/example/data/\n    - writable: false\n      location: /opt/example\nmountType: virtiofs\nmemory: 8GiB\n')
         self.assertEqual(self.vm("default")["mounts"], [{"location": "~", "mountPoint": "", "writable": True}, {"location": "/Users/example/data/", "mountPoint": "/Users/example/data/", "writable": False}, {"location": "/opt/example", "mountPoint": "", "writable": False}])
 
+    def test_a_path_lima_had_to_quote_is_read_whole(self) -> None:
+        paths = ["/Users/example/a # b", "/Users/example/it's", '/Users/example/say "x"', "/Users/example/a, b", "/Users/example/back\\slash"]
+        written = ["'/Users/example/a # b'", "'/Users/example/it''s'", '"/Users/example/say \\"x\\""', "/Users/example/a, b # a comment", '"/Users/example/back\\\\slash"']
+        self.instance(lima_yaml="cpus: 4\nmemory: 8GiB\nmounts:\n" + "".join(f"    - location: {text}\n" for text in written))
+        self.assertEqual([mount["location"] for mount in self.vm("default")["mounts"]], paths)
+
     def test_only_top_level_keys_count(self) -> None:
         self.instance(lima_yaml="cpus: 3\nmemory: 6GiB\nvmOpts:\n  qemu:\n    cpus: 9\n    memory: 1GiB\n")
         vm = self.vm("default")

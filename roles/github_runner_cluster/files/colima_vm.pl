@@ -82,10 +82,15 @@ sub escaped {
   return $text;
 }
 
-# A YAML scalar without its quotes, as Lima writes a string it quotes.
+# A YAML scalar without its quotes, as Lima writes a string it quotes, or without the comment after a plain one.
 sub unquote {
   my ($value) = @_;
-  $value =~ s/\s+#.*$//;
-  $value =~ s/^"(.*)"$/$1/ or $value =~ s/^'(.*)'$/$1/;
+  if ($value =~ /^"((?:[^"\\]|\\.)*)"/) {
+    ($value = $1) =~ s/\\(.)/$1/g;
+  } elsif ($value =~ /^'((?:[^']|'')*)'/) {
+    ($value = $1) =~ s/''/'/g;
+  } else {
+    $value =~ s/\s+#.*$//;
+  }
   return $value;
 }
