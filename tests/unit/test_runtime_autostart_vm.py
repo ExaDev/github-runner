@@ -354,6 +354,18 @@ class ColimaVmTest(RoleFixture):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.mounts(), [f"{self.home}/.github-runner:w", f"{project}:w"])
 
+    def test_a_headscale_directory_elsewhere_is_made_and_shared_on_the_host_that_runs_headscale_only(self) -> None:
+        elsewhere = self.home / "headscale"
+        for host, shared in (("", True), ("node1", True), ("another", False)):
+            with self.subTest(host=host):
+                self.forget()
+                shutil.rmtree(elsewhere, True)
+                (self.stub / "mounts.log").unlink(missing_ok=True)
+                result = self.run_role(tasks="runtime", github_runner_cluster_group="all", github_runner_cluster_mesh="headscale_hosted", github_runner_cluster_headscale_host=host, github_runner_cluster_headscale_dir=str(elsewhere))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(f"{elsewhere}:w" in self.mounts(), shared)
+                self.assertEqual(elsewhere.is_dir(), shared)
+
     def test_an_extra_folder_that_does_not_exist_stops_the_start(self) -> None:
         # Lima would create it, empty, and whatever reads it in the VM would find nothing.
         result = self.run_role(tasks="runtime", github_runner_cluster_colima_extra_mounts=[{"path": str(self.home / "missing")}])

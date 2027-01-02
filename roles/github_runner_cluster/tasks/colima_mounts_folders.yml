@@ -1,18 +1,19 @@
 ---
-# Makes sure every folder the Colima VM is about to be started with exists (runtime.yml before its start, colima_size_turn.yml before its stop). Lima creates a missing one, empty, so a mistyped path in github_runner_cluster_colima_extra_mounts would leave whatever reads it in the VM with nothing and no error. The Compose project directory is the role's own, and tasks/main.yml gives it the same mode later. Needs github_runner_cluster_colima_mounts_plan (tasks/colima_mounts.yml).
+# Makes sure every folder the Colima VM is about to be started with exists (runtime.yml before its start, colima_size_turn.yml before its stop). Lima creates a missing one, empty, so a mistyped path in github_runner_cluster_colima_extra_mounts would leave whatever reads it in the VM with nothing and no error. The Compose project directory and the Headscale directory are the role's own, and it gives them the same mode later. Needs github_runner_cluster_colima_mounts_plan (tasks/colima_mounts.yml).
 
-- name: Create the Compose project directory the VM shares
+- name: Create the role's own directories the VM shares
   ansible.builtin.file:
-    path: "{{ github_runner_cluster_dir }}"
+    path: "{{ item }}"
     state: directory
     mode: "0755"
+  loop: "{{ github_runner_cluster_colima_own_dirs }}"
 
 - name: Read whether the other folders the VM is to share exist
   ansible.builtin.stat:
     path: "{{ item.path }}"
     get_checksum: false
   register: github_runner_cluster_colima_mounts_stat
-  loop: "{{ github_runner_cluster_colima_mounts_plan.wanted | rejectattr('path', 'equalto', github_runner_cluster_dir) | list }}"
+  loop: "{{ github_runner_cluster_colima_mounts_plan.wanted | rejectattr('path', 'in', github_runner_cluster_colima_own_dirs) | list }}"
   loop_control:
     label: "{{ item.path }}"
 
