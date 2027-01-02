@@ -34,6 +34,13 @@
         state: directory
         mode: "0755"
 
+    - name: Create the directory the watchdog reads through the VM's mount
+      # Before the job is loaded, since a directory that is missing reads as a mount that fails. main.yml creates the project directory around it later in a first run, with the same mode.
+      ansible.builtin.file:
+        path: "{{ github_runner_cluster_runtime_watchdog_mount_probe_dir }}"
+        state: directory
+        mode: "0755"
+
     - name: Create the connecting user's LaunchAgents directory
       ansible.builtin.file:
         path: "{{ ansible_facts['env']['HOME'] }}/Library/LaunchAgents"

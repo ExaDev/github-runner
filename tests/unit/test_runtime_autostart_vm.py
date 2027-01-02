@@ -7,6 +7,7 @@ import plistlib
 import shutil
 import subprocess
 import unittest
+from pathlib import Path
 
 import yaml
 from runtime_autostart_support import DEFAULTS, I386_ENTRY, I386_OFF, MODULES_FILE, ROLE, SYSCTL_FILE, UID, RoleFixture, failed_task
@@ -300,6 +301,17 @@ class ColimaVmTest(RoleFixture):
             self.assertTrue(os.access(directory / name, os.X_OK), name)
         self.assertTrue((directory / "state").is_dir())
         self.assertEqual(self.watchdog_calls(), [f"launchctl bootstrap gui/{UID} {job}"])
+
+    def test_the_directory_the_watchdog_reads_through_the_mount_exists_before_it_is_loaded(self) -> None:
+        self.state("runtime-up", "session")
+        result = self.run_role("-vv", github_runner_cluster_runtime_watchdog=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        job = self.home / "Library" / "LaunchAgents" / "com.exadev.github-runner.colima-watchdog.default.plist"
+        probe = Path(plistlib.loads(job.read_bytes())["EnvironmentVariables"]["WATCHDOG_MOUNT_PROBE"])
+        self.assertEqual(probe, self.home / ".github-runner" / "mount-probe")
+        self.assertTrue(probe.is_dir())
+        self.assertEqual(list(probe.iterdir()), [])
+        self.assertLess(result.stdout.index("Create the directory the watchdog reads"), result.stdout.index("Load the watchdog"))
 
     def test_the_node_profile_gets_the_watchdog_as_a_daemon(self) -> None:
         self.state("runtime-up")

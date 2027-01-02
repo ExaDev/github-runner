@@ -1,5 +1,5 @@
 #!/bin/bash
-# Restarts a Colima VM whose container runtime has stopped answering, and starts one that is stopped although nobody stopped it on purpose. One launchd tick runs it once (templates/colima-watchdog-launchd.plist.j2), and a tick that finds the runtime healthy only checks that the node has its service rules, its network address, the node's storage and the VM's mount of the host's home (check_service_rules, report_missing_address, bound_storage and check_home_mount below), printing nothing unless it has something to say or do.
+# Restarts a Colima VM whose container runtime has stopped answering, and starts one that is stopped although nobody stopped it on purpose. One launchd tick runs it once (templates/colima-watchdog-launchd.plist.j2), and a tick that finds the runtime healthy only checks that the node has its service rules, its network address, the node's storage and the VM's mount of the host's directories (check_service_rules, report_missing_address, bound_storage and check_host_mount below), printing nothing unless it has something to say or do.
 #
 # A VZ-backed VM can stop with no crash report while its process still runs, so Colima still counts it as running: the Docker socket then never answers and the node's containers die with it. tasks/runtime_wedged.yml deals with that, but only when the playbook runs, so a VM that wedges between runs stays down. This script applies the same evidence continuously: it acts only when every one of these holds, so a loaded host, a restarting daemon and a VM that is still booting are left alone.
 #
@@ -49,7 +49,9 @@ pruned_file="$WATCHDOG_STATE_DIR/storage-pruned-at"
 rules_file="$WATCHDOG_STATE_DIR/service-rules-missing"
 rules_restart_file="$WATCHDOG_STATE_DIR/service-rules-restarted-at"
 mount_file="$WATCHDOG_STATE_DIR/mount-failures"
-# Held in the guest while the mounted home is read, so that a read still blocked there is not joined by another each run.
+# The directory the mount check reads, empty for no check: a small one the role makes for it inside the mounted area, never the home itself (see check_host_mount).
+MOUNT_PROBE="${WATCHDOG_MOUNT_PROBE:-}"
+# Held in the guest while that directory is read, so that a read still blocked there is not joined by another each run.
 MOUNT_LOCK=/tmp/colima-watchdog-mount.lock
 # flock's exit status when the lock is held, chosen apart from ls's and ssh's.
 MOUNT_LOCK_HELD=75
@@ -203,24 +205,26 @@ guest() {
   LIMA_HOME="$colima_home/_lima" bounded_run "$PROBE_TIMEOUT" limactl shell --workdir / "$instance" "$@" </dev/null
 }
 
-# A mount of the host's home that hangs inside the VM leaves `docker info` answering while everything that touches the mount blocks, `colima stop` included. This reads the mounted home in the guest and, once that has failed on WATCHDOG_FAILURES consecutive runs, reports the host unhealthy and returns 1 until it reads again. It only reports: it restarts nothing, since a restart of an etcd voter needs a person and the stop can hang on this fault too. A guest that cannot be entered, or that does not mount the home, says nothing.
-check_home_mount() {
+# A mount of the host's directories that hangs inside the VM leaves `docker info` answering while everything that touches the mount blocks, `colima stop` included. This reads MOUNT_PROBE through the mount in the guest and, once that has failed on WATCHDOG_FAILURES consecutive runs, reports the host unhealthy and returns 1 until it reads again. It only reports: it restarts nothing, since a restart of an etcd voter needs a person and the stop can hang on this fault too. A guest that cannot be entered, or that does not mount the directory, says nothing.
+# The home itself is never listed or read: on macOS a listing of it can wait on a privacy-protected folder for a dialog nobody answers, and virtiofs serves a share from one queue, so the check would hang the mount it judges.
+check_host_mount() {
+  [ -n "$MOUNT_PROBE" ] || return 0
   local vm mounted status count=0
   vm="$(read_vm)" || return 0
   case "$vm" in *'"status":"Running"'*) ;; *) return 0 ;; esac
-  # The mount point holding the home, itself or a parent. Reading the mount table touches no mount.
+  # The mount point holding the directory, itself or a parent. Reading the mount table touches no mount.
   # shellcheck disable=SC2016 # $2 is awk's field, not a shell expansion.
-  mounted="$(guest awk -v "home=$HOME" '$2 != "/" && ($2 == home || index(home "/", $2 "/") == 1) { print $2 }' /proc/mounts 2>/dev/null)" || return 0
+  mounted="$(guest awk -v "probe=$MOUNT_PROBE" '$2 != "/" && index(probe "/", $2 "/") == 1 { print $2 }' /proc/mounts 2>/dev/null)" || return 0
   [ -n "$mounted" ] || return 0
   # ls -f lists the directory itself, which a cached stat of it would not.
-  guest flock -n -E "$MOUNT_LOCK_HELD" "$MOUNT_LOCK" ls -f -- "$HOME" >/dev/null 2>&1
+  guest flock -n -E "$MOUNT_LOCK_HELD" "$MOUNT_LOCK" ls -f -- "$MOUNT_PROBE" >/dev/null 2>&1
   status=$?
   # 255 is ssh's own failure, which says nothing of the mount.
   [ "$status" -ne 255 ] || return 0
   [ -f "$mount_file" ] && count="$(cat "$mount_file")"
   is_number "$count" || count=0
   if [ "$status" -eq 0 ]; then
-    [ "$count" -lt "$FAILURES" ] || log "the VM's mount of $HOME reads again"
+    [ "$count" -lt "$FAILURES" ] || log "the VM's mount of the host reads again ($MOUNT_PROBE)"
     rm -f "$mount_file"
     return 0
   fi
@@ -228,7 +232,7 @@ check_home_mount() {
   printf '%s\n' "$count" >"$mount_file"
   [ "$count" -ge "$FAILURES" ] || return 0
   if [ "$count" -eq "$FAILURES" ]; then
-    log "UNHEALTHY: the VM's mount of $HOME could not be read on $count consecutive runs (exit $status: 124 timed out, $MOUNT_LOCK_HELD an earlier read is still blocked), although docker info answers. nothing is restarted for it. colima stop and stop --force can hang on this; after draining the node, and for an etcd server after checking that the others keep quorum, power the VM off from inside (LIMA_HOME=$colima_home/_lima limactl shell --workdir / <instance> sudo poweroff), and the next runs start it"
+    log "UNHEALTHY: $MOUNT_PROBE could not be read through the VM's mount of the host on $count consecutive runs (exit $status: 124 timed out, $MOUNT_LOCK_HELD an earlier read is still blocked), although docker info answers. nothing is restarted for it. colima stop and stop --force can hang on this; after draining the node, and for an etcd server after checking that the others keep quorum, power the VM off from inside (LIMA_HOME=$colima_home/_lima limactl shell --workdir / <instance> sudo poweroff), and the next runs start it"
   fi
   return 1
 }
@@ -247,7 +251,7 @@ if [ "$probe" -eq 0 ]; then
   healthy=0
   check_service_rules || healthy=1
   bound_storage || healthy=1
-  check_home_mount || healthy=1
+  check_host_mount || healthy=1
   report_missing_address
   exit "$healthy"
 fi
