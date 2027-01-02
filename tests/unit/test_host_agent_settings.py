@@ -238,11 +238,14 @@ class PublishedStateTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.work)
         self.given = self.work / "given.json"
 
-    def composed(self, own: dict[str, Any], group: dict[str, Any], secrets: dict[str, str]) -> tuple[dict[str, str], dict[str, Any]]:
-        """Return the keys of worker-a's Secret, and what a run of site.yml on it records."""
-        members = ["server-a", "server-b", "server-c", "worker-a"]
+    def composed(self, own: dict[str, Any], group: dict[str, Any], secrets: dict[str, str], peer: dict[str, Any] | None = None) -> tuple[dict[str, str], dict[str, Any]]:
+        """Return the keys of worker-a's Secret, and what a run of site.yml on it records. peer is what server-b and worker-b, a server and another worker, set for themselves."""
+        members = ["server-a", "server-b", "server-c", "worker-a", "worker-b"]
         hostvars: dict[str, dict[str, Any]] = {name: {f"{PREFIX}tailnet_domain": "example.ts.net", **group} for name in members}
         hostvars["worker-a"].update({f"{PREFIX}node_role": "agent", **own})
+        hostvars["worker-b"][f"{PREFIX}node_role"] = "agent"
+        for name in ("server-b", "worker-b"):
+            hostvars[name].update(peer or {})
         topology = cluster_topology.github_runner_cluster_topology(members, hostvars, 5, 6443)
         self.assertEqual(topology["errors"], [])
         settings = {"mesh": group.get(f"{PREFIX}mesh", "tailscale"), "datastore": "etcd", "api_port": 6443, "network_policy_enforced": False, "etcd_heartbeat_interval": "", "etcd_election_timeout": "", "max_servers": 5, "voters": 3, "role_controller": False}
@@ -298,6 +301,26 @@ class PublishedStateTest(unittest.TestCase):
                             self.assertIn(PREFIX + key, variables)
                     sans = [san["__ansible_unsafe"] for san in extra[f"{PREFIX}host_state"]["node"]["tls_sans"]]
                     self.assertEqual(sans, json.loads(data["state.json"])["node"]["tls_sans"])
+
+    def test_space_around_a_peer_s_or_the_group_s_value_blocks_no_host(self) -> None:
+        # A YAML block scalar ends in a line break.
+        peers: dict[str, Any] = {name: f"{value}\n" for name, value in {"etcd_lan_address": "192.0.2.4", "docker_context": "colima", "container_name": "k3s", "compose_project": "runner", "native_bin_dir": "/opt/bin", "native_server_service": "k3s"}.items()}
+        self.assertEqual(set(peers), set(desired_state.PEER_SETTINGS))
+        peers |= {"node_address": " b.example.net\n", "tailnet_domain": "example.ts.net\n", "server_url": "https://k3s.example.net:6443\n", "tls_sans": ["b.example.net\n", " *.example.net"]}
+        cases: dict[str, tuple[dict[str, Any], dict[str, Any], dict[str, Any]]] = {f"a peer's {name}": ({name: value}, {}, {}) for name, value in peers.items()}
+        cases["the Headscale URL"] = ({}, {"mesh": "headscale_existing", "headscale_url": "https://mesh.example.net\n"}, {})
+        cases |= {f"the host's own {name}": ({}, {}, {name: peers[name]}) for name in ("node_address", "tailnet_domain", "server_url", "tls_sans")}
+        for name, given in cases.items():
+            peer, group, own = ({PREFIX + key: value for key, value in values.items()} for values in given)
+            for native in (False, True):
+                data, installed = self.composed({f"{PREFIX}node_mode": "native" if native else "compose", **own}, group, {}, peer)
+                self.given.unlink(missing_ok=True)
+                report = self.run_once(data, installed, native=native)
+                with self.subTest(name, native=native):
+                    self.assertTrue(self.given.exists(), report["failed"])
+                    document = json.loads(data["state.json"])
+                    texts = list(agent._texts({key: value for key, value in document.items() if key != "variables"}))
+                    self.assertEqual([text for text in texts if text != text.strip() or "\n" in text], [])
 
     def test_the_play_is_the_installed_mode_s_and_never_the_published_one_s(self) -> None:
         for native, part in ((False, "host_part.yml"), (True, "host_part_native.yml")):

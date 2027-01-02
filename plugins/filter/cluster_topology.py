@@ -18,6 +18,11 @@ def _text(host_vars: Mapping[str, Any], key: str) -> str:
     return "" if value is None else str(value)
 
 
+def _place(host_vars: Mapping[str, Any], key: str) -> str:
+    """Return a per-host address, domain or URL, as _text does, without the space around it: a YAML block scalar ends in a line break, which would otherwise end up inside the URLs made from it."""
+    return _text(host_vars, key).strip()
+
+
 def _describe_host(name: str, host_vars: Mapping[str, Any], errors: list[str]) -> dict[str, Any]:
     """Collect one host's overrides and derived identity from its inventory variables."""
     role = _text(host_vars, "github_runner_cluster_node_role")
@@ -28,8 +33,8 @@ def _describe_host(name: str, host_vars: Mapping[str, Any], errors: list[str]) -
         errors.append(f"{name}: github_runner_cluster_node_mode must be 'compose' or 'native' (got '{mode}').")
     bootstrap_override = host_vars.get("github_runner_cluster_bootstrap")
     node_name = _text(host_vars, "github_runner_cluster_node_name") or name
-    domain = _text(host_vars, "github_runner_cluster_tailnet_domain")
-    address = _text(host_vars, "github_runner_cluster_node_address") or (f"{node_name}.{domain}" if domain else node_name)
+    domain = _place(host_vars, "github_runner_cluster_tailnet_domain")
+    address = _place(host_vars, "github_runner_cluster_node_address") or (f"{node_name}.{domain}" if domain else node_name)
     return {
         "name": name,
         "role_override": role if role in NODE_ROLES else "",
@@ -38,8 +43,8 @@ def _describe_host(name: str, host_vars: Mapping[str, Any], errors: list[str]) -
         "bootstrap_override": None if bootstrap_override is None else boolean(bootstrap_override, strict=False),
         "node_name": node_name,
         "address": address,
-        "server_url_override": _text(host_vars, "github_runner_cluster_server_url"),
-        "tls_sans_override": list(host_vars.get("github_runner_cluster_tls_sans") or []),
+        "server_url_override": _place(host_vars, "github_runner_cluster_server_url"),
+        "tls_sans_override": [name.strip() if isinstance(name, str) else name for name in host_vars.get("github_runner_cluster_tls_sans") or []],
     }
 
 
