@@ -7,6 +7,7 @@ Run as root by launchd or systemd, since its credential is readable by root alon
 from __future__ import annotations
 
 import argparse
+import ast
 import base64
 import datetime
 import email.utils
@@ -74,6 +75,32 @@ VERIFY_TIMEOUT_SECONDS = 120
 RELEASE_VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
 # Raised when a release's agent needs something of configuration.json that an older install did not write, so that such a release waits for site.yml.
 CONFIGURATION_PROTOCOL = 3
+# Every setting of configuration.json this agent cannot run without, as a tuple of literals, since an installed agent reads it from a release's agent before it installs that (refuse_unconfigured). One it can do without is read with get.
+CONFIGURATION_KEYS = (
+    "annotation",
+    "ansible_playbook",
+    "api_urls",
+    "collection_version",
+    "collections_path",
+    "docker_environment",
+    "gh",
+    "home",
+    "host",
+    "kubectl",
+    "lease_name",
+    "lease_namespace",
+    "namespace",
+    "node_containers",
+    "node_name",
+    "path",
+    "playbook",
+    "project_dir",
+    "ready_seconds",
+    "runner_wait_seconds",
+    "secret",
+    "stability_window_seconds",
+    "user",
+)
 # Far above what the collection's archive holds; a bound on what root will read into memory and write.
 MAX_RELEASE_BYTES = 50 * 1024 * 1024
 # The task files whose changes an apply makes: files a node's container reads when it is next started or recreated, so writing them restarts nothing.
@@ -994,6 +1021,19 @@ def unpack(archive: bytes, destination: Path) -> None:
             directory.chmod(0o755)
 
 
+def refuse_unconfigured(text: str, configuration: Mapping[str, Any]) -> None:
+    """Return only when this install's configuration has every setting the agent whose source is text says it needs, by its CONFIGURATION_KEYS. Nothing of text is run.
+
+    :raises AgentError: it lacks one, which a run of site.yml with that release writes, or text does not say.
+    """
+    named = [node.value for node in ast.parse(text).body if isinstance(node, ast.Assign) and [getattr(target, "id", "") for target in node.targets] == ["CONFIGURATION_KEYS"]]
+    if len(named) != 1:
+        raise AgentError("the release's agent does not say which settings it needs")
+    lacking = sorted(set(ast.literal_eval(named[0])) - set(configuration))
+    if lacking:
+        raise AgentError(f"the release's agent needs settings only site.yml writes, which this install lacks: {', '.join(lacking)}")
+
+
 def _replace(path: Path, content: bytes) -> None:
     staged = path.with_name(f".{path.name}.new")
     staged.write_bytes(content)
@@ -1048,13 +1088,14 @@ def update(configuration: Mapping[str, Any], version: str, directory: Path, fetc
         protocol = re.search(r"^CONFIGURATION_PROTOCOL = (\d+)$", text, re.MULTILINE)
         if protocol is None or int(protocol.group(1)) != CONFIGURATION_PROTOCOL:
             raise AgentError("the release's agent needs a configuration only site.yml writes")
+        refuse_unconfigured(text, configuration)
         # It has to start on this host's interpreter before it takes this one's place.
         if subprocess.run([sys.executable, "-I", str(agent_file), "check-trust", "--path", "/"], capture_output=True, timeout=REQUEST_TIMEOUT_SECONDS, check=False).returncode != 0:
             raise AgentError("the release's agent does not start on this host")
         if judge(staged):
             raise AgentError("the unpacked release could be changed by another user")
         staged.rename(final)
-    except (OSError, tarfile.TarError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
+    except (OSError, SyntaxError, tarfile.TarError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
         raise AgentError(f"the release could not be taken up ({type(error).__name__})") from error
     finally:
         shutil.rmtree(staged, ignore_errors=True)
