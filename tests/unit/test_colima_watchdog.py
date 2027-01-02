@@ -46,7 +46,8 @@ esac
 """
 # `limactl shell --workdir / <instance> <command>`, logged apart from the other calls. The mount table is read by running the script's own program on a stand-in for /proc/mounts; the read of the probe directory answers as STUB_MOUNT_READ says.
 LIMACTL = """#!/bin/sh
-echo "LIMA_HOME=$LIMA_HOME $*" >> "$STUB_LIMACTL_CALLS"
+# One line a call, whatever its arguments hold.
+printf 'LIMA_HOME=%s %s' "$LIMA_HOME" "$*" | tr '\\n' ' ' >> "$STUB_LIMACTL_CALLS"; echo >> "$STUB_LIMACTL_CALLS"
 shift 4
 case "$1" in
   true) [ "${STUB_GUEST:-1}" = hang ] && exec sleep 30; exit "${STUB_GUEST:-1}" ;;
@@ -454,9 +455,41 @@ class TheHostsMount(Watchdog):
                 named += host.read_text().split()
                 self.assertEqual([word for word in named if os.path.normpath(word) in home_and_above], [])
 
-    def test_no_probe_directory_means_no_check(self) -> None:
-        result = self.check(WATCHDOG_MOUNT_PROBES="", STUB_MOUNT_READ="1")
-        self.assertEqual((result.returncode, result.stdout, self.limactl.read_text()), (0, "", ""))
+    def test_a_job_that_names_no_probe_directory_is_reported_once(self) -> None:
+        # As a job loaded by an earlier version of the role, which runs this script without the setting.
+        results = [self.check(WATCHDOG_MOUNT_PROBES="") for _ in range(2)]
+        self.assertEqual([(result.returncode, bool(result.stdout)) for result in results], [(1, True), (1, False)])
+        self.assertIn("names no directory", results[0].stdout)
+        self.assertNotIn("UNHEALTHY", results[0].stdout)
+        self.assertEqual(self.limactl.read_text(), "")
+
+    def read_directory(self, mounts: str, probes: str) -> str | None:
+        """The directory the check lists in a guest with these mounts, or None when it lists none."""
+        self.limactl.write_text("")
+        self.mounts.write_text("rootfs / ext4 rw 0 0\n" + mounts)
+        self.check(WATCHDOG_MOUNT_PROBES=probes)
+        calls = [call for call in self.limactl.read_text().splitlines() if "flock" in call]
+        return calls[-1].partition("ls -f -- ")[2] if calls else None
+
+    def test_a_directory_is_read_only_where_the_mount_over_it_is_a_share_of_the_host(self) -> None:
+        home = f"share {self.work} virtiofs rw 0 0\n"
+        both = f"{self.probe}:{self.home_probe}"
+        self.assertEqual(self.read_directory(f"tmpfs {self.probe.parent} tmpfs rw 0 0\n", str(self.probe)), None)
+        # A mount of the guest's own inside the share hides the share there, in whichever order the table names them.
+        for mounts in (home + f"tmpfs {self.probe.parent} tmpfs rw 0 0\n", f"tmpfs {self.probe.parent} tmpfs rw 0 0\n" + home):
+            self.assertEqual(self.read_directory(mounts, both), str(self.home_probe))
+        # Of two at one place the later is on top.
+        self.assertEqual(self.read_directory(home + f"tmpfs {self.work} tmpfs rw 0 0\n", both), None)
+        for kind in ("virtiofs", "9p", "fuse.sshfs"):
+            self.assertEqual(self.read_directory(f"share {self.work} {kind} rw 0 0\n", both), str(self.probe))
+
+    def test_a_mount_point_with_a_space_is_recognised(self) -> None:
+        # /proc/mounts writes a space as \\040 and a backslash as \\134.
+        for name, written in (("with space", "with\\040space"), ("back\\slash", "back\\134slash")):
+            probe = self.work / name / "mount-probe"
+            probe.mkdir(parents=True)
+            with self.subTest(name=name):
+                self.assertEqual(self.read_directory(f"share {self.work}/{written} virtiofs rw 0 0\n", str(probe)), str(probe))
 
     def test_the_default_profiles_instance_is_colima(self) -> None:
         instance = self.home / "_lima" / "colima"
