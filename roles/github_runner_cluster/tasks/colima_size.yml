@@ -80,6 +80,35 @@
                                                       github_runner_cluster_colima_size_wanted.memory_gib, github_runner_cluster_colima_cpus))
          if github_runner_cluster_colima_size_wanted.arguments | length > 0 else {'changes': [], 'arguments': []} }}
 
+- name: Work out how the host folders the VM shares differ from the ones it is to share
+  ansible.builtin.include_tasks: colima_mounts.yml
+  when: github_runner_cluster_colima_size_applies | bool
+
+- name: Change the folders with a resize, which restarts the VM anyway, or when asked to
+  # Left alone otherwise: changing them takes a restart of the VM, which an ordinary run never makes for them.
+  ansible.builtin.set_fact:
+    github_runner_cluster_colima_mounts_turn: >-
+      {{ github_runner_cluster_colima_size_applies | bool and github_runner_cluster_colima_mounts_plan.changes | length > 0
+         and (github_runner_cluster_colima_mounts_apply | bool or github_runner_cluster_colima_size_plan.changes | length > 0) }}
+
+- name: Say that the VM shares other folders than it is to share
+  ansible.builtin.debug:
+    msg: >-
+      Warning: the Colima VM of {{ inventory_hostname }} keeps its {{ github_runner_cluster_colima_mounts_plan.changes | join }} until it is restarted for it.
+      Name the folders any other project on this VM needs in github_runner_cluster_colima_extra_mounts, then run again limited to this host with
+      github_runner_cluster_colima_mounts_apply on, which drains the node and restarts the VM.
+  when:
+    - github_runner_cluster_colima_size_applies | bool
+    - github_runner_cluster_colima_mounts_plan.changes | length > 0
+    - not github_runner_cluster_colima_mounts_turn | bool
+
+- name: Add the folders to what the turn changes
+  ansible.builtin.set_fact:
+    github_runner_cluster_colima_size_plan:
+      changes: "{{ github_runner_cluster_colima_size_plan.changes + github_runner_cluster_colima_mounts_plan.changes }}"
+      arguments: "{{ github_runner_cluster_colima_size_plan.arguments + github_runner_cluster_colima_mounts_plan.arguments }}"
+  when: github_runner_cluster_colima_mounts_turn | bool
+
 - name: Resize each host's VM in its own turn
   ansible.builtin.include_tasks: colima_size_turn.yml
   loop: "{{ ansible_play_hosts_all }}"

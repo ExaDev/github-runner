@@ -58,6 +58,13 @@ if name == "sudo":
         args = args[1:]
     os.environ["RUNTIME_ROOT"] = "1"
     os.execv(args[0], args)
+if name == "colima" and "--mount" in args:
+    # The folders a start is given to share, kept in mounts.log and out of calls.log, whose readers compare whole command lines.
+    with open(os.path.join(stub, "mounts.log"), "a") as mounts:
+        while "--mount" in args:
+            at = args.index("--mount")
+            mounts.write(args[at + 1] + "\\n")
+            del args[at:at + 2]
 with open(os.path.join(stub, "calls.log"), "a") as log:
     log.write(os.environ.get("DOCKER_CONTEXT", "-") + " " + name + " " + " ".join(args) + "\\n")
 with open(os.path.join(stub, "colima-home.log"), "a") as homes:
@@ -368,6 +375,11 @@ class RoleFixture(unittest.TestCase):
 
     def calls(self) -> list[str]:
         log = self.stub / "calls.log"
+        return log.read_text().splitlines() if log.exists() else []
+
+    def mounts(self) -> list[str]:
+        """The folders colima was started with, as the values of its --mount arguments; empty when it was given none."""
+        log = self.stub / "mounts.log"
         return log.read_text().splitlines() if log.exists() else []
 
     def colima_homes(self) -> list[str]:

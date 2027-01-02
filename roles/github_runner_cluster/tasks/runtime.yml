@@ -48,6 +48,10 @@
 - name: Read whether the container runtime is up
   ansible.builtin.include_tasks: runtime_probe.yml
 
+- name: Work out the host folders the Colima VM is to share
+  ansible.builtin.include_tasks: colima_mounts.yml
+  when: github_runner_cluster_effective_runtime.kind == 'colima'
+
 - name: Keep a Colima profile running across reboots
   when:
     - github_runner_cluster_effective_runtime.kind == 'colima'
@@ -56,18 +60,41 @@
     - name: Install the script that starts the profile
       ansible.builtin.include_tasks: colima_start_script.yml
 
-    - name: Deal with a profile whose VM runs while its runtime does not answer
-      # A start would find such a profile running and do nothing. See runtime_wedged.yml for what is required before the VM is stopped.
-      ansible.builtin.include_tasks: runtime_wedged.yml
-      when: not github_runner_cluster_runtime_up | bool
+    - name: Bring up a profile whose runtime does not answer
+      block:
+        - name: Check the host folders the start gives the VM
+          # Before a wedged VM is stopped.
+          ansible.builtin.include_tasks: colima_mounts_folders.yml
+          when:
+            - not github_runner_cluster_runtime_up | bool
+            - github_runner_cluster_colima_mounts_at_start | bool
 
-    - name: Start the Colima profile if it is stopped
-      # Through files/colima-start.sh, which runs `colima start --activate=false`. That flag keeps the profile from making its Docker context the host's current one, which the role promises never to change (see Docker contexts in the README). Starting a profile that already runs would do nothing, but this only runs when the runtime did not answer. Skipped under --check, which reports the start as skipped, not as a failure.
-      ansible.builtin.command:
-        argv: "{{ github_runner_cluster_runtime_start_command }}"
-      environment: "{{ github_runner_cluster_runtime_environment }}"
-      changed_when: true
-      when: not github_runner_cluster_runtime_up | bool
+        - name: Save the folders the VM shares before the start changes them
+          ansible.builtin.include_tasks: colima_mounts_save.yml
+          when:
+            - not github_runner_cluster_runtime_up | bool
+            - github_runner_cluster_colima_mounts_at_start | bool
+            - github_runner_cluster_colima_mounts_plan.exists
+
+        - name: Deal with a profile whose VM runs while its runtime does not answer
+          # A start would find such a profile running and do nothing. See runtime_wedged.yml for what is required before the VM is stopped.
+          ansible.builtin.include_tasks: runtime_wedged.yml
+          when: not github_runner_cluster_runtime_up | bool
+
+        - name: Start the Colima profile if it is stopped
+          # Through files/colima-start.sh, which runs `colima start --activate=false`. That flag keeps the profile from making its Docker context the host's current one, which the role promises never to change (see Docker contexts in the README). Starting a profile that already runs would do nothing, but this only runs when the runtime did not answer. Skipped under --check, which reports the start as skipped, not as a failure. --mount is written to the profile's configuration, so later starts keep it.
+          ansible.builtin.command:
+            argv: "{{ github_runner_cluster_runtime_start_command + (github_runner_cluster_colima_mounts_plan.arguments if github_runner_cluster_colima_mounts_at_start | bool else []) }}"
+          environment: "{{ github_runner_cluster_runtime_environment }}"
+          changed_when: true
+          when: not github_runner_cluster_runtime_up | bool
+      always:
+        - name: Give the profile back to the watchdog
+          # Only a hold of this run's: one a person wrote stays.
+          ansible.builtin.file:
+            path: "{{ github_runner_cluster_runtime_hold_file }}"
+            state: absent
+          when: github_runner_cluster_runtime_held.rc | default(1) == 0
 
     - name: Keep the Colima profile starting at login, with a launchd agent
       ansible.builtin.include_tasks: runtime_agent.yml

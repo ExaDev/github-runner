@@ -3,7 +3,7 @@
 #
 # Prints what `colima list --profile <profile> --json` would print for the profile's VM, one JSON line {"name", "status", "cpus", "memory"}, read from the Lima instance files instead of through colima. colima asks the VM's Lima host agent, and an agent that stops answering makes `colima list` and `colima status` hang while the VM keeps running and its Docker socket keeps answering, so a reading through colima then hangs or misreads a running VM. These files answer whatever the agent does.
 #
-# Colima keeps each profile as a Lima instance under <colima home>/_lima, where the home is COLIMA_HOME or, without it, ~/.colima: the instance is `colima` for the default profile and `colima-<profile>` for another. Its lima.yaml holds the vCPUs and memory the VM was started with (`colima start` given new sizes while the VM runs writes them to the profile's colima.yaml and leaves the VM and lima.yaml as they are), and its vz.pid or qemu.pid names the VM's process while the VM runs. status is Running while either pid file names a live process and Stopped otherwise; memory is in bytes, parsed as Lima parses it (go-units RAMInBytes: an optional k, m, g, t or p, any case, optionally followed by i and b, every multiplier a power of 1024); cpus or memory is null when lima.yaml does not set it. A profile with no instance directory prints nothing, as colima lists no such profile.
+# Colima keeps each profile as a Lima instance under <colima home>/_lima, where the home is COLIMA_HOME or, without it, ~/.colima: the instance is `colima` for the default profile and `colima-<profile>` for another. Its lima.yaml holds the vCPUs and memory the VM was started with (`colima start` given new sizes while the VM runs writes them to the profile's colima.yaml and leaves the VM and lima.yaml as they are), and its vz.pid or qemu.pid names the VM's process while the VM runs. status is Running while either pid file names a live process and Stopped otherwise; memory is in bytes, parsed as Lima parses it (go-units RAMInBytes: an optional k, m, g, t or p, any case, optionally followed by i and b, every multiplier a power of 1024); cpus or memory is null when lima.yaml does not set it. mounts, a key of this script's own, is the host folders the VM was started with, each {"location", "mountPoint", "writable"} as lima.yaml gives it, with an empty mountPoint for a folder at its own path. A profile with no instance directory prints nothing, as colima lists no such profile.
 #
 # Exit status: 0 read (or no such profile), 2 misuse, or a lima.yaml whose cpus or memory is not a value Lima takes.
 use strict;
@@ -19,8 +19,16 @@ my $instance = $home . '/_lima/' . ($profile eq 'default' ? 'colima' : "colima-$
 exit 0 unless -d $instance;
 
 my ($cpus, $memory) = ('null', 'null');
+my ($section, @mounts) = ('');
 if (open(my $config, '<', "$instance/lima.yaml")) {
   while (my $line = <$config>) {
+    $section = $1 if $line =~ /^([A-Za-z]\w*):/;
+    if ($section eq 'mounts' && $line =~ /^\s*(-\s+)?(location|mountPoint|writable):\s*(.*?)\s*$/) {
+      my ($first, $key, $value) = ($1, $2, unquote($3));
+      push @mounts, {} if defined $first;
+      $mounts[-1]{$key} = $value;
+      next;
+    }
     # Top-level keys only: an indented cpus or memory belongs to another mapping.
     if ($line =~ /^cpus:\s*(.*?)\s*$/) {
       my $value = unquote($1);
@@ -56,14 +64,33 @@ for my $file ('vz.pid', 'qemu.pid') {
   }
 }
 
-(my $name = $profile) =~ s/(["\\])/\\$1/g;
-print qq({"name":"$name","status":"$status","cpus":$cpus,"memory":$memory}\n);
+my $name = escaped($profile);
+my @folders;
+# A named variable, not $_: the role passes this program to perl -e through Ansible's command module, which puts the environment's value of a variable of that name in its place.
+for my $mount (@mounts) {
+  my ($location, $point, $writable) = (escaped($mount->{location}), escaped($mount->{mountPoint} // ''), ($mount->{writable} // '') eq 'true' ? 'true' : 'false');
+  push @folders, qq({"location":"$location","mountPoint":"$point","writable":$writable});
+}
+my $mounts = join ',', @folders;
+print qq({"name":"$name","status":"$status","cpus":$cpus,"memory":$memory,"mounts":[$mounts]}\n);
 exit 0;
 
-# A YAML scalar without its quotes, as Lima writes a string it quotes.
+# Text as the inside of a JSON string.
+sub escaped {
+  my ($text) = @_;
+  $text =~ s/(["\\])/\\$1/g;
+  return $text;
+}
+
+# A YAML scalar without its quotes, as Lima writes a string it quotes, or without the comment after a plain one.
 sub unquote {
   my ($value) = @_;
-  $value =~ s/\s+#.*$//;
-  $value =~ s/^"(.*)"$/$1/ or $value =~ s/^'(.*)'$/$1/;
+  if ($value =~ /^"((?:[^"\\]|\\.)*)"/) {
+    ($value = $1) =~ s/\\(.)/$1/g;
+  } elsif ($value =~ /^'((?:[^']|'')*)'/) {
+    ($value = $1) =~ s/''/'/g;
+  } else {
+    $value =~ s/\s+#.*$//;
+  }
   return $value;
 }

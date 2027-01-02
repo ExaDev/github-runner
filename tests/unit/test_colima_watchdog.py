@@ -323,6 +323,41 @@ class WhenItLeavesTheVmAlone(Watchdog):
         self.assertEqual(len(self.colima_calls()), 2)
 
 
+class AHeldProfile(Watchdog):
+    """Whoever stops the profile on purpose first writes, in the state directory, the time (seconds since the epoch) until which the watchdog is to leave it alone."""
+
+    def hold(self, text: str) -> None:
+        self.state.mkdir(exist_ok=True)
+        (self.state / "stopped-until").write_text(text)
+
+    def test_a_vm_that_looks_wedged_is_left_alone_and_its_failures_are_forgotten(self) -> None:
+        self.hold(f"{int(time.time()) + 600}\n")
+        for _ in range(4):
+            self.assertIn("on purpose", self.run_watchdog().stdout)
+        self.assertEqual(self.calls.read_text(), "")
+        (self.state / "stopped-until").unlink()
+        self.assertIn("1 of 3", self.run_watchdog().stdout)
+
+    def test_a_time_that_has_run_out_or_is_none_does_not_count(self) -> None:
+        for text in (f"{int(time.time()) - 1}\n", "", "tomorrow\n"):
+            with self.subTest(text=text):
+                shutil.rmtree(self.state, True)
+                self.calls.write_text("")
+                self.hold(text)
+                self.assertIn("restarting", self.run_until_acting().stdout)
+
+    def test_a_hold_written_while_the_guest_was_being_probed_counts(self) -> None:
+        (self.bin / "limactl").write_text(LIMACTL.replace("  true)", '  true) echo 99999999999 > "$WATCHDOG_STATE_DIR/stopped-until";'))
+        self.assertIn("on purpose", self.run_until_acting().stdout)
+        self.assertEqual(self.colima_calls(), [])
+
+    def test_the_node_is_not_restarted_for_its_rules_while_the_profile_comes_back(self) -> None:
+        self.hold(f"{int(time.time()) + 600}\n")
+        for _ in range(4):
+            self.run_watchdog(STUB_DOCKER_INFO="0", WATCHDOG_COMPOSE_PROJECT="github-runner", STUB_RULES="missing")
+        self.assertNotIn("restart", self.calls.read_text())
+
+
 class TheRestartCapAndBackoff(Watchdog):
     def seed(self, *ages_seconds: int) -> None:
         self.state.mkdir(exist_ok=True)

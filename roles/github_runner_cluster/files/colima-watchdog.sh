@@ -7,6 +7,8 @@
 # 2. the profile's VM is running, read by colima_vm.pl (beside this script) from its Lima instance files, never through `colima list`, which hangs while the VM's Lima host agent does not answer although the VM runs; and all of these hold: a command in the guest (`limactl shell --workdir / <instance> true`, which does not enter the host's mount) fails within WATCHDOG_PROBE_TIMEOUT seconds; the VM's host agent (limactl hostagent, named by the pid file in the profile's Lima directory) has been running for more than WATCHDOG_BOOT_GRACE seconds, so a VM that was just restarted is never restarted again at once; and the Docker context the probe used points at this profile's socket, so a failing probe of another runtime never restarts this VM;
 # 3. the restart log allows it: at most WATCHDOG_MAX_RESTARTS in the last hour, and the gap since the previous one is at least WATCHDOG_MIN_GAP seconds doubled for every further restart in that hour.
 #
+# A stop on purpose is one announced beforehand: the file stopped-until in the state directory holds the time, in seconds since the epoch, until which the profile is to be left alone. The role writes it before every stop it makes and removes it after the start, so that this script never acts on a VM the role is restarting. It carries a time so that a run cut off between the two cannot switch the watchdog off for good; a file that gives no time does not count.
+#
 # A profile whose VM is stopped is left alone: the launchd job that starts it at boot or login owns that case, and a stop that the role's own resize or an operator made on purpose must not be undone from here. A restart is `colima stop` (then `colima stop --force` when that fails or times out) and colima-start.sh, which runs `colima start --activate=false` after ending a network bridge the stopped VM left behind, each bounded by run_bounded.pl; both scripts sit beside this one; those are the only colima calls, and they and the guest commands need the host agent where a reading does not. A restart stops every container on the host, which then come back with the VM (restart: unless-stopped). Every decision that is not "healthy" is one line on standard output, which launchd writes to the job's log.
 #
 # Settings come from the environment: WATCHDOG_PROFILE and WATCHDOG_STATE_DIR (required), COLIMA_HOME, DOCKER_CONTEXT, and the WATCHDOG_* numbers below, each with the default shown. Exit status: 0 healthy or nothing to do yet, 1 a restart was needed and refused or failed, 2 misuse, a supervisor that could not run or instance files that could not be read.
@@ -44,6 +46,7 @@ over_file="$WATCHDOG_STATE_DIR/storage-over"
 pruned_file="$WATCHDOG_STATE_DIR/storage-pruned-at"
 rules_file="$WATCHDOG_STATE_DIR/service-rules-missing"
 rules_restart_file="$WATCHDOG_STATE_DIR/service-rules-restarted-at"
+hold_file="$WATCHDOG_STATE_DIR/stopped-until"
 mount_file="$WATCHDOG_STATE_DIR/mount-failures"
 unchecked_file="$WATCHDOG_STATE_DIR/mount-unchecked"
 drill_file="$WATCHDOG_STATE_DIR/drill-until"
@@ -79,6 +82,21 @@ supervisor_failed() {
 # A whole number of KiB read from a command, or failure.
 is_number() {
   case "$1" in '' | *[!0-9]*) return 1 ;; esac
+}
+
+# True while the profile is stopped, or about to be, on purpose.
+held() {
+  local until
+  until="$(cat "$hold_file" 2>/dev/null)"
+  is_number "$until" && [ "$until" -gt "$(date +%s)" ]
+}
+
+# Exits while it is. The failures counted so far say nothing of the VM that comes back.
+leave_a_held_profile() {
+  held || return 0
+  rm -f "$failures_file"
+  log "docker info failed, and the profile is stopped on purpose ($hold_file says until when); leaving the VM alone"
+  exit 0
 }
 
 # The id of the running k3s container, server or agent; nothing when there is none.
@@ -275,7 +293,8 @@ if [ "$probe" -eq 0 ]; then
   healthy=0
   # The checks that failed, each after a blank.
   problems=''
-  check_service_rules || problems="$problems node_restart_failed"
+  # A node that comes back from a stop on purpose writes its rules in its own time, and whoever stopped it waits for it.
+  held || check_service_rules || problems="$problems node_restart_failed"
   bound_storage || problems="$problems storage_unreadable"
   check_host_mount
   case $? in
@@ -287,6 +306,8 @@ if [ "$probe" -eq 0 ]; then
   report_on_node
   exit "$healthy"
 fi
+
+leave_a_held_profile
 
 count=0
 if [ -f "$failures_file" ]; then
@@ -374,6 +395,9 @@ EOF
     exit 0
     ;;
 esac
+
+# Again, since the probes above take a while and a stop on purpose may have begun meanwhile.
+leave_a_held_profile
 
 now="$(date +%s)"
 recent=0
