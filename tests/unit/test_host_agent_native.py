@@ -14,7 +14,7 @@ from unittest import mock
 
 import yaml
 
-from test_host_agent import ROOT, TASKS, Evaluation, agent, cross_host, flatten, included, state, tree
+from test_host_agent import ROOT, TASKS, Evaluation, agent, cross_host, flatten, included, installed_for, state, tree
 
 SECRETS = {"k3s-token": "sentinel-k3s-token", "mesh-join-key": "sentinel-join-key"}
 
@@ -73,7 +73,12 @@ class NativeReportTest(Evaluation):
         binary.chmod(0o755)
         (self.node / "data" / "fleet-role").write_text("agent")
         self.variables: dict[str, Any] = {f"github_runner_cluster_native_{name}_dir": str(self.node / directory) for name, directory in (("bin", "bin"), ("lib", "lib"), ("config", "config"), ("unit", "units"), ("data", "data"))}
-        self.variables.update(github_runner_cluster_node_mode="native", github_runner_cluster_native_k3s_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(), github_runner_cluster_native_asset={"asset": "k3s", "checksums": "sums"})
+        self.variables.update(github_runner_cluster_node_mode="native", github_runner_cluster_native_k3s_sha256=hashlib.sha256(binary.read_bytes()).hexdigest())
+        # k3s has no binary for every platform the tests run on, and the agent takes no such variable from the published state, so it is added to what the agent gives the play.
+        given = agent.extra_variables
+        stand_in = mock.patch.object(agent, "extra_variables", lambda *arguments, **options: {**given(*arguments, **options), "github_runner_cluster_native_asset": {"asset": "k3s", "checksums": "sums"}})
+        stand_in.start()
+        self.addCleanup(stand_in.stop)
 
     def document(self) -> dict[str, Any]:
         document = state(**self.variables)
@@ -82,7 +87,7 @@ class NativeReportTest(Evaluation):
 
     def check_native(self) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         with mock.patch.dict("os.environ", {"DOCKER_LOG": str(self.log)}):
-            return agent.check(self.document(), self.configuration, secrets=SECRETS, extra_environment={"DOCKER_LOG": str(self.log)})
+            return agent.check(self.document(), installed_for(self.document(), self.configuration), secrets=SECRETS, extra_environment={"DOCKER_LOG": str(self.log)})
 
     def test_it_reports_the_files_a_run_would_write_and_writes_none(self) -> None:
         before = tree(self.node)
@@ -112,7 +117,7 @@ class NativeReportTest(Evaluation):
     def test_a_restart_run_writes_the_files_restarts_the_unit_and_clears_the_marker(self) -> None:
         log = self.systemctl()
         with mock.patch.dict("os.environ", {"DOCKER_LOG": str(self.log)}):
-            records, returncode = agent.run_play(self.document(), self.configuration, check=False, secrets=SECRETS, restart=True, extra_environment={"DOCKER_LOG": str(self.log)})
+            records, returncode = agent.run_play(self.document(), installed_for(self.document(), self.configuration), check=False, secrets=SECRETS, restart=True, extra_environment={"DOCKER_LOG": str(self.log)})
         self.assertEqual((returncode, [record["task"] for record in records if record["failed"]]), (0, []), records)
         self.assertEqual((self.node / "config" / "token").read_text(), SECRETS["k3s-token"])
         # The actuator's scripts are placed for the first time here, so its watcher is restarted onto them.
@@ -125,14 +130,14 @@ class NativeReportTest(Evaluation):
     def test_without_a_restart_run_nothing_is_written(self) -> None:
         before = tree(self.node)
         with mock.patch.dict("os.environ", {"DOCKER_LOG": str(self.log)}):
-            _, returncode = agent.run_play(self.document(), self.configuration, check=False, secrets=SECRETS, extra_environment={"DOCKER_LOG": str(self.log)})
+            _, returncode = agent.run_play(self.document(), installed_for(self.document(), self.configuration), check=False, secrets=SECRETS, extra_environment={"DOCKER_LOG": str(self.log)})
         self.assertNotEqual(returncode, 0)
         self.assertEqual(tree(self.node), before)
 
     def test_the_agent_s_files_are_the_ones_a_run_of_the_role_writes(self) -> None:
         self.systemctl()
         inventory = self.work / "site.json"
-        host = {"github_runner_cluster_tailnet_domain": "example.ts.net", **self.variables, "ansible_become": False}
+        host = {"github_runner_cluster_tailnet_domain": "example.ts.net", **self.variables, "github_runner_cluster_native_asset": {"asset": "k3s", "checksums": "sums"}, "ansible_become": False}
         members = {"server-a": {"github_runner_cluster_tailnet_domain": "example.ts.net"}, "server-b": {"github_runner_cluster_tailnet_domain": "example.ts.net"}, "server-c": {"github_runner_cluster_tailnet_domain": "example.ts.net"}, "agent-a": {**host, "github_runner_cluster_node_role": "agent"}}
         inventory.write_text(json.dumps({"github_runner_cluster": {"hosts": members}}))
         extra = self.work / "site-extra.json"
@@ -148,7 +153,7 @@ class NativeReportTest(Evaluation):
         document["cluster"]["servers"] = [{"node_name": f"server-{name}", "address": f"server-{name}.example.ts.net"} for name in "abc"]
         document["api_candidates"] = document["cluster"]["servers"]
         with mock.patch.dict("os.environ", {"DOCKER_LOG": str(self.log)}):
-            _, records = agent.check(document, {**self.configuration, "host": "agent-a", "node_name": "agent-a"}, secrets=SECRETS, extra_environment={"DOCKER_LOG": str(self.log)})
+            _, records = agent.check(document, installed_for(document, {**self.configuration, "host": "agent-a", "node_name": "agent-a"}), secrets=SECRETS, extra_environment={"DOCKER_LOG": str(self.log)})
         written = [record["task"] for record in records if record["changed"] and record["file"] == "config.yml" and "waiting for a restart" not in record["task"]]
         self.assertEqual(written, [])
 

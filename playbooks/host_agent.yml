@@ -7,4 +7,5 @@
     - name: Evaluate the per-host part
       ansible.builtin.include_role:
         name: exadev.github_runner.github_runner_cluster
-        tasks_from: "{{ github_runner_cluster_host_agent_part | default('host_part_native.yml' if github_runner_cluster_host_state.node.native else 'host_part.yml') }}"
+        # Always the agent's choice, which it makes by the node mode it was installed with.
+        tasks_from: "{{ github_runner_cluster_host_agent_part }}"
