@@ -347,8 +347,10 @@ github_runner_cluster_runtime_watchdog_start_timeout: 900
 # Derived, never set directly: the watchdog's launchd label (one per profile), and the directory under the connecting user's home that holds its script, the supervisor beside it and its state (the consecutive failures, the restart log).
 github_runner_cluster_runtime_watchdog_label: "com.exadev.github-runner.colima-watchdog.{{ github_runner_cluster_effective_runtime.colima_profile }}"
 github_runner_cluster_runtime_watchdog_dir: "{{ ansible_facts['env']['HOME'] }}/.local/share/exadev-github-runner/colima-watchdog-{{ github_runner_cluster_effective_runtime.colima_profile }}"
-# Derived, never set directly: the empty directory the watchdog reads inside the VM to tell whether the mount of the host's directories still answers. In the Compose project directory, so that it goes through the same mount as what the node's Compose project binds from there, and never the home itself, whose listing can block on macOS (see the role README's A hung mount of the host).
-github_runner_cluster_runtime_watchdog_mount_probe_dir: "{{ github_runner_cluster_dir }}/mount-probe"
+# Derived, never set directly: the empty directories the watchdog may read inside the VM to tell whether the mount of the host's directories still answers; it reads the first one the VM mounts. The one in the Compose project directory goes through the same mount as what the node's Compose project binds from there; the one under the home is for a project directory outside what the VM mounts. Never the home itself, whose listing can block on macOS (see the role README's A hung mount of the host).
+github_runner_cluster_runtime_watchdog_mount_probe_dirs:
+  - "{{ github_runner_cluster_dir }}/mount-probe"
+  - "{{ ansible_facts['env']['HOME'] }}/.local/share/exadev-github-runner/mount-probe"
 github_runner_cluster_runtime_watchdog_agent_plist: "{{ ansible_facts['env']['HOME'] }}/Library/LaunchAgents/{{ github_runner_cluster_runtime_watchdog_label }}.plist"
 github_runner_cluster_runtime_watchdog_daemon_plist: "/Library/LaunchDaemons/{{ github_runner_cluster_runtime_watchdog_label }}.plist"
 # Derived, never set directly: the directory under the connecting user's home that holds the script every start of a Colima profile goes through (files/colima-start.sh, tasks/colima_start_script.yml), and the command that starts this host's profile with it, to which `colima start` flags can be added.

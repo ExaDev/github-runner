@@ -100,6 +100,9 @@ class Watchdog(unittest.TestCase):
         # The small directory the mount check reads, in the cluster directory under the home.
         self.probe = self.work / ".github-runner" / "mount-probe"
         self.probe.mkdir(parents=True)
+        # The one it reads when the cluster directory is outside what the VM mounts.
+        self.home_probe = self.work / ".local" / "share" / "mount-probe"
+        self.home_probe.mkdir(parents=True)
         self.mounts = self.work / "mounts"
         self.mounts.write_text(f"rootfs / ext4 rw 0 0\nmount0 {self.work} virtiofs rw 0 0\n")
         self.processes = self.work / "processes"
@@ -113,7 +116,7 @@ class Watchdog(unittest.TestCase):
             "WATCHDOG_PROFILE": PROFILE,
             "COLIMA_BRIDGE_PID_DIR": str(self.work / "bridge-pids"),
             "WATCHDOG_STATE_DIR": str(self.state),
-            "WATCHDOG_MOUNT_PROBE": str(self.probe),
+            "WATCHDOG_MOUNT_PROBES": f"{self.probe}:{self.home_probe}",
             "WATCHDOG_PROBE_TIMEOUT": "5",
             "WATCHDOG_KILL_GRACE": "1",
             "STUB_CALLS": str(self.calls),
@@ -608,7 +611,7 @@ class TheHostsMount(Watchdog):
                 self.assertEqual([word for word in named if os.path.normpath(word) in home_and_above], [])
 
     def test_no_probe_directory_means_no_check(self) -> None:
-        result = self.check(WATCHDOG_MOUNT_PROBE="", STUB_MOUNT_READ="1")
+        result = self.check(WATCHDOG_MOUNT_PROBES="", STUB_MOUNT_READ="1")
         self.assertEqual((result.returncode, result.stdout, self.limactl.read_text()), (0, "", ""))
 
     def test_the_default_profiles_instance_is_colima(self) -> None:
@@ -646,11 +649,35 @@ class TheHostsMount(Watchdog):
         self.check()
         self.assertIn("flock", self.limactl.read_text())
 
-    def test_a_guest_that_does_not_mount_the_probe_directory_is_not_read(self) -> None:
+    def test_a_cluster_directory_outside_the_mounts_is_checked_through_the_homes_probe(self) -> None:
+        outside = f"/opt/example/mount-probe:{self.home_probe}"
+        self.check(WATCHDOG_MOUNT_PROBES=outside)
+        self.assertTrue(self.limactl.read_text().splitlines()[-1].endswith(f"ls -f -- {self.home_probe}"))
+
+    def test_a_guest_that_mounts_no_probe_directory_is_reported_once_and_not_as_a_hang(self) -> None:
+        mounted = self.mounts.read_text()
         self.mounts.write_text(f"rootfs / ext4 rw 0 0\nmount0 {self.probe.parent}-other virtiofs rw 0 0\n")
-        result = self.check(STUB_MOUNT_READ="1")
-        self.assertEqual((result.returncode, result.stdout), (0, ""))
+        results = [self.check(STUB_MOUNT_READ="1") for _ in range(4)]
+        self.assertEqual([(result.returncode, bool(result.stdout)) for result in results], [(1, True), (1, False), (1, False), (1, False)])
+        self.assertIn("does not mount", results[0].stdout)
+        self.assertNotIn("UNHEALTHY", results[0].stdout)
         self.assertNotIn("flock", self.limactl.read_text())
+        self.mounts.write_text(mounted)
+        self.assertEqual(self.check().returncode, 0)
+        self.assertFalse((self.state / "mount-unchecked").exists())
+        self.assert_nothing_was_restarted()
+
+    def test_a_missing_probe_directory_is_reported_once_as_missing_and_not_as_a_hang(self) -> None:
+        self.probe.rmdir()
+        results = [self.check(STUB_MOUNT_READ="2") for _ in range(4)]
+        self.assertEqual([(result.returncode, bool(result.stdout)) for result in results], [(1, True), (1, False), (1, False), (1, False)])
+        self.assertIn(f"{self.probe} is missing", results[0].stdout)
+        self.assertNotIn("UNHEALTHY", results[0].stdout)
+        self.assertNotIn("flock", self.limactl.read_text())
+        self.assertFalse((self.state / "mount-failures").exists())
+        self.probe.mkdir()
+        self.assertEqual(self.check().returncode, 0)
+        self.assert_nothing_was_restarted()
 
     def test_a_guest_that_cannot_be_entered_says_nothing_of_the_mount(self) -> None:
         for _ in range(3):
